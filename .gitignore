@@ -13,6 +13,10 @@ env/
 venv/
 ENV/
 
+# Build & PyInstaller Output
+build/
+dist/
+
 # SHAMU Local User Data & Secrets
 .shamu/
 *.env

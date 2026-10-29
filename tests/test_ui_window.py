@@ -1,0 +1,46 @@
+import pytest
+from PySide6.QtWidgets import QApplication
+from shamu.ui.window import MainWindow, UIBridge, ChatCard
+
+
+@pytest.fixture(scope="session")
+def qapp():
+    app = QApplication.instance()
+    if app is None:
+        app = QApplication([])
+    return app
+
+
+def test_ui_bridge_signals(qapp):
+    bridge = UIBridge()
+    received_chunks = []
+    statuses = []
+
+    bridge.chunk_received.connect(lambda text: received_chunks.append(text))
+    bridge.status_updated.connect(lambda status: statuses.append(status))
+
+    bridge.chunk_received.emit("Hello world")
+    bridge.status_updated.emit("Ready")
+
+    assert received_chunks == ["Hello world"]
+    assert statuses == ["Ready"]
+
+
+def test_main_window_structure(qapp):
+    bridge = UIBridge()
+    window = MainWindow(bridge=bridge)
+
+    assert "SHAMU" in window.windowTitle()
+    assert window.input_field is not None
+    assert window.ptt_btn is not None
+    assert window.status_pill.text() == "● Ready"
+
+    # Test adding messages
+    window.add_user_message("Test user input")
+    assert window.chat_layout.count() >= 2  # Stretch + card
+
+    # Test streaming chunk to assistant card
+    window._on_chunk("Hello from assistant")
+    assert window.current_assistant_card is not None
+    assert "Hello from assistant" in window.current_assistant_card.label.text()
+
