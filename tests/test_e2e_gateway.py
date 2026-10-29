@@ -99,3 +99,4 @@ async def test_cli_single_prompt_mode(capsys, monkeypatch):
         prompt="Test prompt",
     )
     await async_main(args)
+

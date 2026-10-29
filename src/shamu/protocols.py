@@ -44,6 +44,16 @@ class PermissionDeniedError(ShamuError):
     pass
 
 
+class AudioDeviceError(ShamuError):
+    """Raised when an audio input or output device is unavailable or fails."""
+    pass
+
+
+class SpeechProcessingError(ShamuError):
+    """Raised when speech transcription or synthesis encounters a failure."""
+    pass
+
+
 # =====================================================================
 # Abstract Subsystem Protocols
 # =====================================================================
@@ -71,3 +81,43 @@ class ModelProvider(Protocol):
     ) -> ChatResponse:
         """Executes a single turn and returns the aggregated response."""
         ...
+
+
+@runtime_checkable
+class SpeechToTextEngine(Protocol):
+    """Abstract interface for Speech-to-Text transcription (Faster-Whisper, etc.)."""
+
+    async def transcribe(self, audio_data: bytes, sample_rate: int = 16000) -> str:
+        """Transcribes raw PCM audio bytes to text."""
+        ...
+
+
+@runtime_checkable
+class TextToSpeechEngine(Protocol):
+    """Abstract interface for streaming Text-to-Speech synthesis (Piper, SAPI5)."""
+
+    async def synthesize_stream(self, text: str) -> AsyncIterator[bytes]:
+        """Streams synthesized raw PCM/WAV audio bytes."""
+        ...
+
+    async def stop(self) -> None:
+        """Stops active playback immediately."""
+        ...
+
+
+@runtime_checkable
+class AudioCapture(Protocol):
+    """Abstract interface for Push-to-Talk audio input capture."""
+
+    async def record_utterance(self) -> bytes:
+        """Records an utterance until silence is detected, returning raw PCM bytes."""
+        ...
+
+    def is_recording(self) -> bool:
+        """Returns True if the microphone is currently active."""
+        ...
+
+    def cancel(self) -> None:
+        """Cancels active recording and releases the microphone device."""
+        ...
+

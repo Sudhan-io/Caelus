@@ -16,6 +16,7 @@ from shamu.protocols import ShamuError
 from shamu.gateway.ollama_provider import OllamaProvider
 from shamu.gateway.openrouter_provider import OpenRouterProvider
 from shamu.gateway.router import ModelGateway, RoutingPolicy
+from shamu.speech.pipeline import VoicePipeline
 
 
 def create_parser() -> argparse.ArgumentParser:
@@ -29,6 +30,7 @@ def create_parser() -> argparse.ArgumentParser:
     parser.add_argument("--fallback", type=str, default=None, help="Cloud OpenRouter fallback model name")
     parser.add_argument("--offline", action="store_true", help="Force local-only mode (disable cloud fallback)")
     parser.add_argument("--cloud", action="store_true", help="Force cloud-only mode via OpenRouter")
+    parser.add_argument("--voice", "-v", action="store_true", help="Enable voice input and spoken output mode")
     parser.add_argument("--prompt", "-p", type=str, default=None, help="Single prompt execution mode")
     return parser
 
@@ -45,9 +47,11 @@ def parse_cli_policy(args: argparse.Namespace) -> RoutingPolicy:
 class ShamuREPL:
     """Interactive command-line session manager."""
 
-    def __init__(self, gateway: ModelGateway, console: Console):
+    def __init__(self, gateway: ModelGateway, console: Console, voice_mode: bool = False):
         self.gateway = gateway
         self.console = console
+        self.voice_mode = voice_mode
+        self.voice_pipeline = VoicePipeline(gateway=self.gateway) if voice_mode else None
         self.history: List[ChatMessage] = []
 
     def print_welcome(self):
@@ -57,32 +61,54 @@ class ShamuREPL:
         banner.append(f"• Local Model:    {self.gateway.ollama.model}\n", style="dim")
         banner.append(f"• Fallback Model: {self.gateway.openrouter.model}\n", style="dim")
         banner.append(f"• Routing Policy: {self.gateway.policy.value}\n", style="dim")
-        banner.append("Commands: /status, /policy, /model <name>, /key <service> <token>, /clear, /exit", style="italic blue")
+        banner.append(f"• Voice Spoken:   {'Enabled' if self.voice_mode else 'Disabled'}\n", style="dim")
+        banner.append("Commands: /listen, /voice, /status, /policy, /model <name>, /clear, /exit", style="italic blue")
         self.console.print(Panel(banner, border_style="cyan", title="[bold]Welcome[/bold]"))
 
     async def execute_turn(self, user_input: str):
         """Streams a single conversational turn."""
-        self.history.append(ChatMessage(role=Role.USER, content=user_input))
         self.console.print("\n[bold cyan]SHAMU:[/bold cyan] ", end="")
 
-        response_chunks = []
         try:
-            async for chunk in self.gateway.stream_chat(self.history):
-                if chunk.text_delta:
-                    self.console.print(chunk.text_delta, end="", highlight=False)
-                    response_chunks.append(chunk.text_delta)
-            self.console.print()  # Newline after stream finishes
-
-            full_reply = "".join(response_chunks)
-            if full_reply:
-                self.history.append(ChatMessage(role=Role.ASSISTANT, content=full_reply))
+            if self.voice_mode and self.voice_pipeline:
+                async for chunk_text in self.voice_pipeline.run_voice_turn(prompt=user_input, history=self.history):
+                    self.console.print(chunk_text, end="", highlight=False)
+            else:
+                self.history.append(ChatMessage(role=Role.USER, content=user_input))
+                response_chunks = []
+                async for chunk in self.gateway.stream_chat(self.history):
+                    if chunk.text_delta:
+                        self.console.print(chunk.text_delta, end="", highlight=False)
+                        response_chunks.append(chunk.text_delta)
+                full_reply = "".join(response_chunks)
+                if full_reply:
+                    self.history.append(ChatMessage(role=Role.ASSISTANT, content=full_reply))
+            self.console.print()
 
         except KeyboardInterrupt:
             self.console.print("\n[yellow][Interrupted by user][/yellow]")
+            if self.voice_pipeline:
+                await self.voice_pipeline.interrupt()
         except ShamuError as e:
             self.console.print(f"\n[bold red]Error:[/bold red] {e}")
         except Exception as e:
             self.console.print(f"\n[bold red]Unexpected Error:[/bold red] {e}")
+
+    async def execute_voice_listen(self):
+        """Listens from microphone and runs full voice turn."""
+        if not self.voice_pipeline:
+            self.voice_pipeline = VoicePipeline(gateway=self.gateway)
+
+        self.console.print("\n[bold green][Listening... speak now][/bold green]")
+        try:
+            transcribed = await self.voice_pipeline.listen_and_transcribe()
+            if not transcribed.strip():
+                self.console.print("[dim][No speech detected][/dim]")
+                return
+            self.console.print(f"[bold cyan]You (Spoken):[/bold cyan] {transcribed}")
+            await self.execute_turn(transcribed)
+        except Exception as e:
+            self.console.print(f"[red]Audio capture failed: {e}[/red]")
 
     def handle_slash_command(self, cmd: str) -> bool:
         """Processes slash commands. Returns True if REPL should exit."""
@@ -98,12 +124,20 @@ class ShamuREPL:
             self.console.print("[green]Conversation history cleared.[/green]")
             return False
 
+        if verb == "/voice":
+            self.voice_mode = not self.voice_mode
+            if self.voice_mode and not self.voice_pipeline:
+                self.voice_pipeline = VoicePipeline(gateway=self.gateway)
+            self.console.print(f"[green]Voice spoken response: {'Enabled' if self.voice_mode else 'Disabled'}[/green]")
+            return False
+
         if verb == "/status":
             status_text = (
                 f"[bold]Active Configuration:[/bold]\n"
                 f"• Policy:        {self.gateway.policy.value}\n"
                 f"• Ollama Model:  {self.gateway.ollama.model} ({self.gateway.ollama.base_url})\n"
                 f"• Cloud Model:   {self.gateway.openrouter.model}\n"
+                f"• Voice Mode:    {'Enabled' if self.voice_mode else 'Disabled'}\n"
                 f"• Turns in Mem:  {len(self.history)}\n"
                 f"• Cloud Key Set: {'Yes' if get_api_key('openrouter') else 'No'}"
             )
@@ -154,6 +188,9 @@ class ShamuREPL:
                 continue
 
             if user_input.startswith("/"):
+                if user_input.strip() == "/listen":
+                    await self.execute_voice_listen()
+                    continue
                 should_exit = self.handle_slash_command(user_input)
                 if should_exit:
                     break
@@ -198,7 +235,7 @@ async def async_main(args: Optional[argparse.Namespace] = None):
         return
 
     # Interactive REPL mode
-    repl = ShamuREPL(gateway, console)
+    repl = ShamuREPL(gateway, console, voice_mode=args.voice)
     await repl.run()
 
 
@@ -212,3 +249,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+

@@ -90,3 +90,4 @@ class ChatResponse(BaseModel):
     tool_calls: Optional[List[ToolCall]] = None
     finish_reason: Optional[str] = None
     usage: Optional[Dict[str, int]] = None
+

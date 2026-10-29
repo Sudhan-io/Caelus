@@ -109,3 +109,4 @@ async def test_ollama_tool_call_delta(monkeypatch):
     final_tc = tool_chunks[-1].tool_call_delta
     assert final_tc.name == "search"
     assert final_tc.arguments == '{"q": "python"}'
+

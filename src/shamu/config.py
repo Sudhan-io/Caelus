@@ -72,3 +72,4 @@ def delete_api_key(service: str) -> None:
         kr.delete_password(SERVICE_NAME, service)
     except Exception:
         pass
+

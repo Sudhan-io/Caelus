@@ -176,3 +176,4 @@ class OllamaProvider(ModelProvider):
                 f"Ollama request timed out after {self.timeout}s",
                 provider="ollama",
             ) from e
+

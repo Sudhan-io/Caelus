@@ -1,0 +1,72 @@
+import pytest
+from typing import AsyncIterator, List, Optional
+from shamu.types import ChatMessage, Role, ChatChunk
+from shamu.protocols import SpeechToTextEngine, TextToSpeechEngine, AudioCapture, ModelProvider
+from shamu.speech.pipeline import VoicePipeline
+
+
+class MockSTT(SpeechToTextEngine):
+    async def transcribe(self, audio_data: bytes, sample_rate: int = 16000) -> str:
+        return "What is the time?"
+
+
+class MockTTS(TextToSpeechEngine):
+    def __init__(self):
+        self.spoken_sentences = []
+
+    async def synthesize_stream(self, text: str) -> AsyncIterator[bytes]:
+        self.spoken_sentences.append(text)
+        yield b"AUDIO_BYTES"
+
+    async def stop(self) -> None:
+        pass
+
+
+class MockCapture(AudioCapture):
+    async def record_utterance(self) -> bytes:
+        return b"DUMMY_AUDIO_DATA"
+
+    def is_recording(self) -> bool:
+        return False
+
+    def cancel(self) -> None:
+        pass
+
+
+class MockGateway(ModelProvider):
+    async def stream_chat(self, messages, tools=None, temperature=0.7, max_tokens=None):
+        yield ChatChunk(text_delta="It is 10 AM. ")
+        yield ChatChunk(text_delta="Have a great day!")
+        yield ChatChunk(finish_reason="stop")
+
+    async def complete_chat(self, messages, tools=None, temperature=0.7, max_tokens=None):
+        pass
+
+
+@pytest.mark.asyncio
+async def test_voice_pipeline_full_turn():
+    stt = MockSTT()
+    tts = MockTTS()
+    gateway = MockGateway()
+    capture = MockCapture()
+
+    pipeline = VoicePipeline(
+        stt=stt,
+        tts=tts,
+        gateway=gateway,
+        capture=capture,
+    )
+
+    history = []
+    text_deltas = []
+    async for delta in pipeline.run_voice_turn(prompt="What is the time?", history=history):
+        text_deltas.append(delta)
+
+    full_response = "".join(text_deltas)
+    assert "It is 10 AM." in full_response
+    assert "Have a great day!" in full_response
+
+    # Verify TTS received sentences incrementally
+    assert len(tts.spoken_sentences) == 2
+    assert tts.spoken_sentences[0] == "It is 10 AM."
+    assert tts.spoken_sentences[1] == "Have a great day!"

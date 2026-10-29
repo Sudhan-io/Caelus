@@ -180,3 +180,4 @@ class OpenRouterProvider(ModelProvider):
             raise ProviderUnavailableError("OpenRouter service unreachable.", provider="openrouter") from e
         except httpx.TimeoutException as e:
             raise ProviderUnavailableError(f"OpenRouter timed out after {self.timeout}s.", provider="openrouter") from e
+

@@ -81,3 +81,4 @@ async def test_router_auto_fallback_success():
     assert openrouter.call_count == 1
     assert len(fallback_events) == 1
     assert "failing over" in fallback_events[0][0].lower()
+

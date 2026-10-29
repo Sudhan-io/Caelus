@@ -96,3 +96,4 @@ class ModelGateway(ModelProvider):
             if self.on_fallback:
                 self.on_fallback("Local Ollama failed; failing over to OpenRouter.", exc)
             return await self.openrouter.complete_chat(messages, tools, temperature, max_tokens)
+

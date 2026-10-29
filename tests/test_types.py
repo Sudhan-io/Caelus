@@ -69,3 +69,4 @@ def test_exception_hierarchy():
     assert isinstance(err, ShamuError)
     assert err.provider == "ollama"
     assert "Ollama is offline" in str(err)
+

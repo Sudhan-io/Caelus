@@ -54,3 +54,4 @@ async def test_openrouter_streaming_success(monkeypatch):
 
     text = "".join(c.text_delta for c in chunks)
     assert text == "Cloud response"
+
