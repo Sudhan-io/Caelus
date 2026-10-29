@@ -1,0 +1,92 @@
+"""Core Pydantic data models for SHAMU."""
+
+from enum import Enum
+from typing import Any, Dict, List, Optional
+from pydantic import BaseModel, Field
+
+
+class Role(str, Enum):
+    SYSTEM = "system"
+    USER = "user"
+    ASSISTANT = "assistant"
+    TOOL = "tool"
+
+
+class ToolCall(BaseModel):
+    """Represents a function/tool call requested by a model."""
+    id: str = Field(default="", description="Unique identifier for the tool call")
+    type: str = Field(default="function", description="Type of tool invocation")
+    name: str = Field(description="Name of the function to call")
+    arguments: str = Field(default="{}", description="JSON string of arguments")
+
+    def to_openai_dict(self) -> Dict[str, Any]:
+        return {
+            "id": self.id,
+            "type": self.type,
+            "function": {
+                "name": self.name,
+                "arguments": self.arguments,
+            },
+        }
+
+
+class ChatMessage(BaseModel):
+    """Structured message in a conversation turn."""
+    role: Role
+    content: Optional[str] = None
+    name: Optional[str] = None
+    tool_calls: Optional[List[ToolCall]] = None
+    tool_call_id: Optional[str] = None
+
+    def to_dict(self) -> Dict[str, Any]:
+        """Converts message to standard OpenAI-compatible dictionary."""
+        data: Dict[str, Any] = {"role": self.role.value}
+        if self.content is not None:
+            data["content"] = self.content
+        if self.name is not None:
+            data["name"] = self.name
+        if self.tool_calls is not None:
+            data["tool_calls"] = [tc.to_openai_dict() for tc in self.tool_calls]
+        if self.tool_call_id is not None:
+            data["tool_call_id"] = self.tool_call_id
+        return data
+
+
+class ToolDefinition(BaseModel):
+    """Definition and JSON Schema for an executable tool."""
+    name: str
+    description: str
+    parameters: Dict[str, Any] = Field(default_factory=lambda: {"type": "object", "properties": {}})
+
+    def to_openai_dict(self) -> Dict[str, Any]:
+        return {
+            "type": "function",
+            "function": {
+                "name": self.name,
+                "description": self.description,
+                "parameters": self.parameters,
+            },
+        }
+
+
+class ChatChunk(BaseModel):
+    """Incremental chunk streamed from an LLM."""
+    text_delta: str = ""
+    tool_call_delta: Optional[ToolCall] = None
+    finish_reason: Optional[str] = None
+
+    @property
+    def is_tool_call(self) -> bool:
+        return self.tool_call_delta is not None
+
+    @property
+    def is_done(self) -> bool:
+        return self.finish_reason is not None
+
+
+class ChatResponse(BaseModel):
+    """Final aggregated response for a single conversational turn."""
+    content: Optional[str] = None
+    tool_calls: Optional[List[ToolCall]] = None
+    finish_reason: Optional[str] = None
+    usage: Optional[Dict[str, int]] = None

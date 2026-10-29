@@ -1,0 +1,98 @@
+"""Unified Model Gateway and dynamic failover router."""
+
+from enum import Enum
+from typing import AsyncIterator, Callable, List, Optional
+from shamu.types import ChatMessage, ToolDefinition, ChatChunk, ChatResponse
+from shamu.protocols import (
+    ModelProvider,
+    ProviderUnavailableError,
+    ContextWindowExceededError,
+    ShamuError,
+)
+from shamu.gateway.ollama_provider import OllamaProvider
+from shamu.gateway.openrouter_provider import OpenRouterProvider
+from shamu.config import get_config
+
+
+class RoutingPolicy(str, Enum):
+    LOCAL_ONLY = "local_only"
+    AUTO_FALLBACK = "auto_fallback"
+    CLOUD_ONLY = "cloud_only"
+
+
+class ModelGateway(ModelProvider):
+    """Central gateway that orchestrates local inference and cloud fallback."""
+
+    def __init__(
+        self,
+        ollama_provider: Optional[OllamaProvider] = None,
+        openrouter_provider: Optional[OpenRouterProvider] = None,
+        policy: RoutingPolicy = RoutingPolicy.AUTO_FALLBACK,
+        on_fallback: Optional[Callable[[str, Exception], None]] = None,
+    ):
+        cfg = get_config()
+        self.ollama = ollama_provider or OllamaProvider(
+            base_url=cfg.ollama_url,
+            model=cfg.local_model,
+            timeout=float(cfg.timeout_seconds),
+        )
+        self.openrouter = openrouter_provider or OpenRouterProvider(
+            model=cfg.fallback_model,
+            timeout=float(cfg.timeout_seconds),
+        )
+        self.policy = policy
+        self.on_fallback = on_fallback
+
+    async def stream_chat(
+        self,
+        messages: List[ChatMessage],
+        tools: Optional[List[ToolDefinition]] = None,
+        temperature: float = 0.7,
+        max_tokens: Optional[int] = None,
+    ) -> AsyncIterator[ChatChunk]:
+        """Streams chat completions adhering to the configured RoutingPolicy."""
+        if self.policy == RoutingPolicy.CLOUD_ONLY:
+            async for chunk in self.openrouter.stream_chat(messages, tools, temperature, max_tokens):
+                yield chunk
+            return
+
+        if self.policy == RoutingPolicy.LOCAL_ONLY:
+            async for chunk in self.ollama.stream_chat(messages, tools, temperature, max_tokens):
+                yield chunk
+            return
+
+        # AUTO_FALLBACK mode: Attempt local first
+        try:
+            async for chunk in self.ollama.stream_chat(messages, tools, temperature, max_tokens):
+                yield chunk
+        except (ProviderUnavailableError, ContextWindowExceededError) as exc:
+            if self.on_fallback:
+                self.on_fallback("Local Ollama failed; failing over to OpenRouter.", exc)
+
+            yield ChatChunk(
+                text_delta=f"\n[Notice: Local model unavailable ({exc}). Failing over to cloud provider...]\n\n"
+            )
+
+            async for chunk in self.openrouter.stream_chat(messages, tools, temperature, max_tokens):
+                yield chunk
+
+    async def complete_chat(
+        self,
+        messages: List[ChatMessage],
+        tools: Optional[List[ToolDefinition]] = None,
+        temperature: float = 0.7,
+        max_tokens: Optional[int] = None,
+    ) -> ChatResponse:
+        """Executes a full non-streaming turn with fallback."""
+        if self.policy == RoutingPolicy.CLOUD_ONLY:
+            return await self.openrouter.complete_chat(messages, tools, temperature, max_tokens)
+
+        if self.policy == RoutingPolicy.LOCAL_ONLY:
+            return await self.ollama.complete_chat(messages, tools, temperature, max_tokens)
+
+        try:
+            return await self.ollama.complete_chat(messages, tools, temperature, max_tokens)
+        except (ProviderUnavailableError, ContextWindowExceededError) as exc:
+            if self.on_fallback:
+                self.on_fallback("Local Ollama failed; failing over to OpenRouter.", exc)
+            return await self.openrouter.complete_chat(messages, tools, temperature, max_tokens)
