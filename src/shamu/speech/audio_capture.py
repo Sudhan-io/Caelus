@@ -1,33 +1,46 @@
-"""Push-to-Talk 16kHz audio capture with thread-safe ring buffers."""
+"""Push-to-Talk 16kHz audio capture with thread-safe ring buffers and pre-speech buffering."""
 
 import asyncio
-from typing import Optional, List
+import collections
+import math
+from typing import List, Optional
 import numpy as np
 from shamu.protocols import AudioCapture, AudioDeviceError
 
 
 class PushToTalkCapture(AudioCapture):
-    """Captures 16kHz mono PCM audio using sounddevice with Push-to-Talk control."""
+    """Captures 16kHz mono PCM audio using sounddevice with Push-to-Talk control and pre-buffering."""
 
-    def __init__(self, sample_rate: int = 16000, block_size: int = 512):
+    def __init__(
+        self,
+        sample_rate: int = 16000,
+        block_size: int = 512,
+        pre_buffer_ms: int = 200,
+    ):
         self.sample_rate = sample_rate
         self.block_size = block_size
+        self.pre_buffer_ms = pre_buffer_ms
+        self.pre_buffer_blocks = max(1, math.ceil((pre_buffer_ms / 1000.0) * sample_rate / block_size))
+        self._ring_buffer: collections.deque = collections.deque(maxlen=self.pre_buffer_blocks)
         self._stream = None
         self._recording = False
         self._chunks: List[bytes] = []
 
     def _audio_callback(self, indata, frames, time_info, status):
-        """Low-level sounddevice C callback; buffers audio chunks."""
+        """Low-level sounddevice C callback; buffers audio chunks and maintains pre-buffer."""
+        data_bytes = indata.tobytes() if hasattr(indata, "tobytes") else bytes(indata)
         if self._recording:
-            # indata is numpy array (frames, channels) int16
-            self._chunks.append(indata.tobytes())
+            self._chunks.append(data_bytes)
+        else:
+            self._ring_buffer.append(data_bytes)
 
     def start(self) -> None:
-        """Opens microphone stream and begins buffering."""
+        """Opens microphone stream and begins buffering, prepending pre-speech frames."""
         if self._recording:
             return
 
-        self._chunks.clear()
+        # Prepend the pre-speech ring buffer so initial consonants are preserved
+        self._chunks = list(self._ring_buffer)
         self._recording = True
 
         try:
@@ -58,6 +71,7 @@ class PushToTalkCapture(AudioCapture):
 
         result = b"".join(self._chunks)
         self._chunks.clear()
+        self._ring_buffer.clear()
         return result
 
     def cancel(self) -> None:
@@ -71,6 +85,7 @@ class PushToTalkCapture(AudioCapture):
                 pass
             self._stream = None
         self._chunks.clear()
+        self._ring_buffer.clear()
 
     def is_recording(self) -> bool:
         """Returns True if audio capture is active."""

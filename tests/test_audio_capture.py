@@ -50,3 +50,24 @@ def test_audio_capture_device_error(monkeypatch):
     with pytest.raises(AudioDeviceError) as exc_info:
         capture.start()
     assert "No default input device" in str(exc_info.value)
+
+
+def test_audio_capture_pre_speech_ring_buffer():
+    capture = PushToTalkCapture(sample_rate=16000, block_size=512, pre_buffer_ms=200)
+    assert capture.pre_buffer_blocks >= 6
+
+    # Feed 10 dummy blocks while idle/not recording
+    for i in range(10):
+        data = np.full((512, 1), fill_value=i, dtype=np.int16)
+        capture._audio_callback(data, 512, None, None)
+
+    # When start() is called, the last pre_buffer_blocks must be prepended
+    capture.start()
+    assert len(capture._chunks) == capture.pre_buffer_blocks
+    first_block = np.frombuffer(capture._chunks[0], dtype=np.int16)
+    expected_val = 10 - capture.pre_buffer_blocks
+    assert first_block[0] == expected_val
+
+    audio = capture.stop()
+    assert len(audio) == capture.pre_buffer_blocks * 512 * 2
+
