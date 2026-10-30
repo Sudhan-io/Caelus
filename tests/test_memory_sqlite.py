@@ -1,0 +1,183 @@
+import pytest
+from pathlib import Path
+from shamu.config import MemoryConfig
+from shamu.types import MemoryRecord
+from shamu.memory.sqlite_store import SQLiteMemoryStore
+
+
+@pytest.fixture
+def temp_db_path(tmp_path: Path) -> Path:
+    return tmp_path / "test_memory.db"
+
+
+@pytest.fixture
+def memory_config(temp_db_path: Path) -> MemoryConfig:
+    return MemoryConfig(db_path=str(temp_db_path), fts_enabled=True)
+
+
+@pytest.mark.asyncio
+async def test_sqlite_store_initialization_and_wal(memory_config: MemoryConfig):
+    store = SQLiteMemoryStore(memory_config)
+    assert Path(memory_config.db_path).exists()
+    assert store.is_fts_available() is True
+    store.close()
+
+
+@pytest.mark.asyncio
+async def test_sqlite_store_and_get(memory_config: MemoryConfig):
+    store = SQLiteMemoryStore(memory_config)
+    rec = MemoryRecord(
+        id="mem-1",
+        content="User preferred VS Code dark theme with JetBrains Mono font.",
+        source="conversation",
+        category="preference",
+        metadata={"editor": "vscode"},
+        created_at=1700000000.0,
+    )
+    saved_id = await store.store(rec)
+    assert saved_id == "mem-1"
+
+    retrieved = await store.get("mem-1")
+    assert retrieved is not None
+    assert retrieved.id == "mem-1"
+    assert retrieved.content == rec.content
+    assert retrieved.source == "conversation"
+    assert retrieved.category == "preference"
+    assert retrieved.metadata == {"editor": "vscode"}
+    assert retrieved.created_at == 1700000000.0
+    store.close()
+
+
+@pytest.mark.asyncio
+async def test_sqlite_store_update_existing(memory_config: MemoryConfig):
+    store = SQLiteMemoryStore(memory_config)
+    rec1 = MemoryRecord(id="mem-update", content="Initial state", category="status")
+    await store.store(rec1)
+
+    rec2 = MemoryRecord(id="mem-update", content="Updated state", category="status")
+    await store.store(rec2)
+
+    retrieved = await store.get("mem-update")
+    assert retrieved is not None
+    assert retrieved.content == "Updated state"
+    store.close()
+
+
+@pytest.mark.asyncio
+async def test_sqlite_store_delete(memory_config: MemoryConfig):
+    store = SQLiteMemoryStore(memory_config)
+    rec = MemoryRecord(id="mem-del", content="Temporary note")
+    await store.store(rec)
+    assert await store.get("mem-del") is not None
+
+    deleted = await store.delete("mem-del")
+    assert deleted is True
+    assert await store.get("mem-del") is None
+    deleted_again = await store.delete("mem-del")
+    assert deleted_again is False
+    store.close()
+
+
+@pytest.mark.asyncio
+async def test_sqlite_fts5_porter_stemming(memory_config: MemoryConfig):
+    store = SQLiteMemoryStore(memory_config)
+    await store.store(MemoryRecord(id="rec-1", content="User likes running every morning."))
+    await store.store(MemoryRecord(id="rec-2", content="Database connection pooling is configured."))
+
+    # Porter stemming: 'run' should match 'running'
+    results = await store.search_lexical("run", limit=5)
+    assert len(results) >= 1
+    assert results[0].id == "rec-1"
+    assert results[0].score > 0
+    store.close()
+
+
+@pytest.mark.asyncio
+async def test_sqlite_fts5_unicode(memory_config: MemoryConfig):
+    store = SQLiteMemoryStore(memory_config)
+    await store.store(MemoryRecord(id="rec-cafe", content="We had coffee at the café near the station."))
+
+    results = await store.search_lexical("café", limit=5)
+    assert len(results) == 1
+    assert results[0].id == "rec-cafe"
+    store.close()
+
+
+@pytest.mark.asyncio
+async def test_sqlite_fts5_special_characters_sanitization(memory_config: MemoryConfig):
+    store = SQLiteMemoryStore(memory_config)
+    await store.store(MemoryRecord(id="rec-spec", content="Test with special syntax: NOT, AND, (OR), * wildcard."))
+
+    # FTS5 characters should be safely sanitized without raising sqlite3.OperationalError
+    queries = [
+        "NOT",
+        "AND",
+        "(syntax OR wildcard)",
+        "special * syntax",
+        "\"unclosed quotes",
+        "!!! ??? &&&",
+    ]
+    for q in queries:
+        results = await store.search_lexical(q, limit=5)
+        assert isinstance(results, list)
+    store.close()
+
+
+@pytest.mark.asyncio
+async def test_sqlite_fts5_empty_query(memory_config: MemoryConfig):
+    store = SQLiteMemoryStore(memory_config)
+    await store.store(MemoryRecord(id="rec-1", content="Some valid content."))
+
+    assert await store.search_lexical("", limit=5) == []
+    assert await store.search_lexical("   ", limit=5) == []
+    assert await store.search_lexical("   \t\n  ", limit=5) == []
+    store.close()
+
+
+@pytest.mark.asyncio
+async def test_sqlite_vector_store_and_search(memory_config: MemoryConfig):
+    store = SQLiteMemoryStore(memory_config)
+    # Unit vectors for testing
+    v_target = [1.0, 0.0, 0.0]
+    v_close = [0.9, 0.1, 0.0]
+    v_far = [0.0, 1.0, 0.0]
+
+    await store.store(MemoryRecord(id="rec-close", content="Close semantic vector"), embedding=v_close)
+    await store.store(MemoryRecord(id="rec-far", content="Perpendicular semantic vector"), embedding=v_far)
+
+    results = await store.search_vector(v_target, limit=5)
+    assert len(results) == 2
+    assert results[0].id == "rec-close"
+    assert results[1].id == "rec-far"
+    assert results[0].score > results[1].score
+    store.close()
+
+
+@pytest.mark.asyncio
+async def test_sqlite_reopen_database(memory_config: MemoryConfig):
+    store1 = SQLiteMemoryStore(memory_config)
+    await store1.store(MemoryRecord(id="rec-durable", content="Durable fact across restarts"))
+    store1.close()
+
+    # Reopen
+    store2 = SQLiteMemoryStore(memory_config)
+    rec = await store2.get("rec-durable")
+    assert rec is not None
+    assert rec.content == "Durable fact across restarts"
+    search_res = await store2.search_lexical("restarts")
+    assert len(search_res) == 1
+    assert search_res[0].id == "rec-durable"
+    store2.close()
+
+
+@pytest.mark.asyncio
+async def test_sqlite_lexical_fallback_when_fts_disabled(tmp_path: Path):
+    cfg = MemoryConfig(db_path=str(tmp_path / "fallback.db"), fts_enabled=False)
+    store = SQLiteMemoryStore(cfg)
+    assert store.is_fts_available() is False
+
+    await store.store(MemoryRecord(id="rec-fb", content="User prefers python 3.12 for async programming"))
+    res = await store.search_lexical("python", limit=5)
+    assert len(res) == 1
+    assert res[0].id == "rec-fb"
+    store.close()

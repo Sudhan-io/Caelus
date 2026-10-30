@@ -1,0 +1,352 @@
+"""Zero-daemon SQLite memory store with FTS5 lexical search and vector storage."""
+
+import asyncio
+import json
+import math
+import re
+import sqlite3
+import struct
+import threading
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from shamu.config import MemoryConfig
+from shamu.types import MemoryRecord
+
+
+class SQLiteMemoryStore:
+    """Thread-safe, zero-daemon SQLite storage engine with FTS5 BM25 and vector search."""
+
+    def __init__(self, config: MemoryConfig) -> None:
+        self.config = config
+        self.db_path = Path(config.db_path)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
+
+        self._conn = sqlite3.connect(
+            str(self.db_path),
+            check_same_thread=False,
+            isolation_level=None,  # Autocommit mode with explicit transactions
+        )
+        self._conn.row_factory = sqlite3.Row
+
+        self._fts_available = False
+        self._init_db()
+
+    def _init_db(self) -> None:
+        """Initializes tables, PRAGMAs, and FTS5 virtual tables."""
+        with self._lock:
+            cur = self._conn.cursor()
+            cur.execute("PRAGMA journal_mode = WAL;")
+            cur.execute("PRAGMA synchronous = NORMAL;")
+            cur.execute("PRAGMA foreign_keys = ON;")
+
+            # Base memories table
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS memories (
+                    id TEXT PRIMARY KEY,
+                    content TEXT NOT NULL,
+                    source TEXT NOT NULL,
+                    category TEXT NOT NULL,
+                    metadata TEXT NOT NULL,
+                    created_at REAL NOT NULL
+                );
+            """)
+
+            # Embeddings storage table
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS embeddings (
+                    memory_id TEXT PRIMARY KEY REFERENCES memories(id) ON DELETE CASCADE,
+                    vector BLOB NOT NULL,
+                    dims INTEGER NOT NULL
+                );
+            """)
+
+            # Check FTS5 availability
+            if self.config.fts_enabled:
+                try:
+                    cur.execute("CREATE VIRTUAL TABLE IF NOT EXISTS _test_fts USING fts5(txt);")
+                    cur.execute("DROP TABLE _test_fts;")
+                    # FTS5 works; create memories_fts virtual table
+                    cur.execute("""
+                        CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
+                            id UNINDEXED,
+                            content,
+                            tokenize='porter unicode61'
+                        );
+                    """)
+                    self._fts_available = True
+                except sqlite3.OperationalError:
+                    self._fts_available = False
+            else:
+                self._fts_available = False
+
+    def is_fts_available(self) -> bool:
+        """Returns True if FTS5 is active and available."""
+        return self._fts_available
+
+    def _sanitize_fts_query(self, query: str) -> Optional[str]:
+        """Sanitizes user input to prevent FTS5 syntax errors with special chars and booleans."""
+        if not query or not query.strip():
+            return None
+
+        # Extract alphanumeric terms preserving unicode
+        tokens = re.findall(r"[\w]+", query, flags=re.UNICODE)
+        # Exclude bare FTS5 reserved keywords if isolated
+        reserved = {"NOT", "AND", "OR", "NEAR"}
+        valid_terms = [t for t in tokens if t.upper() not in reserved]
+
+        if not valid_terms:
+            return None
+
+        # Format as prefix tokens e.g. "term1"* "term2"*
+        formatted = " ".join(f'"{term}"*' for term in valid_terms)
+        return formatted
+
+    async def store(self, record: MemoryRecord, embedding: Optional[List[float]] = None) -> str:
+        """Stores or updates a memory record and its optional embedding vector."""
+        return await asyncio.to_thread(self._sync_store, record, embedding)
+
+    def _sync_store(self, record: MemoryRecord, embedding: Optional[List[float]] = None) -> str:
+        metadata_str = json.dumps(record.metadata, ensure_ascii=False)
+        with self._lock:
+            cur = self._conn.cursor()
+            cur.execute("BEGIN IMMEDIATE;")
+            try:
+                cur.execute(
+                    """
+                    INSERT INTO memories (id, content, source, category, metadata, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(id) DO UPDATE SET
+                        content=excluded.content,
+                        source=excluded.source,
+                        category=excluded.category,
+                        metadata=excluded.metadata,
+                        created_at=excluded.created_at;
+                    """,
+                    (record.id, record.content, record.source, record.category, metadata_str, record.created_at),
+                )
+
+                if self._fts_available:
+                    # Update FTS5 index: delete existing then insert
+                    cur.execute("DELETE FROM memories_fts WHERE id = ?;", (record.id,))
+                    cur.execute(
+                        "INSERT INTO memories_fts (id, content) VALUES (?, ?);",
+                        (record.id, record.content),
+                    )
+
+                if embedding is not None and len(embedding) > 0:
+                    blob = struct.pack(f"{len(embedding)}f", *embedding)
+                    cur.execute(
+                        """
+                        INSERT INTO embeddings (memory_id, vector, dims)
+                        VALUES (?, ?, ?)
+                        ON CONFLICT(memory_id) DO UPDATE SET
+                            vector=excluded.vector,
+                            dims=excluded.dims;
+                        """,
+                        (record.id, blob, len(embedding)),
+                    )
+                cur.execute("COMMIT;")
+            except Exception:
+                cur.execute("ROLLBACK;")
+                raise
+        return record.id
+
+    async def get(self, record_id: str) -> Optional[MemoryRecord]:
+        """Retrieves a memory record by ID."""
+        return await asyncio.to_thread(self._sync_get, record_id)
+
+    def _sync_get(self, record_id: str) -> Optional[MemoryRecord]:
+        with self._lock:
+            cur = self._conn.cursor()
+            cur.execute(
+                "SELECT id, content, source, category, metadata, created_at FROM memories WHERE id = ?;",
+                (record_id,),
+            )
+            row = cur.fetchone()
+            if not row:
+                return None
+            return MemoryRecord(
+                id=row["id"],
+                content=row["content"],
+                source=row["source"],
+                category=row["category"],
+                metadata=json.loads(row["metadata"]),
+                created_at=row["created_at"],
+            )
+
+    async def delete(self, record_id: str) -> bool:
+        """Deletes a memory record and any associated embedding."""
+        return await asyncio.to_thread(self._sync_delete, record_id)
+
+    def _sync_delete(self, record_id: str) -> bool:
+        with self._lock:
+            cur = self._conn.cursor()
+            cur.execute("BEGIN IMMEDIATE;")
+            try:
+                cur.execute("DELETE FROM memories WHERE id = ?;", (record_id,))
+                changes = cur.rowcount
+                if self._fts_available:
+                    cur.execute("DELETE FROM memories_fts WHERE id = ?;", (record_id,))
+                cur.execute("DELETE FROM embeddings WHERE memory_id = ?;", (record_id,))
+                cur.execute("COMMIT;")
+                return changes > 0
+            except Exception:
+                cur.execute("ROLLBACK;")
+                raise
+
+    async def search_lexical(self, query: str, limit: int = 10) -> List[MemoryRecord]:
+        """Searches memories using BM25 ranking via FTS5, falling back to LIKE if unavailable."""
+        return await asyncio.to_thread(self._sync_search_lexical, query, limit)
+
+    def _sync_search_lexical(self, query: str, limit: int = 10) -> List[MemoryRecord]:
+        if not query or not query.strip():
+            return []
+
+        if not self._fts_available:
+            return self._sync_fallback_search(query, limit)
+
+        sanitized = self._sanitize_fts_query(query)
+        if not sanitized:
+            return []
+
+        with self._lock:
+            cur = self._conn.cursor()
+            # SQLite bm25() returns negative values where lower is better match.
+            # We negate it so higher positive score is better match.
+            query_sql = f"""
+                SELECT
+                    m.id, m.content, m.source, m.category, m.metadata, m.created_at,
+                    -bm25(memories_fts, {self.config.bm25_k1}, {self.config.bm25_b}) AS score
+                FROM memories_fts f
+                JOIN memories m ON f.id = m.id
+                WHERE memories_fts MATCH ?
+                ORDER BY score DESC
+                LIMIT ?;
+            """
+            try:
+                cur.execute(query_sql, (sanitized, limit))
+                rows = cur.fetchall()
+            except sqlite3.OperationalError:
+                # Fallback to LIKE if FTS query syntax still fails
+                return self._sync_fallback_search(query, limit)
+
+            results: List[MemoryRecord] = []
+            for row in rows:
+                results.append(
+                    MemoryRecord(
+                        id=row["id"],
+                        content=row["content"],
+                        source=row["source"],
+                        category=row["category"],
+                        metadata=json.loads(row["metadata"]),
+                        created_at=row["created_at"],
+                        score=float(row["score"]),
+                    )
+                )
+            return results
+
+    def _sync_fallback_search(self, query: str, limit: int = 10) -> List[MemoryRecord]:
+        tokens = [t for t in re.findall(r"[\w]+", query, flags=re.UNICODE) if len(t) > 1]
+        if not tokens:
+            return []
+
+        pattern = f"%{tokens[0]}%"
+        with self._lock:
+            cur = self._conn.cursor()
+            cur.execute(
+                """
+                SELECT id, content, source, category, metadata, created_at
+                FROM memories
+                WHERE content LIKE ?
+                ORDER BY created_at DESC
+                LIMIT ?;
+                """,
+                (pattern, limit),
+            )
+            rows = cur.fetchall()
+            results = []
+            for row in rows:
+                results.append(
+                    MemoryRecord(
+                        id=row["id"],
+                        content=row["content"],
+                        source=row["source"],
+                        category=row["category"],
+                        metadata=json.loads(row["metadata"]),
+                        created_at=row["created_at"],
+                        score=1.0,
+                    )
+                )
+            return results
+
+    async def search_vector(self, query_vector: List[float], limit: int = 10) -> List[MemoryRecord]:
+        """Performs brute-force in-memory cosine similarity search over stored vectors."""
+        return await asyncio.to_thread(self._sync_search_vector, query_vector, limit)
+
+    def _sync_search_vector(self, query_vector: List[float], limit: int = 10) -> List[MemoryRecord]:
+        if not query_vector:
+            return []
+
+        q_norm = math.sqrt(sum(x * x for x in query_vector))
+        if q_norm == 0.0:
+            return []
+
+        with self._lock:
+            cur = self._conn.cursor()
+            cur.execute("SELECT memory_id, vector, dims FROM embeddings;")
+            rows = cur.fetchall()
+
+            scored_ids = []
+            for row in rows:
+                dims = row["dims"]
+                if dims != len(query_vector):
+                    continue
+                v = struct.unpack(f"{dims}f", row["vector"])
+                dot = sum(a * b for a, b in zip(query_vector, v))
+                v_norm = math.sqrt(sum(x * x for x in v))
+                sim = (dot / (q_norm * v_norm)) if (q_norm > 0 and v_norm > 0) else 0.0
+                scored_ids.append((row["memory_id"], sim))
+
+            # Sort descending by cosine similarity
+            scored_ids.sort(key=lambda item: item[1], reverse=True)
+            top_matches = scored_ids[:limit]
+
+            results: List[MemoryRecord] = []
+            for mem_id, sim in top_matches:
+                rec = self._sync_get(mem_id)
+                if rec:
+                    rec.score = sim
+                    results.append(rec)
+            return results
+
+    async def get_all(self) -> List[MemoryRecord]:
+        """Returns all stored memories."""
+        return await asyncio.to_thread(self._sync_get_all)
+
+    def _sync_get_all(self) -> List[MemoryRecord]:
+        with self._lock:
+            cur = self._conn.cursor()
+            cur.execute("SELECT id, content, source, category, metadata, created_at FROM memories ORDER BY created_at ASC;")
+            rows = cur.fetchall()
+            return [
+                MemoryRecord(
+                    id=row["id"],
+                    content=row["content"],
+                    source=row["source"],
+                    category=row["category"],
+                    metadata=json.loads(row["metadata"]),
+                    created_at=row["created_at"],
+                )
+                for row in rows
+            ]
+
+    def close(self) -> None:
+        """Closes the underlying SQLite connection."""
+        with self._lock:
+            if self._conn:
+                try:
+                    self._conn.close()
+                except Exception:
+                    pass
