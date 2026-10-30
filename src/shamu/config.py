@@ -9,6 +9,16 @@ import keyring
 SERVICE_NAME = "shamu_assistant"
 
 
+class SpeechConfig(BaseModel):
+    """Configuration for local speech recognition, synthesis, and VAD."""
+    stt_model_size: str = Field(default="large-v3-turbo", description="Whisper model size/variant")
+    stt_cpu_threads: int = Field(default=4, description="Number of CPU threads dedicated to STT decoding")
+    stt_p_cores: list[int] = Field(default_factory=lambda: [0, 1, 2, 3], description="Intel physical P-Core affinity list")
+    vad_trailing_silence_ms: int = Field(default=400, description="Milliseconds of trailing silence to finalize recording")
+    pre_speech_buffer_ms: int = Field(default=200, description="Milliseconds of audio pre-buffering to prevent clipped starts")
+    custom_lexicon_path: str = Field(default="data/lexicon.json", description="Path to custom vocabulary and domain terminology file")
+
+
 class ShamuConfig(BaseModel):
     """Global SHAMU assistant settings."""
     local_model: str = Field(default="qwen2.5:7b-instruct-q4_K_M", description="Primary local Ollama model")
@@ -17,6 +27,7 @@ class ShamuConfig(BaseModel):
     timeout_seconds: int = Field(default=30, description="HTTP request timeout in seconds")
     workspace_root: Path = Field(default_factory=Path.cwd, description="Default root directory for workspace file tasks")
     data_dir: Path = Field(default_factory=lambda: Path.home() / ".shamu", description="User data directory")
+    speech: SpeechConfig = Field(default_factory=SpeechConfig, description="Speech subsystem configuration")
 
     @classmethod
     def load_from_file(cls, path: Path) -> "ShamuConfig":

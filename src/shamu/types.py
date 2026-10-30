@@ -69,6 +69,16 @@ class ToolDefinition(BaseModel):
         }
 
 
+class SpeechConfigModel(BaseModel):
+    """Schema model for speech configuration settings."""
+    stt_model_size: str = "large-v3-turbo"
+    stt_cpu_threads: int = 4
+    stt_p_cores: List[int] = Field(default_factory=lambda: [0, 1, 2, 3])
+    vad_trailing_silence_ms: int = 400
+    pre_speech_buffer_ms: int = 200
+    custom_lexicon_path: str = "data/lexicon.json"
+
+
 class ChatChunk(BaseModel):
     """Incremental chunk streamed from an LLM."""
     text_delta: str = ""

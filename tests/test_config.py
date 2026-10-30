@@ -43,3 +43,14 @@ def test_keyring_secret_management(monkeypatch):
     set_api_key("openrouter", "sk-test-key-12345")
     retrieved = get_api_key("openrouter")
     assert retrieved == "sk-test-key-12345"
+
+
+def test_speech_config_defaults():
+    cfg = ShamuConfig()
+    assert hasattr(cfg, "speech")
+    assert cfg.speech.stt_model_size == "large-v3-turbo"
+    assert cfg.speech.stt_cpu_threads == 4
+    assert cfg.speech.stt_p_cores == [0, 1, 2, 3]
+    assert cfg.speech.pre_speech_buffer_ms == 200
+    assert cfg.speech.custom_lexicon_path == "data/lexicon.json"
+
