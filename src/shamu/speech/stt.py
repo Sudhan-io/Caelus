@@ -1,14 +1,22 @@
 """Faster-Whisper Speech-to-Text running on CPU with INT8 quantization."""
 
 import asyncio
-from typing import Optional
+import logging
+from typing import List, Optional
 import numpy as np
 from shamu.protocols import SpeechToTextEngine, SpeechProcessingError
+
+try:
+    import psutil
+except ImportError:
+    psutil = None
 
 try:
     from faster_whisper import WhisperModel
 except ImportError:
     WhisperModel = None
+
+logger = logging.getLogger(__name__)
 
 
 class FasterWhisperSTT(SpeechToTextEngine):
@@ -16,16 +24,34 @@ class FasterWhisperSTT(SpeechToTextEngine):
 
     def __init__(
         self,
-        model_size: str = "base.en",
+        model_size: str = "large-v3-turbo",
         device: str = "cpu",
         compute_type: str = "int8",
         cpu_threads: int = 4,
+        p_cores: Optional[List[int]] = None,
+        beam_size: int = 1,
     ):
         self.model_size = model_size
         self.device = device
         self.compute_type = compute_type
         self.cpu_threads = cpu_threads
+        self.p_cores = p_cores if p_cores is not None else [0, 1, 2, 3]
+        self.beam_size = beam_size
         self._model = None
+
+    def _apply_cpu_affinity(self) -> None:
+        """Pins worker thread to designated Intel Performance-cores if supported."""
+        if not self.p_cores or psutil is None:
+            return
+        try:
+            proc = psutil.Process()
+            # Verify requested cores are within system logical core count
+            available_cores = psutil.cpu_count(logical=True) or 12
+            valid_cores = [c for c in self.p_cores if 0 <= c < available_cores]
+            if valid_cores:
+                proc.cpu_affinity(valid_cores)
+        except Exception as e:
+            logger.debug("Could not set CPU affinity to %s: %s", self.p_cores, e)
 
     def _get_model(self):
         """Lazy-loads WhisperModel into CPU memory."""
@@ -34,6 +60,7 @@ class FasterWhisperSTT(SpeechToTextEngine):
                 raise SpeechProcessingError(
                     "faster-whisper is not installed. Install via 'pip install faster-whisper'."
                 )
+            self._apply_cpu_affinity()
             self._model = WhisperModel(
                 self.model_size,
                 device=self.device,
@@ -42,18 +69,34 @@ class FasterWhisperSTT(SpeechToTextEngine):
             )
         return self._model
 
-    def _sync_transcribe(self, audio_float: np.ndarray) -> str:
-        """Runs blocking inference in thread pool."""
+    def _sync_transcribe(
+        self,
+        audio_float: np.ndarray,
+        initial_prompt: Optional[str] = None,
+        beam_size: Optional[int] = None,
+    ) -> str:
+        """Runs blocking inference in thread pool with P-core affinity and dynamic prompt."""
+        self._apply_cpu_affinity()
         model = self._get_model()
-        segments, _ = model.transcribe(
-            audio_float,
-            beam_size=1,
-            language="en",
-            vad_filter=True,
-        )
+
+        kwargs = {
+            "beam_size": beam_size or self.beam_size,
+            "language": "en",
+            "vad_filter": True,
+        }
+        if initial_prompt:
+            kwargs["initial_prompt"] = initial_prompt
+
+        segments, _ = model.transcribe(audio_float, **kwargs)
         return " ".join(s.text.strip() for s in segments).strip()
 
-    async def transcribe(self, audio_data: bytes, sample_rate: int = 16000) -> str:
+    async def transcribe(
+        self,
+        audio_data: bytes,
+        sample_rate: int = 16000,
+        initial_prompt: Optional[str] = None,
+        beam_size: Optional[int] = None,
+    ) -> str:
         """Transcribes raw 16-bit PCM audio bytes to text asynchronously."""
         if not audio_data or len(audio_data) < 1024:
             return ""
@@ -63,6 +106,11 @@ class FasterWhisperSTT(SpeechToTextEngine):
         audio_float = samples.astype(np.float32) / 32768.0
 
         try:
-            return await asyncio.to_thread(self._sync_transcribe, audio_float)
+            return await asyncio.to_thread(
+                self._sync_transcribe,
+                audio_float,
+                initial_prompt=initial_prompt,
+                beam_size=beam_size,
+            )
         except Exception as e:
             raise SpeechProcessingError(f"Transcription failed: {e}") from e
