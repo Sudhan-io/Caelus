@@ -7,6 +7,11 @@ from shamu.memory.embedding import (
     normalize_vector,
     cosine_similarity,
 )
+from shamu.memory.hybrid import (
+    HybridRetriever,
+    reciprocal_rank_fusion,
+    format_retrieved_context,
+)
 
 __all__ = [
     "SQLiteMemoryStore",
@@ -14,5 +19,9 @@ __all__ = [
     "MockEmbeddingBackend",
     "normalize_vector",
     "cosine_similarity",
+    "HybridRetriever",
+    "reciprocal_rank_fusion",
+    "format_retrieved_context",
 ]
+
 
