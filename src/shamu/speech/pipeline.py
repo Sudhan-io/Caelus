@@ -14,6 +14,7 @@ from shamu.speech.vad import VoiceActivityDetector, VADState
 from shamu.speech.stt import FasterWhisperSTT
 from shamu.speech.tts import TextToSpeech
 from shamu.speech.sentence_splitter import SentenceSplitter
+from shamu.speech.lexicon import DynamicLexicon
 from shamu.gateway.router import ModelGateway
 
 
@@ -27,20 +28,36 @@ class VoicePipeline:
         gateway: Optional[ModelProvider] = None,
         capture: Optional[AudioCapture] = None,
         vad: Optional[VoiceActivityDetector] = None,
+        lexicon: Optional[DynamicLexicon] = None,
     ):
         self.stt = stt or FasterWhisperSTT()
         self.tts = tts or TextToSpeech()
         self.gateway = gateway or ModelGateway()
         self.capture = capture or PushToTalkCapture()
         self.vad = vad or VoiceActivityDetector()
+        self.lexicon = lexicon
 
-    async def listen_and_transcribe(self, timeout_sec: float = 10.0) -> str:
+    async def listen_and_transcribe(
+        self,
+        timeout_sec: float = 10.0,
+        initial_prompt: Optional[str] = None,
+    ) -> str:
         """Captures Push-to-Talk utterance with automatic VAD silence detection."""
         self.vad.reset()
-        audio_data = await self.capture.record_utterance(timeout_sec=timeout_sec)
+        try:
+            audio_data = await self.capture.record_utterance(timeout_sec=timeout_sec)
+        except TypeError:
+            # Fallback if capture protocol implementation takes no arguments
+            audio_data = await self.capture.record_utterance()
+
         if not audio_data:
             return ""
-        return await self.stt.transcribe(audio_data)
+
+        prompt = initial_prompt
+        if prompt is None and self.lexicon is not None:
+            prompt = self.lexicon.build_initial_prompt()
+
+        return await self.stt.transcribe(audio_data, initial_prompt=prompt)
 
     async def run_voice_turn(
         self,
@@ -50,7 +67,7 @@ class VoicePipeline:
         """Runs a complete conversational voice turn.
         
         Streams text tokens back to the caller while concurrently synthesizing
-        sentences to the TTS audio output.
+        sentences and clauses to the TTS audio output for sub-400ms TTFA.
         """
         user_text = prompt
         if not user_text:
@@ -62,7 +79,7 @@ class VoicePipeline:
         conv_history = history if history is not None else []
         conv_history.append(ChatMessage(role=Role.USER, content=user_text))
 
-        splitter = SentenceSplitter()
+        splitter = SentenceSplitter(min_clause_words=4)
         full_reply_buffer = []
 
         async for chunk in self.gateway.stream_chat(conv_history):
@@ -70,10 +87,10 @@ class VoicePipeline:
                 yield chunk.text_delta
                 full_reply_buffer.append(chunk.text_delta)
 
-                # Check if a sentence completed
+                # Check if a sentence or clause completed
                 sentences = splitter.feed(chunk.text_delta)
                 for sentence in sentences:
-                    # Stream sentence to TTS
+                    # Stream sentence or clause to TTS
                     async for _ in self.tts.synthesize_stream(sentence):
                         pass
 

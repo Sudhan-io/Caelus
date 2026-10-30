@@ -87,8 +87,14 @@ class ModelProvider(Protocol):
 class SpeechToTextEngine(Protocol):
     """Abstract interface for Speech-to-Text transcription (Faster-Whisper, etc.)."""
 
-    async def transcribe(self, audio_data: bytes, sample_rate: int = 16000) -> str:
-        """Transcribes raw PCM audio bytes to text."""
+    async def transcribe(
+        self,
+        audio_data: bytes,
+        sample_rate: int = 16000,
+        initial_prompt: Optional[str] = None,
+        **kwargs,
+    ) -> str:
+        """Transcribes raw PCM audio bytes to text with optional context bias."""
         ...
 
 

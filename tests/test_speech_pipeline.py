@@ -6,7 +6,17 @@ from shamu.speech.pipeline import VoicePipeline
 
 
 class MockSTT(SpeechToTextEngine):
-    async def transcribe(self, audio_data: bytes, sample_rate: int = 16000) -> str:
+    def __init__(self):
+        self.received_prompt = None
+
+    async def transcribe(
+        self,
+        audio_data: bytes,
+        sample_rate: int = 16000,
+        initial_prompt: Optional[str] = None,
+        **kwargs,
+    ) -> str:
+        self.received_prompt = initial_prompt
         return "What is the time?"
 
 
@@ -23,7 +33,7 @@ class MockTTS(TextToSpeechEngine):
 
 
 class MockCapture(AudioCapture):
-    async def record_utterance(self) -> bytes:
+    async def record_utterance(self, timeout_sec: float = 15.0) -> bytes:
         return b"DUMMY_AUDIO_DATA"
 
     def is_recording(self) -> bool:
@@ -70,3 +80,54 @@ async def test_voice_pipeline_full_turn():
     assert len(tts.spoken_sentences) == 2
     assert tts.spoken_sentences[0] == "It is 10 AM."
     assert tts.spoken_sentences[1] == "Have a great day!"
+
+
+@pytest.mark.asyncio
+async def test_voice_pipeline_with_dynamic_lexicon(tmp_path):
+    from shamu.speech.lexicon import DynamicLexicon
+
+    lexicon = DynamicLexicon(custom_lexicon_path=tmp_path / "lexicon.json")
+    stt = MockSTT()
+    tts = MockTTS()
+    gateway = MockGateway()
+    capture = MockCapture()
+
+    pipeline = VoicePipeline(
+        stt=stt,
+        tts=tts,
+        gateway=gateway,
+        capture=capture,
+        lexicon=lexicon,
+    )
+
+    # Calling listen_and_transcribe should pass initial_prompt built from lexicon
+    transcribed = await pipeline.listen_and_transcribe()
+    assert transcribed == "What is the time?"
+    assert stt.received_prompt is not None
+    assert "S.H.A.M.U." in stt.received_prompt
+
+
+@pytest.mark.asyncio
+async def test_voice_pipeline_clause_streaming_ttfa():
+    class ClauseGateway(ModelProvider):
+        async def stream_chat(self, messages, tools=None, temperature=0.7, max_tokens=None):
+            # Stream clauses before sentence ends
+            yield ChatChunk(text_delta="Scanning all system directories now, ")
+            yield ChatChunk(text_delta="this will take only a few moments.")
+            yield ChatChunk(finish_reason="stop")
+
+        async def complete_chat(self, messages, tools=None, temperature=0.7, max_tokens=None):
+            pass
+
+    stt = MockSTT()
+    tts = MockTTS()
+    gateway = ClauseGateway()
+    pipeline = VoicePipeline(stt=stt, tts=tts, gateway=gateway)
+
+    chunks = [c async for c in pipeline.run_voice_turn(prompt="Check files")]
+    assert len(chunks) == 2
+    # Verify clause was dispatched to TTS before full sentence finished
+    assert len(tts.spoken_sentences) == 2
+    assert tts.spoken_sentences[0] == "Scanning all system directories now,"
+    assert tts.spoken_sentences[1] == "this will take only a few moments."
+
