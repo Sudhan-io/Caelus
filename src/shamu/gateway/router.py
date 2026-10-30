@@ -35,6 +35,7 @@ class ModelGateway(ModelProvider):
             base_url=cfg.ollama_url,
             model=cfg.local_model,
             timeout=float(cfg.timeout_seconds),
+            inference_config=cfg.inference,
         )
         self.openrouter = openrouter_provider or OpenRouterProvider(
             model=cfg.fallback_model,

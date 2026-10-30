@@ -3,6 +3,7 @@
 import json
 from typing import AsyncIterator, List, Optional
 import httpx
+from shamu.config import InferenceConfig
 from shamu.types import ChatMessage, ToolDefinition, ChatChunk, ChatResponse, ToolCall
 from shamu.protocols import (
     ModelProvider,
@@ -20,10 +21,27 @@ class OllamaProvider(ModelProvider):
         base_url: str = "http://localhost:11434",
         model: str = "qwen2.5:7b-instruct-q4_K_M",
         timeout: float = 30.0,
+        inference_config: Optional[InferenceConfig] = None,
     ):
         self.base_url = base_url.rstrip("/")
         self.model = model
         self.timeout = timeout
+        self.inference_config = inference_config or InferenceConfig()
+
+    def _build_options(self, temperature: float, include_advanced: bool = True) -> dict:
+        opts: dict = {
+            "num_ctx": self.inference_config.num_ctx,
+            "keep_alive": self.inference_config.keep_alive,
+            "temperature": temperature,
+        }
+        if include_advanced:
+            if self.inference_config.flash_attention:
+                opts["flash_attention"] = True
+            if self.inference_config.cache_type_k and self.inference_config.cache_type_k != "f16":
+                opts["cache_type_k"] = self.inference_config.cache_type_k
+            if self.inference_config.cache_type_v and self.inference_config.cache_type_v != "f16":
+                opts["cache_type_v"] = self.inference_config.cache_type_v
+        return opts
 
     async def stream_chat(
         self,
@@ -39,7 +57,7 @@ class OllamaProvider(ModelProvider):
             "messages": [m.to_dict() for m in messages],
             "temperature": temperature,
             "stream": True,
-            "options": {"keep_alive": "5m"},
+            "options": self._build_options(temperature),
         }
         if max_tokens:
             payload["max_tokens"] = max_tokens
@@ -127,7 +145,7 @@ class OllamaProvider(ModelProvider):
             "messages": [m.to_dict() for m in messages],
             "temperature": temperature,
             "stream": False,
-            "options": {"keep_alive": "5m"},
+            "options": self._build_options(temperature),
         }
         if max_tokens:
             payload["max_tokens"] = max_tokens

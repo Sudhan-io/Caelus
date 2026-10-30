@@ -99,8 +99,8 @@ class SQLiteMemoryStore:
         if not valid_terms:
             return None
 
-        # Format as prefix tokens e.g. "term1"* "term2"*
-        formatted = " ".join(f'"{term}"*' for term in valid_terms)
+        # Format as prefix tokens joined with OR so multi-word conversational queries rank by term overlap
+        formatted = " OR ".join(f'"{term}"*' for term in valid_terms)
         return formatted
 
     async def store(self, record: MemoryRecord, embedding: Optional[List[float]] = None) -> str:
