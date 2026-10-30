@@ -1,7 +1,7 @@
 """Abstract interfaces and exception hierarchy for SHAMU."""
 
 from typing import Protocol, AsyncIterator, List, Optional, runtime_checkable
-from shamu.types import ChatMessage, ToolDefinition, ChatChunk, ChatResponse
+from shamu.types import ChatMessage, ToolDefinition, ChatChunk, ChatResponse, MemoryRecord
 
 
 # =====================================================================
@@ -126,4 +126,43 @@ class AudioCapture(Protocol):
     def cancel(self) -> None:
         """Cancels active recording and releases the microphone device."""
         ...
+
+
+# =====================================================================
+# Memory and Retrieval Protocols
+# =====================================================================
+
+@runtime_checkable
+class MemoryStore(Protocol):
+    """Abstract interface for zero-daemon persistent memory storage."""
+
+    async def store(self, record: MemoryRecord, embedding: Optional[List[float]] = None) -> str:
+        """Persists a memory record and optional embedding vector, returning its ID."""
+        ...
+
+    async def search_lexical(self, query: str, limit: int = 10) -> List[MemoryRecord]:
+        """Performs full-text keyword search using BM25 ranking."""
+        ...
+
+    async def search_vector(self, query_vector: List[float], limit: int = 10) -> List[MemoryRecord]:
+        """Performs semantic vector search using cosine similarity."""
+        ...
+
+    async def get(self, record_id: str) -> Optional[MemoryRecord]:
+        """Retrieves a single memory record by its ID."""
+        ...
+
+    async def delete(self, record_id: str) -> bool:
+        """Deletes a memory record and any associated embedding."""
+        ...
+
+
+@runtime_checkable
+class Retriever(Protocol):
+    """Abstract interface for hybrid retrieval combining lexical and semantic search."""
+
+    async def retrieve(self, query: str, limit: int = 5) -> List[MemoryRecord]:
+        """Retrieves ranked memory records relevant to the query."""
+        ...
+
 

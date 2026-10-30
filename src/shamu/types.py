@@ -1,5 +1,6 @@
 """Core Pydantic data models for SHAMU."""
 
+import time
 from enum import Enum
 from typing import Any, Dict, List, Optional
 from pydantic import BaseModel, Field
@@ -100,4 +101,16 @@ class ChatResponse(BaseModel):
     tool_calls: Optional[List[ToolCall]] = None
     finish_reason: Optional[str] = None
     usage: Optional[Dict[str, int]] = None
+
+
+class MemoryRecord(BaseModel):
+    """Durable memory record for facts, preferences, and interactions."""
+    id: str = Field(description="Unique record identifier")
+    content: str = Field(description="Text content of the memory or interaction")
+    source: str = Field(default="conversation", description="Origin of record (e.g. conversation, user_explicit, document)")
+    category: str = Field(default="general", description="Categorization (e.g. preference, project, identity, fact)")
+    metadata: Dict[str, Any] = Field(default_factory=dict, description="Arbitrary JSON metadata")
+    created_at: float = Field(default_factory=time.time, description="Unix timestamp of record creation")
+    score: float = Field(default=0.0, description="Relevance score assigned during retrieval")
+
 

@@ -19,6 +19,31 @@ class SpeechConfig(BaseModel):
     custom_lexicon_path: str = Field(default="data/lexicon.json", description="Path to custom vocabulary and domain terminology file")
 
 
+class MemoryConfig(BaseModel):
+    """Configuration for persistent zero-daemon memory storage and hybrid retrieval."""
+    db_path: str = Field(default="data/memory.db", description="Path to SQLite memory database")
+    fts_enabled: bool = Field(default=True, description="Enable SQLite FTS5 full-text lexical indexing")
+    bm25_k1: float = Field(default=1.2, description="BM25 term frequency saturation parameter")
+    bm25_b: float = Field(default=0.75, description="BM25 document length normalization parameter")
+    embedding_enabled: bool = Field(default=True, description="Enable local semantic embedding search")
+    embedding_model: str = Field(default="BAAI/bge-small-en-v1.5", description="Local sentence transformer embedding model")
+    hybrid_rrf_k: int = Field(default=60, description="Reciprocal Rank Fusion smoothing constant k")
+    context_token_budget: int = Field(default=4000, description="Maximum token budget allocated for conversation history")
+    max_retrieved_memories: int = Field(default=5, description="Maximum number of memory facts injected into prompt context")
+    min_relevance_score: float = Field(default=0.0, description="Minimum hybrid score threshold for injection")
+
+
+class InferenceConfig(BaseModel):
+    """Configuration for local Ollama inference optimization parameters."""
+    num_ctx: int = Field(default=4096, description="Context window size allocated in VRAM")
+    temperature: float = Field(default=0.7, description="Generation sampling temperature")
+    flash_attention: bool = Field(default=False, description="Enable Flash Attention in Ollama backend if supported")
+    cache_type_k: str = Field(default="f16", description="KV cache key quantization type (e.g. f16, q8_0, q4_0)")
+    cache_type_v: str = Field(default="f16", description="KV cache value quantization type (e.g. f16, q8_0, q4_0)")
+    keep_alive: str = Field(default="5m", description="Model stay-in-VRAM duration after last inference")
+    prompt_lookup_decoding: bool = Field(default=False, description="Enable speculative prompt lookup decoding if supported")
+
+
 class ShamuConfig(BaseModel):
     """Global SHAMU assistant settings."""
     local_model: str = Field(default="qwen2.5:7b-instruct-q4_K_M", description="Primary local Ollama model")
@@ -28,6 +53,8 @@ class ShamuConfig(BaseModel):
     workspace_root: Path = Field(default_factory=Path.cwd, description="Default root directory for workspace file tasks")
     data_dir: Path = Field(default_factory=lambda: Path.home() / ".shamu", description="User data directory")
     speech: SpeechConfig = Field(default_factory=SpeechConfig, description="Speech subsystem configuration")
+    memory: MemoryConfig = Field(default_factory=MemoryConfig, description="Persistent hybrid memory configuration")
+    inference: InferenceConfig = Field(default_factory=InferenceConfig, description="Local inference optimization configuration")
 
     @classmethod
     def load_from_file(cls, path: Path) -> "ShamuConfig":
