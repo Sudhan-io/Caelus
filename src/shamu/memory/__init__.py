@@ -12,6 +12,11 @@ from shamu.memory.hybrid import (
     reciprocal_rank_fusion,
     format_retrieved_context,
 )
+from shamu.memory.context_compactor import (
+    ContextCompactor,
+    estimate_message_tokens,
+    estimate_history_tokens,
+)
 
 __all__ = [
     "SQLiteMemoryStore",
@@ -22,6 +27,10 @@ __all__ = [
     "HybridRetriever",
     "reciprocal_rank_fusion",
     "format_retrieved_context",
+    "ContextCompactor",
+    "estimate_message_tokens",
+    "estimate_history_tokens",
 ]
+
 
 
