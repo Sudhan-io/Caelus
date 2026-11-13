@@ -111,3 +111,55 @@ def test_get_tool_definitions_filters_prohibited():
     assert "disable_firewall" not in names
     assert "elevate_uac" not in names
 
+
+def test_validate_call_rejects_non_dict_arguments():
+    reg = ToolRegistry()
+    for bad_args in [None, "invalid_str", [1, 2, 3], 42, 3.14, True]:
+        valid, err = reg.validate_call("read_file", bad_args)
+        assert valid is False
+        assert "dictionary" in err.lower() or "dict" in err.lower()
+
+
+def test_synchronized_builtin_tools_match_firewall_tiers():
+    from shamu.security.firewall import TIER_1_TOOLS, TIER_2_TOOLS, TIER_3_TOOLS
+
+    reg = ToolRegistry()
+    expected_all_builtins = {
+        "read_file",
+        "write_file",
+        "append_file",
+        "list_directory",
+        "get_system_metrics",
+        "search_local_history",
+        "focus_application",
+        "powershell_exec",
+        "delete_file",
+        "kill_process",
+    }
+
+    # Verify disjointness
+    assert TIER_1_TOOLS.isdisjoint(TIER_2_TOOLS)
+    assert TIER_2_TOOLS.isdisjoint(TIER_3_TOOLS)
+    assert TIER_1_TOOLS.isdisjoint(TIER_3_TOOLS)
+
+    # Union must exactly equal the 10 built-in tools
+    combined = TIER_1_TOOLS | TIER_2_TOOLS | TIER_3_TOOLS
+    assert combined == expected_all_builtins
+
+    # Verify each tool is properly registered with correct tier in ToolRegistry
+    for name in TIER_1_TOOLS:
+        cap = reg.get(name)
+        assert cap is not None, f"Tool {name} missing from ToolRegistry"
+        assert cap.tier == PermissionTier.TIER_1_READ_ONLY
+
+    for name in TIER_2_TOOLS:
+        cap = reg.get(name)
+        assert cap is not None, f"Tool {name} missing from ToolRegistry"
+        assert cap.tier == PermissionTier.TIER_2_MUTATION
+
+    for name in TIER_3_TOOLS:
+        cap = reg.get(name)
+        assert cap is not None, f"Tool {name} missing from ToolRegistry"
+        assert cap.tier == PermissionTier.TIER_3_HIGH_IMPACT
+
+

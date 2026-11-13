@@ -146,3 +146,167 @@ async def test_toctou_junction_race_condition_blocked(tmp_path: Path):
     ledger.close()
 
 
+def _create_test_firewall(ws: Path, memory_store=None):
+    from shamu.security.approval_manager import ApprovalManager, ApprovalResponse
+    from shamu.security.audit_ledger import AuditLedger
+    from shamu.security.firewall import ExecutionFirewall
+
+    audit_dir = ws / ".shamu" / "audit"
+    cp_dir = ws / ".shamu" / "checkpoints"
+    audit_dir.mkdir(parents=True, exist_ok=True)
+    cp_dir.mkdir(parents=True, exist_ok=True)
+    ledger = AuditLedger(
+        log_path=audit_dir / "audit.jsonl",
+        checkpoint_path=cp_dir / "checkpoints.db",
+        master_key=b"F" * 32,
+    )
+    appr_mgr = ApprovalManager()
+    async def auto_approve(req):
+        return ApprovalResponse(request_id=req.request_id, approved=True, double_confirmed=True)
+    appr_mgr.register_handler(auto_approve)
+    return ExecutionFirewall(
+        workspace_root=ws,
+        approval_manager=appr_mgr,
+        audit_ledger=ledger,
+        memory_store=memory_store,
+    )
+
+
+@pytest.mark.asyncio
+async def test_kill_process_protection_and_execution(tmp_path: Path):
+    import os
+    import sys
+    import subprocess
+    import time
+    from shamu.protocols import PermissionDeniedError, ToolExecutionError
+    from shamu.security.firewall import ProcessProtectionError
+
+    firewall = _create_test_firewall(tmp_path)
+
+    # 1. Protection validation: pid <= 4 must be blocked
+    with pytest.raises((PermissionDeniedError, ToolExecutionError)) as exc_info:
+        await firewall.execute_tool("kill_process", {"pid": 4})
+    assert isinstance(exc_info.value, ProcessProtectionError)
+
+    with pytest.raises((PermissionDeniedError, ToolExecutionError)) as exc_info:
+        await firewall.execute_tool("kill_process", {"pid": 0})
+    assert isinstance(exc_info.value, ProcessProtectionError)
+
+    # 2. Protection validation: current process pid must be blocked
+    with pytest.raises((PermissionDeniedError, ToolExecutionError)) as exc_info:
+        await firewall.execute_tool("kill_process", {"pid": os.getpid()})
+    assert isinstance(exc_info.value, ProcessProtectionError)
+
+    # 3. Graceful handling of non-existent PID
+    result_nonexistent = await firewall.execute_tool("kill_process", {"pid": 9999999})
+    assert "not found" in result_nonexistent
+
+    # 4. Successful termination of real process
+    sub = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    try:
+        pid = sub.pid
+        result_kill = await firewall.execute_tool("kill_process", {"pid": pid})
+        assert "terminated successfully" in result_kill
+        # Confirm process is actually terminated
+        time.sleep(0.2)
+        assert sub.poll() is not None
+    finally:
+        if sub.poll() is None:
+            sub.kill()
+
+
+@pytest.mark.asyncio
+async def test_focus_application(tmp_path: Path):
+    firewall = _create_test_firewall(tmp_path)
+
+    # Test non-existent window title returns informative message without error
+    res_missing = await firewall.execute_tool(
+        "focus_application",
+        {"window_title": "DefinitivelyNonExistentWindow_739105"},
+    )
+    assert "no window found" in res_missing.lower() or "focus_application is only supported" in res_missing.lower()
+
+    # Test existing window focus if available
+    res_existing = await firewall.execute_tool(
+        "focus_application",
+        {"window_title": "S.H.A.M.U"},
+    )
+    assert isinstance(res_existing, str)
+
+
+@pytest.mark.asyncio
+async def test_search_local_history(tmp_path: Path):
+    # 1. Unconfigured memory store
+    fw_no_mem = _create_test_firewall(tmp_path)
+    res_no_mem = await fw_no_mem.execute_tool(
+        "search_local_history",
+        {"query": "architectural design"},
+    )
+    assert "not configured" in res_no_mem.lower() or "unavailable" in res_no_mem.lower()
+
+    # 2. Configured memory store with search_lexical
+    class MockMemoryStore:
+        async def search_lexical(self, query: str):
+            return [{"id": "mem-1", "content": f"Found history for query: {query}"}]
+
+    fw_mem = _create_test_firewall(tmp_path, memory_store=MockMemoryStore())
+    res_mem = await fw_mem.execute_tool(
+        "search_local_history",
+        {"query": "authentication"},
+    )
+    assert len(res_mem) == 1
+    assert "Found history for query: authentication" in res_mem[0]["content"]
+
+
+@pytest.mark.asyncio
+async def test_async_disk_io_offloading(tmp_path: Path):
+    firewall = _create_test_firewall(tmp_path)
+
+    # 1. write_file
+    target_file = tmp_path / "io_test.txt"
+    res_w = await firewall.execute_tool(
+        "write_file",
+        {"path": str(target_file), "content": "initial line\n"},
+    )
+    assert "File written successfully" in res_w
+    assert target_file.read_text(encoding="utf-8") == "initial line\n"
+
+    # 2. append_file
+    res_a = await firewall.execute_tool(
+        "append_file",
+        {"path": str(target_file), "content": "appended line\n"},
+    )
+    assert "Appended successfully" in res_a
+    assert target_file.read_text(encoding="utf-8") == "initial line\nappended line\n"
+
+    # 3. read_file
+    res_r = await firewall.execute_tool(
+        "read_file",
+        {"path": str(target_file)},
+    )
+    assert res_r == "initial line\nappended line\n"
+
+    # 4. list_directory
+    res_l = await firewall.execute_tool(
+        "list_directory",
+        {"path": str(tmp_path)},
+    )
+    assert "io_test.txt" in res_l
+
+    # 5. delete_file
+    res_d = await firewall.execute_tool(
+        "delete_file",
+        {"path": str(target_file)},
+    )
+    assert "Deleted file" in res_d
+    assert not target_file.exists()
+
+    # 6. delete_file when file does not exist
+    res_d2 = await firewall.execute_tool(
+        "delete_file",
+        {"path": str(target_file)},
+    )
+    assert "File not found" in res_d2
+
+
+

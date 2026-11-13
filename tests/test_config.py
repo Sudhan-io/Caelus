@@ -1,7 +1,9 @@
 import json
+import os
+import sys
 import pytest
 from pathlib import Path
-from shamu.config import ShamuConfig, get_config, set_api_key, get_api_key
+from shamu.config import ShamuConfig, get_config, set_api_key, get_api_key, get_resource_path
 
 def test_default_config():
     cfg = ShamuConfig()
@@ -127,6 +129,89 @@ def test_resolved_config_paths_anchored_to_home():
     # Explicit absolute path preserved
     custom_cfg = ShamuConfig(memory={"db_path": "C:/custom/path/db.sqlite"})
     assert custom_cfg.memory.resolved_db_path == Path("C:/custom/path/db.sqlite")
+
+
+def test_get_resource_path_standard(monkeypatch):
+    """Resource path resolves relative to repository root in standard (non-frozen) mode."""
+    monkeypatch.delattr(sys, "_MEIPASS", raising=False)
+    repo_root = Path(__file__).resolve().parent.parent
+    expected = repo_root / "data" / "lexicon.json"
+    res = get_resource_path("data/lexicon.json")
+    assert res == expected
+    assert res.is_absolute()
+    assert res.exists()
+
+
+def test_get_resource_path_meipass(monkeypatch, tmp_path: Path):
+    """Resource path resolves relative to sys._MEIPASS when running in a PyInstaller bundle."""
+    monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path), raising=False)
+    expected = tmp_path / "data" / "lexicon.json"
+    res = get_resource_path("data/lexicon.json")
+    assert res == expected
+
+
+def test_save_to_file_atomic(tmp_path: Path, monkeypatch):
+    """Config saving uses atomic temporary file replacement."""
+    cfg_file = tmp_path / "config.json"
+    cfg = ShamuConfig(timeout_seconds=99)
+
+    replace_calls = []
+    orig_replace = os.replace
+
+    def mock_replace(src, dst):
+        assert Path(src) == tmp_path / ".config.tmp"
+        assert Path(src).exists()
+        replace_calls.append((src, dst))
+        return orig_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", mock_replace)
+    cfg.save_to_file(cfg_file)
+
+    assert len(replace_calls) == 1
+    assert cfg_file.exists()
+    assert not (tmp_path / ".config.tmp").exists()
+
+    loaded = ShamuConfig.load_from_file(cfg_file)
+    assert loaded.timeout_seconds == 99
+
+
+def test_load_from_file_corrupt_json_fallback(tmp_path: Path):
+    """Corrupt JSON file triggers fallback to default config with .corrupted backup."""
+    cfg_file = tmp_path / "config.json"
+    cfg_file.write_text("{malformed: json syntax", encoding="utf-8")
+
+    loaded = ShamuConfig.load_from_file(cfg_file)
+    assert loaded.local_model == "qwen2.5:7b-instruct-q4_K_M"
+
+    backup_file = tmp_path / "config.json.corrupted"
+    assert backup_file.exists()
+    assert backup_file.read_text(encoding="utf-8") == "{malformed: json syntax"
+
+
+def test_load_from_file_validation_error_fallback(tmp_path: Path):
+    """Pydantic validation failure triggers fallback to default config with .corrupted backup."""
+    cfg_file = tmp_path / "config.json"
+    cfg_file.write_text(json.dumps({"timeout_seconds": "not-an-integer"}), encoding="utf-8")
+
+    loaded = ShamuConfig.load_from_file(cfg_file)
+    assert loaded.timeout_seconds == 30
+
+    backup_file = tmp_path / "config.json.corrupted"
+    assert backup_file.exists()
+
+
+def test_load_from_file_os_error_fallback(tmp_path: Path, monkeypatch):
+    """OSError during read triggers fallback to default config without crashing."""
+    cfg_file = tmp_path / "config.json"
+    cfg_file.write_text("{}", encoding="utf-8")
+
+    def mock_open(*args, **kwargs):
+        raise OSError("Simulated disk I/O error")
+
+    monkeypatch.setattr("builtins.open", mock_open)
+    loaded = ShamuConfig.load_from_file(cfg_file)
+    assert loaded.local_model == "qwen2.5:7b-instruct-q4_K_M"
+
 
 
 

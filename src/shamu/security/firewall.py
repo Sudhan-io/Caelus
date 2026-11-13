@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import os
 import time
 from enum import Enum
 from pathlib import Path
@@ -19,6 +21,21 @@ from shamu.security.tool_registry import (
     ToolCapability,
     ToolRegistry,
 )
+
+
+class ProcessProtectionError(PermissionDeniedError, ToolExecutionError):
+    """Raised when an attempt is made to kill a protected system or current process."""
+
+    def __init__(self, pid: int):
+        ToolExecutionError.__init__(
+            self,
+            "kill_process",
+            f"Cannot terminate protected system or current process (PID: {pid}).",
+        )
+        PermissionDeniedError.__init__(
+            self,
+            f"Cannot terminate protected system or current process (PID: {pid}).",
+        )
 
 
 class PermissionTier(str, Enum):
@@ -41,7 +58,6 @@ TIER_1_TOOLS: Set[str] = {
     "read_file",
     "list_directory",
     "get_system_metrics",
-    "web_search",
     "search_local_history",
 }
 
@@ -49,17 +65,12 @@ TIER_2_TOOLS: Set[str] = {
     "write_file",
     "append_file",
     "focus_application",
-    "open_url",
-    "append_profile_note",
 }
 
 TIER_3_TOOLS: Set[str] = {
     "powershell_exec",
     "delete_file",
-    "remove_directory",
     "kill_process",
-    "install_package",
-    "modify_system_setting",
 }
 
 
@@ -75,6 +86,7 @@ class ExecutionFirewall:
         approval_manager: Optional[ApprovalManager] = None,
         audit_ledger: Optional[AuditLedger] = None,
         enable_two_phase_audit: bool = True,
+        memory_store: Optional[Any] = None,
     ) -> None:
         self.workspace_root = (workspace_root or Path.cwd()).resolve()
         self.registry = registry or ToolRegistry.create_default()
@@ -82,6 +94,7 @@ class ExecutionFirewall:
         self.process_guard = process_guard or WindowsProcessGuard(workspace_root=self.workspace_root)
         self.approval_manager = approval_manager or ApprovalManager()
         self.enable_two_phase_audit = enable_two_phase_audit
+        self.memory_store = memory_store
 
         if audit_ledger is None:
             audit_dir = self.workspace_root / ".shamu" / "audit"
@@ -300,50 +313,7 @@ class ExecutionFirewall:
                                 f"Target path is outside approved workspace: {exc}"
                             ) from exc
 
-            if tool_name in self._custom_executors:
-                res = self._custom_executors[tool_name](arguments)
-                if hasattr(res, "__await__"):
-                    result = await res
-                else:
-                    result = res
-            elif tool_name == "read_file":
-                p = Path(arguments["path"])
-                if p.stat().st_size > 10 * 1024 * 1024:
-                    raise ToolExecutionError(tool_name, "File size exceeds 10 MB limit.")
-                result = p.read_text(encoding="utf-8", errors="replace")
-            elif tool_name == "write_file":
-                p = Path(arguments["path"])
-                p.parent.mkdir(parents=True, exist_ok=True)
-                p.write_text(arguments["content"], encoding="utf-8")
-                result = f"File written successfully: {p}"
-            elif tool_name == "append_file":
-                p = Path(arguments["path"])
-                p.parent.mkdir(parents=True, exist_ok=True)
-                with open(p, "a", encoding="utf-8") as f:
-                    f.write(arguments["content"])
-                result = f"Appended successfully to: {p}"
-            elif tool_name == "list_directory":
-                target_dir = Path(arguments.get("path", "."))
-                items = [f.name for f in target_dir.iterdir()][:1000]
-                result = items
-            elif tool_name == "get_system_metrics":
-                import psutil
-                result = {
-                    "cpu_percent": psutil.cpu_percent(),
-                    "ram_percent": psutil.virtual_memory().percent,
-                }
-            elif tool_name == "powershell_exec":
-                cmd_str = arguments["command"]
-                result = await self.process_guard.run_powershell(cmd_str)
-            elif tool_name == "delete_file":
-                p = Path(arguments["path"])
-                if p.exists():
-                    p.unlink()
-                    result = f"Deleted file: {p}"
-                else:
-                    result = f"File not found: {p}"
-            else:
-                result = f"Tool '{tool_name}' executed."
+            result = await self._dispatch_tool_execution(tool_name, arguments)
         except Exception as exc:
             outcome = "FAILURE"
             error_msg = str(exc)
@@ -365,6 +335,200 @@ class ExecutionFirewall:
             )
 
         return result
+
+    @staticmethod
+    def _focus_window(window_title: str) -> str:
+        """Finds application window matching window_title (case-insensitive substring) and brings it to foreground."""
+        import sys
+        if sys.platform != "win32":
+            return f"focus_application is only supported on Windows platforms (current: {sys.platform})."
+
+        target_lower = window_title.lower()
+        matched_hwnd = None
+        matched_title = ""
+
+        # 1. Try win32gui if available
+        try:
+            import win32gui
+            def _enum_win32gui(hwnd, _):
+                nonlocal matched_hwnd, matched_title
+                if matched_hwnd is None and win32gui.IsWindowVisible(hwnd):
+                    text = win32gui.GetWindowText(hwnd)
+                    if text and target_lower in text.lower():
+                        matched_hwnd = hwnd
+                        matched_title = text
+            win32gui.EnumWindows(_enum_win32gui, None)
+            if matched_hwnd:
+                win32gui.ShowWindow(matched_hwnd, 9)  # SW_RESTORE
+                win32gui.SetForegroundWindow(matched_hwnd)
+                return f"Application window '{matched_title}' focused successfully."
+        except ImportError:
+            pass
+
+        # 2. Fallback to ctypes on Windows
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            user32 = ctypes.windll.user32
+            WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+            def _enum_ctypes(hwnd, _):
+                nonlocal matched_hwnd, matched_title
+                if matched_hwnd is None and user32.IsWindowVisible(hwnd):
+                    length = user32.GetWindowTextLengthW(hwnd)
+                    if length > 0:
+                        buff = ctypes.create_unicode_buffer(length + 1)
+                        user32.GetWindowTextW(hwnd, buff, length + 1)
+                        if target_lower in buff.value.lower():
+                            matched_hwnd = hwnd
+                            matched_title = buff.value
+                return True
+
+            cb = WNDENUMPROC(_enum_ctypes)
+            user32.EnumWindows(cb, 0)
+
+            if matched_hwnd is None:
+                try:
+                    hdesk = user32.OpenDesktopW("Default", 0, False, 0x01FF)
+                    if hdesk:
+                        user32.EnumDesktopWindows(hdesk, cb, 0)
+                        user32.CloseDesktop(hdesk)
+                except Exception:
+                    pass
+
+            if matched_hwnd is not None:
+                user32.ShowWindow(matched_hwnd, 9)  # SW_RESTORE
+                user32.SetForegroundWindow(matched_hwnd)
+                return f"Application window '{matched_title}' focused successfully."
+        except Exception as exc:
+            return f"Error focusing application window: {exc}"
+
+        return f"No window found matching '{window_title}'."
+
+    async def _dispatch_tool_execution(self, tool_name: str, arguments: Dict[str, Any]) -> Any:
+        """Dispatches authorized tool execution, offloading synchronous blocking I/O to background threads."""
+        if tool_name in self._custom_executors:
+            res = self._custom_executors[tool_name](arguments)
+            if hasattr(res, "__await__"):
+                return await res
+            return res
+
+        if tool_name == "read_file":
+            p = Path(arguments["path"])
+            stat = await asyncio.to_thread(p.stat)
+            if stat.st_size > 10 * 1024 * 1024:
+                raise ToolExecutionError(tool_name, "File size exceeds 10 MB limit.")
+            return await asyncio.to_thread(p.read_text, encoding="utf-8", errors="replace")
+
+        if tool_name == "write_file":
+            p = Path(arguments["path"])
+            content = arguments["content"]
+
+            def _write():
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(content, encoding="utf-8")
+
+            await asyncio.to_thread(_write)
+            return f"File written successfully: {p}"
+
+        if tool_name == "append_file":
+            p = Path(arguments["path"])
+            content = arguments["content"]
+
+            def _append():
+                p.parent.mkdir(parents=True, exist_ok=True)
+                with open(p, "a", encoding="utf-8") as f:
+                    f.write(content)
+
+            await asyncio.to_thread(_append)
+            return f"Appended successfully to: {p}"
+
+        if tool_name == "list_directory":
+            target_dir = Path(arguments.get("path", "."))
+
+            def _list():
+                return [f.name for f in target_dir.iterdir()][:1000]
+
+            return await asyncio.to_thread(_list)
+
+        if tool_name == "get_system_metrics":
+            import psutil
+            return {
+                "cpu_percent": psutil.cpu_percent(),
+                "ram_percent": psutil.virtual_memory().percent,
+            }
+
+        if tool_name == "search_local_history":
+            query = arguments["query"]
+            if self.memory_store is None:
+                return "Local memory store is not configured or unavailable."
+
+            if hasattr(self.memory_store, "search_lexical"):
+                search_fn = self.memory_store.search_lexical
+            elif hasattr(self.memory_store, "search"):
+                search_fn = self.memory_store.search
+            else:
+                search_fn = None
+
+            if search_fn is not None:
+                res = search_fn(query)
+                matches = await res if hasattr(res, "__await__") else res
+                return matches
+            return "Local memory store does not support search."
+
+        if tool_name == "focus_application":
+            window_title = arguments["window_title"]
+            return await asyncio.to_thread(self._focus_window, window_title)
+
+        if tool_name == "powershell_exec":
+            cmd_str = arguments["command"]
+            return await self.process_guard.run_powershell(cmd_str)
+
+        if tool_name == "delete_file":
+            p = Path(arguments["path"])
+
+            def _delete():
+                if p.exists():
+                    p.unlink()
+                    return True
+                return False
+
+            deleted = await asyncio.to_thread(_delete)
+            if deleted:
+                return f"Deleted file: {p}"
+            return f"File not found: {p}"
+
+        if tool_name == "kill_process":
+            pid = int(arguments["pid"])
+            if pid <= 4 or pid == os.getpid():
+                raise ProcessProtectionError(pid)
+
+            def _kill():
+                import psutil
+                try:
+                    proc = psutil.Process(pid)
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=3)
+                    except psutil.TimeoutExpired:
+                        try:
+                            proc.kill()
+                            proc.wait(timeout=3)
+                        except psutil.NoSuchProcess:
+                            pass
+                    return f"Process {pid} terminated successfully."
+                except psutil.NoSuchProcess:
+                    return f"Process {pid} not found (may have already terminated)."
+                except psutil.AccessDenied as exc:
+                    raise ToolExecutionError(
+                        "kill_process",
+                        f"Access denied terminating process {pid}: {exc}",
+                    ) from exc
+
+            return await asyncio.to_thread(_kill)
+
+        return f"Tool '{tool_name}' executed."
 
 
 # Backwards compatibility alias

@@ -1,13 +1,29 @@
 """Configuration and secrets management for SHAMU."""
 
 import json
+import logging
 import os
 from pathlib import Path
-from typing import Optional
-from pydantic import BaseModel, Field
+import shutil
+import sys
+from typing import Optional, Union
+from pydantic import BaseModel, Field, ValidationError
 import keyring
 
+logger = logging.getLogger(__name__)
+
 SERVICE_NAME = "shamu_assistant"
+
+
+def get_resource_path(relative_path: Union[str, Path]) -> Path:
+    """Resolve resource path across frozen PyInstaller bundles and source tree.
+
+    If running in a PyInstaller bundle, sys._MEIPASS is used as the base.
+    Otherwise, the path is resolved relative to the repository root.
+    """
+    if hasattr(sys, "_MEIPASS"):
+        return Path(sys._MEIPASS) / relative_path
+    return Path(__file__).resolve().parent.parent.parent / relative_path
 
 
 class SpeechConfig(BaseModel):
@@ -76,18 +92,35 @@ class ShamuConfig(BaseModel):
 
     @classmethod
     def load_from_file(cls, path: Path) -> "ShamuConfig":
-        """Loads configuration from JSON file."""
-        if path.exists():
-            with open(path, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            return cls(**data)
+        """Loads configuration from JSON file with corrupted fallback recovery."""
+        target_path = Path(path)
+        if target_path.exists():
+            try:
+                with open(target_path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                return cls(**data)
+            except (json.JSONDecodeError, ValidationError, OSError) as e:
+                logger.warning(
+                    "Failed to load configuration from %s: %s. Creating .corrupted backup and falling back to default.",
+                    target_path,
+                    e,
+                )
+                try:
+                    corrupted_path = target_path.with_name(f"{target_path.name}.corrupted")
+                    shutil.copy2(target_path, corrupted_path)
+                except Exception as backup_err:
+                    logger.error("Failed to create corrupted config backup: %s", backup_err)
+                return cls()
         return cls()
 
     def save_to_file(self, path: Path) -> None:
-        """Saves configuration to JSON file."""
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with open(path, "w", encoding="utf-8") as f:
+        """Saves configuration to JSON file atomically."""
+        dest_path = Path(path)
+        dest_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = dest_path.parent / ".config.tmp"
+        with open(tmp_path, "w", encoding="utf-8") as f:
             f.write(self.model_dump_json(indent=2))
+        os.replace(tmp_path, dest_path)
 
 
 _ACTIVE_CONFIG: Optional[ShamuConfig] = None

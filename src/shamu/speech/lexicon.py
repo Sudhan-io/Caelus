@@ -5,6 +5,8 @@ import logging
 from pathlib import Path
 from typing import List, Optional, Set
 
+from shamu.config import get_resource_path
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_CORE_TERMS: List[str] = [
@@ -42,7 +44,7 @@ class DynamicLexicon:
 
     def __init__(self, custom_lexicon_path: Optional[Path | str] = None):
         self.custom_lexicon_path = (
-            Path(custom_lexicon_path) if custom_lexicon_path else Path("data/lexicon.json")
+            Path(custom_lexicon_path) if custom_lexicon_path else get_resource_path("data/lexicon.json")
         )
         self.core_terms = list(DEFAULT_CORE_TERMS)
         self._ensure_lexicon_file()

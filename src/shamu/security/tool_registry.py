@@ -222,6 +222,9 @@ class ToolRegistry:
 
     def validate_call(self, tool_name: str, arguments: Dict[str, Any]) -> Tuple[bool, Optional[str]]:
         """Validates tool invocation against registered capability and JSON parameter schema."""
+        if not isinstance(arguments, dict):
+            return False, f"Arguments must be a dictionary, got {type(arguments).__name__}."
+
         cap = self.get(tool_name)
         if cap is None:
             return False, f"Unregistered tool: '{tool_name}' is not recognized in security registry."

@@ -96,3 +96,211 @@ async def test_cli_repl_executes_tool_via_firewall(monkeypatch):
     assert repl.history[3].content == "The file contains: mock file content"
 
 
+@pytest.mark.asyncio
+async def test_cli_repl_async_input_reading(monkeypatch):
+    """Ensure ShamuREPL.run() uses loop.run_in_executor with sys.stdin.readline."""
+    import asyncio
+    import sys
+    from rich.console import Console
+    from shamu.cli import ShamuREPL
+    from unittest.mock import MagicMock
+
+    mock_gateway = MagicMock()
+    mock_firewall = MagicMock()
+    mock_firewall.approval_manager = MagicMock()
+    console = Console(record=True)
+    repl = ShamuREPL(gateway=mock_gateway, console=console, firewall=mock_firewall)
+
+    loop = asyncio.get_running_loop()
+    readline_calls = 0
+
+    async def mock_run_in_executor(executor, func, *args):
+        nonlocal readline_calls
+        assert executor is None
+        assert func == sys.stdin.readline
+        readline_calls += 1
+        return "/exit\n"
+
+    monkeypatch.setattr(loop, "run_in_executor", mock_run_in_executor)
+
+    await repl.run()
+    assert readline_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_cli_approval_handler_non_interactive_tty(monkeypatch):
+    """Ensure cli_approval_handler rejects immediately when sys.stdin is not a TTY."""
+    import sys
+    from rich.console import Console
+    from shamu.cli import ShamuREPL
+    from shamu.security.approval_manager import ApprovalRequest, ApprovalManager
+    from shamu.security.tool_registry import PermissionTier
+    from unittest.mock import MagicMock
+
+    mock_gateway = MagicMock()
+    appr_mgr = ApprovalManager()
+    mock_firewall = MagicMock()
+    mock_firewall.approval_manager = appr_mgr
+
+    console = Console(record=True)
+    _ = ShamuREPL(gateway=mock_gateway, console=console, firewall=mock_firewall)
+
+    # Force non-interactive stdin
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
+
+    req = ApprovalRequest(
+        request_id="req-999",
+        tool_name="delete_database",
+        arguments={"path": "/data"},
+        canonical_argument_hash="",
+        tier=PermissionTier.TIER_3_HIGH_IMPACT,
+        reason="Dangerous file deletion",
+    )
+
+    assert appr_mgr.handler is not None
+    resp = await appr_mgr.handler(req)
+
+    assert resp.approved is False
+    assert resp.reason == "Non-interactive terminal: approval unavailable"
+    assert resp.request_id == "req-999"
+
+
+@pytest.mark.asyncio
+async def test_cli_approval_handler_timeout(monkeypatch):
+    """Ensure cli_approval_handler rejects when user input times out."""
+    import asyncio
+    import sys
+    from rich.console import Console
+    from shamu.cli import ShamuREPL
+    from shamu.security.approval_manager import ApprovalRequest, ApprovalManager
+    from shamu.security.tool_registry import PermissionTier
+    from unittest.mock import MagicMock
+
+    mock_gateway = MagicMock()
+    appr_mgr = ApprovalManager()
+    mock_firewall = MagicMock()
+    mock_firewall.approval_manager = appr_mgr
+
+    console = Console(record=True)
+    _ = ShamuREPL(gateway=mock_gateway, console=console, firewall=mock_firewall)
+
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+
+    async def hanging_wait_for(fut, timeout):
+        raise asyncio.TimeoutError()
+
+    monkeypatch.setattr(asyncio, "wait_for", hanging_wait_for)
+
+    req = ApprovalRequest(
+        request_id="req-timeout",
+        tool_name="shell_command",
+        arguments={"command": "rm -rf /"},
+        canonical_argument_hash="",
+        tier=PermissionTier.TIER_3_HIGH_IMPACT,
+        reason="Shell execution",
+    )
+
+    resp = await appr_mgr.handler(req)
+    assert resp.approved is False
+    assert "Approval timed out" in resp.reason
+
+
+@pytest.mark.asyncio
+async def test_single_prompt_tool_execution_loop(monkeypatch):
+    """Ensure single prompt mode runs multi-turn tool execution loop via firewall."""
+    from unittest.mock import MagicMock, AsyncMock
+    import shamu.cli
+    from shamu.types import ChatChunk, ToolCall
+
+    mock_gateway = MagicMock()
+    mock_firewall = MagicMock()
+    mock_firewall.get_tool_definitions.return_value = [{"name": "read_file"}]
+    mock_firewall.execute_tool = AsyncMock(return_value="secret prompt content")
+
+    call_count = 0
+    async def mock_stream_chat(history, tools=None):
+        nonlocal call_count
+        call_count += 1
+        assert tools == [{"name": "read_file"}]
+        if call_count == 1:
+            yield ChatChunk(tool_call_delta=ToolCall(id="c1", name="read_file", arguments='{"path": "file.txt"}'))
+        else:
+            yield ChatChunk(text_delta="Read output: secret prompt content", finish_reason="stop")
+
+    mock_gateway.stream_chat = mock_stream_chat
+
+    monkeypatch.setattr(shamu.cli, "ModelGateway", lambda *args, **kwargs: mock_gateway)
+    monkeypatch.setattr(shamu.cli, "ExecutionFirewall", lambda *args, **kwargs: mock_firewall)
+
+    parser = shamu.cli.create_parser()
+    args = parser.parse_args(["--prompt", "Read file.txt"])
+
+    await shamu.cli.async_main(args)
+
+    mock_firewall.execute_tool.assert_called_once_with(
+        tool_name="read_file",
+        arguments={"path": "file.txt"},
+    )
+
+
+@pytest.mark.asyncio
+async def test_cli_repl_with_compactor_wired():
+    """Ensure ShamuREPL invokes compactor during conversation turns."""
+    from rich.console import Console
+    from shamu.cli import ShamuREPL
+    from shamu.types import ChatChunk
+    from unittest.mock import MagicMock, AsyncMock
+
+    mock_gateway = MagicMock()
+    mock_firewall = MagicMock()
+    mock_firewall.approval_manager = MagicMock()
+    mock_firewall.get_tool_definitions.return_value = []
+
+    async def mock_stream_chat(history, tools=None):
+        yield ChatChunk(text_delta="Response from model")
+
+    mock_gateway.stream_chat = mock_stream_chat
+    console = Console(record=True)
+
+    mock_compactor = MagicMock()
+    mock_compactor.compact = AsyncMock(side_effect=lambda hist: (hist, 0))
+
+    repl = ShamuREPL(
+        gateway=mock_gateway,
+        console=console,
+        firewall=mock_firewall,
+        compactor=mock_compactor,
+    )
+
+    await repl.execute_turn("Test input message")
+
+    mock_compactor.compact.assert_called_once()
+    compacted_arg = mock_compactor.compact.call_args[0][0]
+    assert len(compacted_arg) == 1
+    assert compacted_arg[0].content == "Test input message"
+
+
+@pytest.mark.asyncio
+async def test_async_main_wires_compactor(monkeypatch):
+    """Ensure async_main initializes SQLiteMemoryStore, ContextCompactor and wires to ShamuREPL."""
+    import shamu.cli
+    from unittest.mock import MagicMock, AsyncMock
+
+    mock_repl = MagicMock()
+    mock_repl.run = AsyncMock()
+    mock_repl_cls = MagicMock(return_value=mock_repl)
+
+    monkeypatch.setattr(shamu.cli, "ShamuREPL", mock_repl_cls)
+    monkeypatch.setattr(shamu.cli, "ModelGateway", MagicMock())
+
+    parser = shamu.cli.create_parser()
+    args = parser.parse_args([])
+
+    await shamu.cli.async_main(args)
+
+    assert mock_repl_cls.called
+    kwargs = mock_repl_cls.call_args[1]
+    assert "compactor" in kwargs
+    assert kwargs["compactor"] is not None
+
+
