@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import re
 import secrets
 import sqlite3
 import threading
@@ -16,6 +17,52 @@ from typing import Any, Dict, List, Optional, Tuple
 import keyring
 from shamu.protocols import ShamuError
 from shamu.security.tool_registry import PermissionTier
+
+SENSITIVE_KEY_SUBSTRINGS = (
+    "password",
+    "passwd",
+    "secret",
+    "api_key",
+    "apikey",
+    "token",
+    "access_token",
+    "refresh_token",
+    "auth",
+    "authorization",
+    "bearer",
+    "private_key",
+    "credential",
+    "cookie",
+)
+
+SECRET_VALUE_PATTERNS = [
+    re.compile(r"sk-[a-zA-Z0-9_\-]{20,}", re.IGNORECASE),
+    re.compile(r"ghp_[a-zA-Z0-9]{36}", re.IGNORECASE),
+    re.compile(r"Bearer\s+[a-zA-Z0-9_\-\.]+", re.IGNORECASE),
+    re.compile(r"-----BEGIN [A-Z ]+ PRIVATE KEY-----[\s\S]*?-----END [A-Z ]+ PRIVATE KEY-----"),
+]
+
+
+def sanitize_audit_arguments(data: Any) -> Any:
+    """Recursively scrub sensitive keys and secret token patterns from audit arguments."""
+    if isinstance(data, dict):
+        sanitized: Dict[str, Any] = {}
+        for k, v in data.items():
+            k_lower = str(k).lower()
+            if any(s in k_lower for s in SENSITIVE_KEY_SUBSTRINGS):
+                sanitized[k] = "[REDACTED]"
+            else:
+                sanitized[k] = sanitize_audit_arguments(v)
+        return sanitized
+    elif isinstance(data, list):
+        return [sanitize_audit_arguments(item) for item in data]
+    elif isinstance(data, str):
+        val = data
+        for pattern in SECRET_VALUE_PATTERNS:
+            val = pattern.sub("[REDACTED]", val)
+        return val
+    return data
+
 
 
 class AuditIntegrityError(ShamuError):
@@ -74,6 +121,7 @@ class AuditLedger:
         log_path: Optional[Path] = None,
         checkpoint_path: Optional[Path] = None,
         master_key: Optional[bytes] = None,
+        auto_verify: bool = True,
     ) -> None:
         if log_path is None:
             base_dir = Path.home() / ".shamu" / "audit"
@@ -97,6 +145,10 @@ class AuditLedger:
         self._last_record_cache: Optional[Tuple[int, str]] = None
 
         self._init_checkpoint_db()
+
+        # SEC-06: Automatically verify ledger integrity on startup
+        if auto_verify:
+            self.verify_integrity()
 
     @classmethod
     def get_or_create_master_key(cls) -> bytes:
@@ -239,6 +291,7 @@ class AuditLedger:
 
             tier_str = tier.value if hasattr(tier, "value") else str(tier)
             timestamp_str = datetime.now(timezone.utc).isoformat()
+            sanitized_args = sanitize_audit_arguments(arguments)
 
             record = AuditRecord(
                 sequence_id=seq_id,
@@ -247,7 +300,7 @@ class AuditLedger:
                 turn_id=turn_id,
                 tool_name=tool_name,
                 action_type=action_type,
-                sanitized_arguments=arguments,
+                sanitized_arguments=sanitized_args,
                 tier=tier_str,
                 decision=decision,
                 approval_id=approval_id,
@@ -370,5 +423,8 @@ class AuditLedger:
                         violation_reason=f"Checkpoint hash mismatch at sequence {cp_seq}: expected '{cp_hash}', got '{last_current_hash}'.",
                         tampered_sequence_id=cp_seq,
                     )
+
+            if verified_count > 0:
+                self._last_record_cache = (verified_count, last_current_hash)
 
             return AuditVerificationResult(is_valid=True, verified_records=verified_count)

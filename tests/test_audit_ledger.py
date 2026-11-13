@@ -273,3 +273,103 @@ def test_dpapi_master_key_retrieval(tmp_path: Path, monkeypatch):
 
     assert key1 == key2
 
+
+def test_startup_integrity_verification_locks_ledger(tmp_path: Path):
+    """SEC-06: Tampered or truncated audit ledger must fail closed on startup."""
+    log_file = tmp_path / "audit.jsonl"
+    cp_file = tmp_path / "checkpoints.db"
+    key = b"S" * 32
+
+    # Step 1: Create legitimate ledger and log 3 records
+    ledger1 = AuditLedger(log_path=log_file, checkpoint_path=cp_file, master_key=key)
+    for i in range(1, 4):
+        ledger1.append_event(
+            session_id="sess-1",
+            turn_id=f"turn-{i}",
+            tool_name="read_file",
+            arguments={"path": f"doc_{i}.txt"},
+            tier=PermissionTier.TIER_1_READ_ONLY,
+            decision="ALLOW",
+        )
+    ledger1.close()
+
+    # Step 2: Tamper with log file while process is stopped (truncate last record)
+    lines = log_file.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 3
+    log_file.write_text("\n".join(lines[:2]) + "\n", encoding="utf-8")
+
+    # Step 3: Startup new AuditLedger instance
+    ledger2 = AuditLedger(log_path=log_file, checkpoint_path=cp_file, master_key=key)
+    try:
+        assert ledger2.is_locked is True, "AuditLedger should be locked immediately on startup when log is truncated"
+        with pytest.raises(AuditIntegrityError, match="locked"):
+            ledger2.append_event(
+                session_id="sess-1",
+                turn_id="turn-new",
+                tool_name="read_file",
+                arguments={"path": "doc_new.txt"},
+                tier=PermissionTier.TIER_1_READ_ONLY,
+                decision="ALLOW",
+            )
+    finally:
+        ledger2.close()
+
+
+def test_sensitive_argument_sanitization(tmp_path: Path):
+    """SEC-11: Sensitive argument keys and secret tokens must be redacted in audit ledger."""
+    log_file = tmp_path / "audit.jsonl"
+    cp_file = tmp_path / "checkpoints.db"
+    key = b"M" * 32
+
+    ledger = AuditLedger(log_path=log_file, checkpoint_path=cp_file, master_key=key)
+    try:
+        rec = ledger.append_event(
+            session_id="sess-sec11",
+            turn_id="turn-1",
+            tool_name="api_request",
+            arguments={
+                "url": "https://api.example.com/v1",
+                "api_key": "sk-secretkey1234567890abcdef12345",
+                "nested": {
+                    "password": "supersecretpassword",
+                    "bearer_token": "Bearer token-abc-xyz-12345",
+                    "normal_param": "regular_value",
+                },
+                "headers": [
+                    {"Authorization": "Bearer secret-token-value-99999"},
+                    {"User-Agent": "ShamuBot/1.0"},
+                ],
+                "cmd": "curl -H 'Authorization: Bearer sk-secretkey1234567890abcdef12345' https://api.example.com",
+            },
+            tier=PermissionTier.TIER_2_MUTATION,
+            decision="ALLOW",
+        )
+
+        sanitized = rec.sanitized_arguments
+        # Direct sensitive keys redacted
+        assert sanitized["api_key"] == "[REDACTED]"
+        assert sanitized["nested"]["password"] == "[REDACTED]"
+        assert sanitized["nested"]["bearer_token"] == "[REDACTED]"
+        assert sanitized["nested"]["normal_param"] == "regular_value"
+
+        # List of dicts sensitive key redacted
+        assert sanitized["headers"][0]["Authorization"] == "[REDACTED]"
+        assert sanitized["headers"][1]["User-Agent"] == "ShamuBot/1.0"
+
+        # Secret regex pattern inside string redacted
+        assert "sk-secretkey1234567890abcdef12345" not in sanitized["cmd"]
+        assert "[REDACTED]" in sanitized["cmd"]
+
+        # Ensure raw file on disk has NO sensitive tokens
+        raw_log = log_file.read_text(encoding="utf-8")
+        assert "sk-secretkey1234567890abcdef12345" not in raw_log
+        assert "supersecretpassword" not in raw_log
+        assert "secret-token-value-99999" not in raw_log
+
+        # Cryptographic chain must verify cleanly with sanitized payload
+        v_res = ledger.verify_integrity()
+        assert v_res.is_valid is True
+    finally:
+        ledger.close()
+
+
