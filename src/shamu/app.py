@@ -104,10 +104,16 @@ class AgentWorker(QThread):
             if item is None:
                 break
             action, payload = item
-            if action == "chat":
-                await self._process_chat(payload)
-            elif action == "listen":
-                await self._process_listen()
+            try:
+                if action == "chat":
+                    await self._process_chat(payload)
+                elif action == "listen":
+                    await self._process_listen()
+            except Exception as e:
+                safe_err = sanitize_error_message(e)
+                self.bridge.chunk_received.emit(f"\n[Unexpected Error: {safe_err}]")
+                self.bridge.stream_finished.emit()
+                self.bridge.status_updated.emit("Error")
 
     async def _process_listen(self):
         if not self.voice_pipeline:

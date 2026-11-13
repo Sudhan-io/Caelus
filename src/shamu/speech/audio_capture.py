@@ -3,6 +3,7 @@
 import asyncio
 import collections
 import math
+import threading
 from typing import List, Optional
 import numpy as np
 from shamu.protocols import AudioCapture, AudioDeviceError
@@ -25,23 +26,25 @@ class PushToTalkCapture(AudioCapture):
         self._stream = None
         self._recording = False
         self._chunks: List[bytes] = []
+        self._lock = threading.Lock()
 
     def _audio_callback(self, indata, frames, time_info, status):
         """Low-level sounddevice C callback; buffers audio chunks and maintains pre-buffer."""
         data_bytes = indata.tobytes() if hasattr(indata, "tobytes") else bytes(indata)
-        if self._recording:
-            self._chunks.append(data_bytes)
-        else:
-            self._ring_buffer.append(data_bytes)
+        with self._lock:
+            if self._recording:
+                self._chunks.append(data_bytes)
+            else:
+                self._ring_buffer.append(data_bytes)
 
     def start(self) -> None:
         """Opens microphone stream and begins buffering, prepending pre-speech frames."""
-        if self._recording:
-            return
-
-        # Prepend the pre-speech ring buffer so initial consonants are preserved
-        self._chunks = list(self._ring_buffer)
-        self._recording = True
+        with self._lock:
+            if self._recording:
+                return
+            # Prepend the pre-speech ring buffer so initial consonants are preserved
+            self._chunks = list(self._ring_buffer)
+            self._recording = True
 
         try:
             import sounddevice as sd
@@ -54,13 +57,15 @@ class PushToTalkCapture(AudioCapture):
             )
             self._stream.start()
         except Exception as e:
-            self._recording = False
+            with self._lock:
+                self._recording = False
             self._stream = None
             raise AudioDeviceError(f"Failed to start audio recording: {e}") from e
 
     def stop(self) -> bytes:
         """Stops microphone stream and returns complete audio bytes."""
-        self._recording = False
+        with self._lock:
+            self._recording = False
         if self._stream is not None:
             try:
                 self._stream.stop()
@@ -69,14 +74,16 @@ class PushToTalkCapture(AudioCapture):
                 pass
             self._stream = None
 
-        result = b"".join(self._chunks)
-        self._chunks.clear()
-        self._ring_buffer.clear()
+        with self._lock:
+            result = b"".join(self._chunks)
+            self._chunks.clear()
+            self._ring_buffer.clear()
         return result
 
     def cancel(self) -> None:
         """Aborts recording and discards audio buffers."""
-        self._recording = False
+        with self._lock:
+            self._recording = False
         if self._stream is not None:
             try:
                 self._stream.stop()
@@ -84,8 +91,9 @@ class PushToTalkCapture(AudioCapture):
             except Exception:
                 pass
             self._stream = None
-        self._chunks.clear()
-        self._ring_buffer.clear()
+        with self._lock:
+            self._chunks.clear()
+            self._ring_buffer.clear()
 
     def is_recording(self) -> bool:
         """Returns True if audio capture is active."""

@@ -1,5 +1,6 @@
 """Vector embedding utilities and engine with graceful fallback."""
 
+import asyncio
 import hashlib
 import logging
 import math
@@ -101,4 +102,13 @@ class EmbeddingEngine:
     def embed_batch(self, texts: List[str]) -> List[Optional[List[float]]]:
         """Embeds a batch of texts, returning None for any failed entry."""
         return [self.embed_text(t) for t in texts]
+
+    async def embed_text_async(self, text: str) -> Optional[List[float]]:
+        """Asynchronously offloads ONNX/CPU embedding inference to a worker thread."""
+        return await asyncio.to_thread(self.embed_text, text)
+
+    async def embed_batch_async(self, texts: List[str]) -> List[Optional[List[float]]]:
+        """Asynchronously offloads batch embedding inference to a worker thread."""
+        return await asyncio.to_thread(self.embed_batch, texts)
+
 

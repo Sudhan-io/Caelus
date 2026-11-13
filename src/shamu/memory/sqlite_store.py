@@ -153,6 +153,62 @@ class SQLiteMemoryStore:
                 raise
         return record.id
 
+    async def store_batch(self, records: List[Any]) -> None:
+        """Stores multiple memory records in a single database transaction."""
+        await asyncio.to_thread(self._sync_store_batch, records)
+
+    def _sync_store_batch(self, records: List[Any]) -> None:
+        if not records:
+            return
+        with self._lock:
+            cur = self._conn.cursor()
+            cur.execute("BEGIN IMMEDIATE;")
+            try:
+                for item in records:
+                    if isinstance(item, tuple):
+                        record, embedding = item
+                    else:
+                        record, embedding = item, None
+
+                    metadata_str = json.dumps(record.metadata or {})
+                    cur.execute(
+                        """
+                        INSERT INTO memories (id, content, source, category, metadata, created_at)
+                        VALUES (?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(id) DO UPDATE SET
+                            content=excluded.content,
+                            source=excluded.source,
+                            category=excluded.category,
+                            metadata=excluded.metadata,
+                            created_at=excluded.created_at;
+                        """,
+                        (record.id, record.content, record.source, record.category, metadata_str, record.created_at),
+                    )
+
+                    if self._fts_available:
+                        cur.execute("DELETE FROM memories_fts WHERE id = ?;", (record.id,))
+                        cur.execute(
+                            "INSERT INTO memories_fts (id, content) VALUES (?, ?);",
+                            (record.id, record.content),
+                        )
+
+                    if embedding is not None and len(embedding) > 0:
+                        blob = struct.pack(f"{len(embedding)}f", *embedding)
+                        cur.execute(
+                            """
+                            INSERT INTO embeddings (memory_id, vector, dims)
+                            VALUES (?, ?, ?)
+                            ON CONFLICT(memory_id) DO UPDATE SET
+                                vector=excluded.vector,
+                                dims=excluded.dims;
+                            """,
+                            (record.id, blob, len(embedding)),
+                        )
+                cur.execute("COMMIT;")
+            except Exception:
+                cur.execute("ROLLBACK;")
+                raise
+
     async def get(self, record_id: str) -> Optional[MemoryRecord]:
         """Retrieves a memory record by ID."""
         return await asyncio.to_thread(self._sync_get, record_id)
@@ -298,16 +354,36 @@ class SQLiteMemoryStore:
             cur.execute("SELECT memory_id, vector, dims FROM embeddings;")
             rows = cur.fetchall()
 
+            valid_rows = [r for r in rows if r["dims"] == len(query_vector)]
+            if not valid_rows:
+                return []
+
             scored_ids = []
-            for row in rows:
-                dims = row["dims"]
-                if dims != len(query_vector):
-                    continue
-                v = struct.unpack(f"{dims}f", row["vector"])
-                dot = sum(a * b for a, b in zip(query_vector, v))
-                v_norm = math.sqrt(sum(x * x for x in v))
-                sim = (dot / (q_norm * v_norm)) if (q_norm > 0 and v_norm > 0) else 0.0
-                scored_ids.append((row["memory_id"], sim))
+            try:
+                import numpy as np
+                q_arr = np.array(query_vector, dtype=np.float32)
+                q_norm_val = float(np.linalg.norm(q_arr))
+                if q_norm_val == 0.0:
+                    return []
+                q_unit = q_arr / q_norm_val
+
+                raw_bytes = b"".join(r["vector"] for r in valid_rows)
+                matrix = np.frombuffer(raw_bytes, dtype=np.float32).reshape((len(valid_rows), len(query_vector)))
+                row_norms = np.linalg.norm(matrix, axis=1, keepdims=True)
+                row_norms[row_norms == 0.0] = 1e-10
+                norm_matrix = matrix / row_norms
+                sims = np.dot(norm_matrix, q_unit)
+                scored_ids = [(valid_rows[i]["memory_id"], float(sims[i])) for i in range(len(valid_rows))]
+            except Exception:
+                # Fallback to pure Python unpack loop if numpy unavailable or fails
+                q_norm = math.sqrt(sum(x * x for x in query_vector))
+                for row in valid_rows:
+                    dims = row["dims"]
+                    v = struct.unpack(f"{dims}f", row["vector"])
+                    dot = sum(a * b for a, b in zip(query_vector, v))
+                    v_norm = math.sqrt(sum(x * x for x in v))
+                    sim = (dot / (q_norm * v_norm)) if (q_norm > 0 and v_norm > 0) else 0.0
+                    scored_ids.append((row["memory_id"], sim))
 
             # Sort descending by cosine similarity
             scored_ids.sort(key=lambda item: item[1], reverse=True)

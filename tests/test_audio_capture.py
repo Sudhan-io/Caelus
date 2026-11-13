@@ -71,3 +71,28 @@ def test_audio_capture_pre_speech_ring_buffer():
     audio = capture.stop()
     assert len(audio) == capture.pre_buffer_blocks * 512 * 2
 
+
+def test_audio_capture_thread_safety():
+    """SPCH-06: Ensure concurrent callbacks and start/stop calls do not corrupt internal buffers."""
+    import threading
+
+    capture = PushToTalkCapture(sample_rate=16000, block_size=256)
+    stop_event = threading.Event()
+
+    def feeder():
+        dummy_data = np.zeros((256, 1), dtype=np.int16)
+        while not stop_event.is_set():
+            capture._audio_callback(dummy_data, 256, None, None)
+
+    thread = threading.Thread(target=feeder, daemon=True)
+    thread.start()
+
+    for _ in range(50):
+        capture.start()
+        capture.stop()
+
+    stop_event.set()
+    thread.join(timeout=1.0)
+    assert not capture.is_recording()
+
+

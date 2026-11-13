@@ -91,24 +91,31 @@ class ContextCompactor:
             pruned = middle_messages.pop(0)
             pruned_messages.append(pruned)
 
-        # Transactionally archive pruned turns to SQLite
+        # Transactionally archive pruned turns to SQLite in a single batch
         if self.store is not None and pruned_messages:
+            archive_records: List[MemoryRecord] = []
             for p in pruned_messages:
                 if p.content and p.content.strip():
                     rec_id = f"hist-{int(time.time() * 1000)}-{uuid.uuid4().hex[:6]}"
-                    try:
-                        await self.store.store(
-                            MemoryRecord(
-                                id=rec_id,
-                                content=f"[{p.role.value}] {p.content}",
-                                source="conversation_archive",
-                                category="conversation_history",
-                                metadata={"role": p.role.value},
-                                created_at=time.time(),
-                            )
+                    archive_records.append(
+                        MemoryRecord(
+                            id=rec_id,
+                            content=f"[{p.role.value}] {p.content}",
+                            source="conversation_archive",
+                            category="conversation_history",
+                            metadata={"role": p.role.value},
+                            created_at=time.time(),
                         )
-                    except Exception as e:
-                        logger.error(f"Failed to archive pruned message to memory store: {e}")
+                    )
+            if archive_records:
+                try:
+                    if hasattr(self.store, "store_batch"):
+                        await self.store.store_batch(archive_records)
+                    else:
+                        for r in archive_records:
+                            await self.store.store(r)
+                except Exception as e:
+                    logger.error(f"Failed to archive pruned messages to memory store: {e}")
 
         compacted = build_candidate()
         return compacted, len(pruned_messages)

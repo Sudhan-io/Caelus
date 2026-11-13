@@ -31,17 +31,25 @@ class ChatCard(QFrame):
     def __init__(self, text: str, is_user: bool = False, parent=None):
         super().__init__(parent)
         self.setObjectName("UserCard" if is_user else "AssistantCard")
+        self._raw_text = text
         layout = QVBoxLayout(self)
         layout.setContentsMargins(12, 10, 12, 10)
 
-        self.label = QLabel(text, self)
+        self.label = QLabel(self)
         self.label.setWordWrap(True)
         self.label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        if hasattr(self.label, "setMarkdown"):
+            self.label.setMarkdown(text)
+        else:
+            self.label.setText(text)
         layout.addWidget(self.label)
 
     def append_text(self, new_text: str):
-        current = self.label.text()
-        self.label.setText(current + new_text)
+        self._raw_text += new_text
+        if hasattr(self.label, "setMarkdown"):
+            self.label.setMarkdown(self._raw_text)
+        else:
+            self.label.setText(self._raw_text)
 
 
 class MainWindow(QMainWindow):

@@ -182,3 +182,56 @@ async def test_sqlite_lexical_fallback_when_fts_disabled(tmp_path: Path):
     assert res[0].id == "rec-fb"
     store.close()
 
+
+@pytest.mark.asyncio
+async def test_sqlite_store_batch_transactional(memory_config: MemoryConfig):
+    """SPCH-04: Test batch storing multiple records in a single transaction."""
+    store = SQLiteMemoryStore(memory_config)
+
+    records = [
+        MemoryRecord(id=f"batch-{i}", content=f"Batch record {i} discussing topic {i}", category="batch_test")
+        for i in range(1, 6)
+    ]
+
+    await store.store_batch(records)
+
+    # Verify all records stored and retrievable
+    for i in range(1, 6):
+        rec = await store.get(f"batch-{i}")
+        assert rec is not None
+        assert rec.id == f"batch-{i}"
+        assert f"topic {i}" in rec.content
+
+    # Verify searchable via FTS5
+    search_res = await store.search_lexical("topic 3")
+    assert len(search_res) >= 1
+    assert search_res[0].id == "batch-3"
+
+    store.close()
+
+
+@pytest.mark.asyncio
+async def test_sqlite_vectorized_cosine_similarity(memory_config: MemoryConfig):
+    """SPCH-03: Vectorized cosine similarity correctly computes rankings."""
+    store = SQLiteMemoryStore(memory_config)
+
+    # Unit vector 1: [1.0, 0.0, 0.0]
+    await store.store(MemoryRecord(id="v1", content="X-axis unit vector"), embedding=[1.0, 0.0, 0.0])
+    # Unit vector 2: [0.707, 0.707, 0.0] (~45 degrees)
+    await store.store(MemoryRecord(id="v2", content="XY diagonal vector"), embedding=[0.7071, 0.7071, 0.0])
+    # Unit vector 3: [0.0, 1.0, 0.0] (90 degrees / orthogonal)
+    await store.store(MemoryRecord(id="v3", content="Y-axis unit vector"), embedding=[0.0, 1.0, 0.0])
+
+    # Query with [1.0, 0.0, 0.0]
+    results = await store.search_vector([1.0, 0.0, 0.0], limit=3)
+    assert len(results) == 3
+    assert results[0].id == "v1"
+    assert pytest.approx(results[0].score, 0.01) == 1.0
+    assert results[1].id == "v2"
+    assert pytest.approx(results[1].score, 0.01) == 0.7071
+    assert results[2].id == "v3"
+    assert pytest.approx(results[2].score, 0.01) == 0.0
+
+    store.close()
+
+

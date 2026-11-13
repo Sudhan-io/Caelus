@@ -59,7 +59,10 @@ class HybridRetriever:
         # 2. Vector candidate search if embedding engine is available
         vector_candidates: List[MemoryRecord] = []
         if self.embedding_engine.is_available():
-            query_vec = self.embedding_engine.embed_text(query)
+            if hasattr(self.embedding_engine, "embed_text_async"):
+                query_vec = await self.embedding_engine.embed_text_async(query)
+            else:
+                query_vec = self.embedding_engine.embed_text(query)
             if query_vec:
                 vector_candidates = await self.store.search_vector(query_vec, limit=candidate_pool_size)
 

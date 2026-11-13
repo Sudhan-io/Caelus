@@ -44,3 +44,14 @@ def test_main_window_structure(qapp):
     assert window.current_assistant_card is not None
     assert "Hello from assistant" in window.current_assistant_card.label.text()
 
+
+def test_chat_card_markdown_rendering(qapp):
+    """UX-01: ChatCard renders Markdown formatted text correctly."""
+    card = ChatCard("**Bold Title**\n\n- item 1\n- item 2")
+    assert card._raw_text == "**Bold Title**\n\n- item 1\n- item 2"
+
+    card.append_text("\n\n```python\nprint(1)\n```")
+    assert "print(1)" in card._raw_text
+    assert "print(1)" in card.label.text()
+
+
