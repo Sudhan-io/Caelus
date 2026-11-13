@@ -16,9 +16,16 @@ ENV/
 # Build & PyInstaller Output
 build/
 dist/
+*.egg-info/
+*.egg
 
 # SHAMU Local User Data & Secrets
 .shamu/
+data/
+*.db
+*.sqlite
+*.sqlite3
+*.log
 *.env
 *.key
 *.token

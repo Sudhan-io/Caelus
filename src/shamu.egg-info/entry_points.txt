@@ -1,2 +1,0 @@
-[console_scripts]
-shamu = shamu.cli:main
