@@ -1,7 +1,7 @@
 """Local Ollama Model Provider with streaming and tool-calling support."""
 
 import json
-from typing import AsyncIterator, List, Optional
+from typing import AsyncIterator, Dict, List, Optional
 import httpx
 from shamu.config import InferenceConfig
 from shamu.types import ChatMessage, ToolDefinition, ChatChunk, ChatResponse, ToolCall
@@ -74,8 +74,8 @@ class OllamaProvider(ModelProvider):
                             raise ContextWindowExceededError(f"Ollama GPU Out of Memory: {decoded_error}")
                         raise ShamuError(f"Ollama returned HTTP {response.status_code}: {decoded_error}")
 
-                    # Buffer for assembling fragmented tool call JSON
-                    tool_call_builder = {"id": "", "name": "", "arguments": ""}
+                    # Buffer for assembling fragmented tool call JSON per call index
+                    tool_call_builders: Dict[int, Dict[str, str]] = {}
 
                     async for line in response.aiter_lines():
                         line = line.strip()
@@ -93,30 +93,44 @@ class OllamaProvider(ModelProvider):
                             finish_reason = choice.get("finish_reason")
 
                             text_delta = delta.get("content") or ""
-                            tc_delta = None
+                            raw_tcs = delta.get("tool_calls") or []
 
-                            if "tool_calls" in delta and delta["tool_calls"]:
-                                raw_tc = delta["tool_calls"][0]
-                                if "id" in raw_tc and raw_tc["id"]:
-                                    tool_call_builder["id"] = raw_tc["id"]
-                                if "function" in raw_tc:
-                                    fn = raw_tc["function"]
-                                    if "name" in fn and fn["name"]:
-                                        tool_call_builder["name"] = fn["name"]
-                                    if "arguments" in fn and fn["arguments"]:
-                                        tool_call_builder["arguments"] += fn["arguments"]
+                            if raw_tcs:
+                                for raw_tc in raw_tcs:
+                                    idx = raw_tc.get("index", 0)
+                                    if idx not in tool_call_builders:
+                                        tool_call_builders[idx] = {
+                                            "id": raw_tc.get("id") or "",
+                                            "name": "",
+                                            "arguments": "",
+                                        }
+                                    else:
+                                        if raw_tc.get("id"):
+                                            tool_call_builders[idx]["id"] = raw_tc["id"]
 
-                                tc_delta = ToolCall(
-                                    id=tool_call_builder["id"],
-                                    name=tool_call_builder["name"],
-                                    arguments=tool_call_builder["arguments"],
+                                    fn = raw_tc.get("function") or {}
+                                    if fn.get("name"):
+                                        tool_call_builders[idx]["name"] = fn["name"]
+                                    if fn.get("arguments"):
+                                        tool_call_builders[idx]["arguments"] += fn["arguments"]
+
+                                    tc_delta = ToolCall(
+                                        id=tool_call_builders[idx]["id"],
+                                        name=tool_call_builders[idx]["name"],
+                                        arguments=tool_call_builders[idx]["arguments"],
+                                    )
+                                    yield ChatChunk(
+                                        text_delta=text_delta,
+                                        tool_call_delta=tc_delta,
+                                        finish_reason=finish_reason,
+                                    )
+                                    text_delta = ""
+                            else:
+                                yield ChatChunk(
+                                    text_delta=text_delta,
+                                    tool_call_delta=None,
+                                    finish_reason=finish_reason,
                                 )
-
-                            yield ChatChunk(
-                                text_delta=text_delta,
-                                tool_call_delta=tc_delta,
-                                finish_reason=finish_reason,
-                            )
                         except json.JSONDecodeError:
                             continue
 

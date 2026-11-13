@@ -55,3 +55,59 @@ async def test_openrouter_streaming_success(monkeypatch):
     text = "".join(c.text_delta for c in chunks)
     assert text == "Cloud response"
 
+
+@pytest.mark.asyncio
+async def test_openrouter_multi_tool_streaming_separated_indices(monkeypatch):
+    """ARCH-02: Ensure parallel tool calls with separate indices do not overwrite or concatenate."""
+    lines = [
+        b'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"read_file","arguments":"{\\"path\\": "}}]},"finish_reason":null}]}\n\n',
+        b'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\\"first.txt\\"}"}}]},"finish_reason":null}]}\n\n',
+        b'data: {"choices":[{"delta":{"tool_calls":[{"index":1,"id":"call_2","function":{"name":"write_file","arguments":"{\\"path\\": "}}]},"finish_reason":null}]}\n\n',
+        b'data: {"choices":[{"delta":{"tool_calls":[{"index":1,"function":{"arguments":"\\"second.txt\\", \\"content\\": \\"ok\\"}"}}]},"finish_reason":null}]}\n\n',
+        b'data: [DONE]\n\n',
+    ]
+
+    class MockStreamResponse:
+        status_code = 200
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, exc_type, exc_val, exc_tb):
+            pass
+        async def aiter_lines(self):
+            for l in lines:
+                yield l.decode("utf-8")
+
+    class MockAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, exc_type, exc_val, exc_tb):
+            pass
+        def stream(self, method, url, **kwargs):
+            return MockStreamResponse()
+
+    monkeypatch.setattr(httpx, "AsyncClient", MockAsyncClient)
+
+    provider = OpenRouterProvider(api_key="mock-key")
+    chunks = []
+    async for chunk in provider.stream_chat([ChatMessage(role=Role.USER, content="Run tools")]):
+        if chunk.is_tool_call and chunk.tool_call_delta:
+            chunks.append(chunk.tool_call_delta)
+
+    # We must have chunks for call_1 and call_2
+    call_1_chunks = [c for c in chunks if c.id == "call_1"]
+    call_2_chunks = [c for c in chunks if c.id == "call_2"]
+
+    assert len(call_1_chunks) >= 2
+    assert len(call_2_chunks) >= 2
+
+    # The final arguments for call_1 must be purely first.txt, NOT contaminated with second.txt
+    assert call_1_chunks[-1].arguments == '{"path": "first.txt"}'
+    assert call_1_chunks[-1].name == "read_file"
+
+    # The final arguments for call_2 must be purely second.txt, NOT contaminated with first.txt
+    assert call_2_chunks[-1].arguments == '{"path": "second.txt", "content": "ok"}'
+    assert call_2_chunks[-1].name == "write_file"
+
+
