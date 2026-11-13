@@ -1,6 +1,7 @@
 """Configuration and secrets management for SHAMU."""
 
 import json
+import os
 from pathlib import Path
 from typing import Optional
 from pydantic import BaseModel, Field
@@ -18,6 +19,14 @@ class SpeechConfig(BaseModel):
     pre_speech_buffer_ms: int = Field(default=200, description="Milliseconds of audio pre-buffering to prevent clipped starts")
     custom_lexicon_path: str = Field(default="data/lexicon.json", description="Path to custom vocabulary and domain terminology file")
 
+    @property
+    def resolved_lexicon_path(self) -> Path:
+        """Returns the canonical absolute lexicon path anchored to ~/.shamu if default."""
+        p = Path(self.custom_lexicon_path)
+        if not p.is_absolute():
+            return Path.home() / ".shamu" / p
+        return p
+
 
 class MemoryConfig(BaseModel):
     """Configuration for persistent zero-daemon memory storage and hybrid retrieval."""
@@ -31,6 +40,15 @@ class MemoryConfig(BaseModel):
     context_token_budget: int = Field(default=4000, description="Maximum token budget allocated for conversation history")
     max_retrieved_memories: int = Field(default=5, description="Maximum number of memory facts injected into prompt context")
     min_relevance_score: float = Field(default=0.0, description="Minimum hybrid score threshold for injection")
+
+    @property
+    def resolved_db_path(self) -> Path:
+        """Returns the canonical absolute database path anchored to ~/.shamu if default."""
+        p = Path(self.db_path)
+        if not p.is_absolute():
+            return Path.home() / ".shamu" / p
+        return p
+
 
 
 class InferenceConfig(BaseModel):
@@ -95,7 +113,18 @@ def set_api_key(service: str, key: str) -> None:
 
 
 def get_api_key(service: str) -> Optional[str]:
-    """Retrieves a secret from Windows Credential Manager via keyring."""
+    """Retrieves a secret from environment variables or Windows Credential Manager via keyring."""
+    # 1. Check process environment variables (e.g. OPENROUTER_API_KEY, SHAMU_OPENROUTER_API_KEY)
+    env_candidates = [
+        f"{service.upper()}_API_KEY",
+        f"SHAMU_{service.upper()}_API_KEY",
+    ]
+    for env_var in env_candidates:
+        val = os.environ.get(env_var)
+        if val and val.strip():
+            return val.strip()
+
+    # 2. Check Windows Credential Manager via keyring
     try:
         kr = keyring.get_keyring()
         return kr.get_password(SERVICE_NAME, service)

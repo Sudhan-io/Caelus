@@ -99,8 +99,34 @@ def test_memory_and_inference_config_defaults():
     assert rec.score == 0.95
     assert rec.metadata["user"] == "Sudhan"
 
+
     # Protocols runtime checkable
     assert isinstance(MemoryStore, type)
     assert isinstance(Retriever, type)
+
+
+def test_get_api_key_from_environment(monkeypatch):
+    """PKG-03: Environment variables must be prioritized for API key resolution."""
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-env-12345")
+    assert get_api_key("openrouter") == "sk-or-env-12345"
+
+    monkeypatch.delenv("OPENROUTER_API_KEY")
+    monkeypatch.setenv("SHAMU_OPENROUTER_API_KEY", "sk-shamu-env-67890")
+    assert get_api_key("openrouter") == "sk-shamu-env-67890"
+
+
+def test_resolved_config_paths_anchored_to_home():
+    """PKG-02: Default relative config paths resolve anchored under ~/.shamu."""
+    cfg = ShamuConfig()
+    expected_db = Path.home() / ".shamu" / "data" / "memory.db"
+    expected_lexicon = Path.home() / ".shamu" / "data" / "lexicon.json"
+
+    assert cfg.memory.resolved_db_path == expected_db
+    assert cfg.speech.resolved_lexicon_path == expected_lexicon
+
+    # Explicit absolute path preserved
+    custom_cfg = ShamuConfig(memory={"db_path": "C:/custom/path/db.sqlite"})
+    assert custom_cfg.memory.resolved_db_path == Path("C:/custom/path/db.sqlite")
+
 
 

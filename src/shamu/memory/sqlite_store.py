@@ -19,7 +19,8 @@ class SQLiteMemoryStore:
 
     def __init__(self, config: MemoryConfig) -> None:
         self.config = config
-        self.db_path = Path(config.db_path)
+        db_p = config.resolved_db_path if hasattr(config, "resolved_db_path") else Path(config.db_path)
+        self.db_path = Path(db_p)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
 
