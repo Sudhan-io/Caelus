@@ -55,3 +55,30 @@ def test_chat_card_markdown_rendering(qapp):
     assert "print(1)" in card.label.text()
 
 
+def test_window_auto_scroll_range_changed(qapp):
+    """UX-02: Auto-scroll tracks bottom on rangeChanged when auto-scroll is enabled."""
+    window = MainWindow()
+    vsb = window.scroll_area.verticalScrollBar()
+    assert window._auto_scroll_enabled is True
+
+    # Simulate rangeChanged with valid scrollbar range
+    vsb.setRange(0, 500)
+    window._on_scroll_range_changed(0, 500)
+    assert vsb.value() == 500
+
+    # User scrolls up -> auto_scroll paused
+    window._on_scroll_value_changed(100)
+    assert window._auto_scroll_enabled is False
+
+    # New content arrives while user scrolled up -> does not interrupt user reading
+    vsb.setRange(0, 600)
+    window._on_scroll_range_changed(0, 600)
+    assert vsb.value() != 600
+
+    # User scrolls back to bottom -> auto_scroll resumed
+    window._on_scroll_value_changed(590)
+    assert window._auto_scroll_enabled is True
+
+
+
+

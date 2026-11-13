@@ -63,6 +63,7 @@ class MainWindow(QMainWindow):
         self.setStyleSheet(FLUENT_DARK_THEME)
 
         self.current_assistant_card: Optional[ChatCard] = None
+        self._auto_scroll_enabled = True
 
         self._init_ui()
         self._connect_signals()
@@ -103,6 +104,9 @@ class MainWindow(QMainWindow):
         self.chat_layout.setSpacing(8)
         self.chat_layout.addStretch()
         self.scroll_area.setWidget(self.chat_container)
+        vsb = self.scroll_area.verticalScrollBar()
+        vsb.rangeChanged.connect(self._on_scroll_range_changed)
+        vsb.valueChanged.connect(self._on_scroll_value_changed)
         main_layout.addWidget(self.scroll_area, stretch=1)
 
         # Bottom Input Row
@@ -177,4 +181,15 @@ class MainWindow(QMainWindow):
     def _scroll_to_bottom(self):
         vsb = self.scroll_area.verticalScrollBar()
         vsb.setValue(vsb.maximum())
+
+    def _on_scroll_range_changed(self, min_val: int, max_val: int):
+        """Smoothly track new content when auto-scroll is active."""
+        if self._auto_scroll_enabled:
+            self.scroll_area.verticalScrollBar().setValue(max_val)
+
+    def _on_scroll_value_changed(self, value: int):
+        """Pause auto-scroll if user manually scrolls up; resume when scrolled back to bottom."""
+        vsb = self.scroll_area.verticalScrollBar()
+        self._auto_scroll_enabled = (value >= vsb.maximum() - 25)
+
 

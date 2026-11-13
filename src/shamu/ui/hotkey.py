@@ -17,6 +17,7 @@ user32 = ctypes.windll.user32
 class GlobalHotkeyListener(QThread):
     """Listens for global Windows hotkey triggers even when window is unfocused."""
     hotkey_triggered = Signal()
+    registration_failed = Signal(str)
 
     def __init__(
         self,
@@ -36,6 +37,10 @@ class GlobalHotkeyListener(QThread):
         # Register global hotkey
         success = user32.RegisterHotKey(None, self.hotkey_id, self.modifiers, self.vk_code)
         if not success:
+            err = ctypes.get_last_error()
+            self.registration_failed.emit(
+                f"Global hotkey registration failed (Win32 error {err}). Hotkey may be reserved by another application."
+            )
             return
 
         msg = wintypes.MSG()
