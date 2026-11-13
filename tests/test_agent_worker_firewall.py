@@ -893,5 +893,52 @@ async def test_finding_b_within_response_dedup_without_ids(qapp, tmp_path: Path)
     assert "INITIAL" in tool_msgs[1].content
 
 
+@pytest.mark.asyncio
+async def test_agent_worker_voice_listen_integration(qapp):
+    """ARCH-03: AgentWorker.submit_listen triggers voice pipeline and emits user message."""
+    from unittest.mock import AsyncMock, MagicMock
+    from shamu.speech.pipeline import VoicePipeline
+
+    bridge = UIBridge()
+    emitted_user_messages = []
+    bridge.user_message_sent.connect(lambda msg: emitted_user_messages.append(msg))
+
+    mock_voice = MagicMock(spec=VoicePipeline)
+    mock_voice.listen_and_transcribe = AsyncMock(return_value="What is the weather today?")
+
+    mock_gateway = MockStreamingGateway([[ChatChunk(text_delta="Sunny.", finish_reason="stop")]])
+    worker = AgentWorker(gateway=mock_gateway, bridge=bridge, voice_pipeline=mock_voice)
+
+    await worker._process_listen()
+
+    assert mock_voice.listen_and_transcribe.called
+    assert len(emitted_user_messages) == 1
+    assert emitted_user_messages[0] == "What is the weather today?"
+
+
+@pytest.mark.asyncio
+async def test_agent_worker_memory_context_injection(qapp, tmp_path):
+    """ARCH-03: AgentWorker retrieves memories via HybridRetriever and injects into history."""
+    from unittest.mock import AsyncMock, MagicMock
+    from shamu.memory.hybrid import HybridRetriever
+    from shamu.types import MemoryRecord
+
+    bridge = UIBridge()
+    mock_retriever = MagicMock(spec=HybridRetriever)
+    mock_retriever.hybrid_retrieve = AsyncMock(return_value=[
+        MemoryRecord(id="rec-1", content="User name is Alice", source="conversation", category="preference")
+    ])
+
+    mock_gateway = MockStreamingGateway([[ChatChunk(text_delta="Hello Alice!", finish_reason="stop")]])
+    worker = AgentWorker(gateway=mock_gateway, bridge=bridge, retriever=mock_retriever)
+
+    await worker._process_chat("Who am I?")
+
+    assert mock_retriever.hybrid_retrieve.called
+    assert any("User name is Alice" in (m.content or "") for m in worker.history)
+    assert any(m.role == Role.SYSTEM for m in worker.history)
+
+
+
 
 

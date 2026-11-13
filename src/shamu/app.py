@@ -16,6 +16,10 @@ from shamu.protocols import PermissionDeniedError
 from shamu.types import ChatMessage, Role, ToolCall
 from shamu.gateway.router import ModelGateway
 from shamu.speech.pipeline import VoicePipeline
+from shamu.memory.sqlite_store import SQLiteMemoryStore
+from shamu.memory.embedding import EmbeddingEngine
+from shamu.memory.hybrid import HybridRetriever, format_retrieved_context
+from shamu.memory.context_compactor import ContextCompactor
 from shamu.security.firewall import ExecutionFirewall, SecurityFirewall
 from shamu.security.approval_manager import ApprovalRequest, ApprovalResponse
 from shamu.security.audit import AuditLogger
@@ -65,19 +69,25 @@ def is_complete_json_object(text: str) -> bool:
 
 
 class AgentWorker(QThread):
-    """Background worker executing async LLM turns and voice pipeline."""
+    """Background worker executing async LLM turns, memory retrieval, and voice pipeline."""
 
     def __init__(
         self,
         gateway: ModelGateway,
         bridge: UIBridge,
         firewall: Optional[ExecutionFirewall] = None,
+        voice_pipeline: Optional[VoicePipeline] = None,
+        retriever: Optional[HybridRetriever] = None,
+        compactor: Optional[ContextCompactor] = None,
         parent=None,
     ):
         super().__init__(parent)
         self.gateway = gateway
         self.bridge = bridge
         self.firewall = firewall or ExecutionFirewall()
+        self.voice_pipeline = voice_pipeline
+        self.retriever = retriever
+        self.compactor = compactor
         self.history: List[ChatMessage] = []
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._queue = asyncio.Queue()
@@ -96,9 +106,50 @@ class AgentWorker(QThread):
             action, payload = item
             if action == "chat":
                 await self._process_chat(payload)
+            elif action == "listen":
+                await self._process_listen()
+
+    async def _process_listen(self):
+        if not self.voice_pipeline:
+            self.bridge.status_updated.emit("Voice disabled")
+            return
+
+        self.bridge.status_updated.emit("Listening...")
+        try:
+            transcribed = await self.voice_pipeline.listen_and_transcribe()
+            if transcribed and transcribed.strip():
+                self.bridge.user_message_sent.emit(transcribed)
+            else:
+                self.bridge.status_updated.emit("No speech detected")
+                await asyncio.sleep(1.0)
+                self.bridge.status_updated.emit("Ready")
+        except Exception as e:
+            safe_err = sanitize_error_message(e)
+            self.bridge.status_updated.emit(f"Voice error: {safe_err}")
 
     async def _process_chat(self, user_text: str):
+        # 1. Retrieve relevant memories via HybridRetriever
+        if self.retriever:
+            try:
+                memories = await self.retriever.hybrid_retrieve(user_text, top_k=3)
+                if memories:
+                    context_str = format_retrieved_context(memories)
+                    if self.history and self.history[0].role == Role.SYSTEM:
+                        self.history[0].content = f"{self.history[0].content}\n\n{context_str}"
+                    else:
+                        self.history.insert(0, ChatMessage(role=Role.SYSTEM, content=context_str))
+            except Exception:
+                pass
+
         self.history.append(ChatMessage(role=Role.USER, content=user_text))
+
+        # 2. Compact history with ContextCompactor if context budget exceeded
+        if self.compactor:
+            try:
+                self.history = await self.compactor.compact(self.history)
+            except Exception:
+                pass
+
         self.bridge.status_updated.emit("Thinking...")
 
         session_id = getattr(self, "session_id", "desktop-session")
@@ -281,6 +332,11 @@ class AgentWorker(QThread):
         if self._loop and self._loop.is_running():
             asyncio.run_coroutine_threadsafe(self._queue.put(("chat", text)), self._loop)
 
+    def submit_listen(self):
+        """Enqueues voice listen action into background asyncio loop."""
+        if self._loop and self._loop.is_running():
+            asyncio.run_coroutine_threadsafe(self._queue.put(("listen", None)), self._loop)
+
     def stop(self):
         if self._loop and self._loop.is_running():
             asyncio.run_coroutine_threadsafe(self._queue.put(None), self._loop)
@@ -301,9 +357,37 @@ class ShamuApp:
         self.firewall = ExecutionFirewall()
         self.audit = self.firewall.audit_ledger
 
+        # Initialize Memory and Speech subsystems
+        try:
+            self.memory_store = SQLiteMemoryStore(db_path=self.cfg.memory.sqlite_path)
+            self.embedding_engine = EmbeddingEngine(self.cfg.memory)
+            self.retriever = HybridRetriever(self.memory_store, self.embedding_engine)
+            self.compactor = ContextCompactor(
+                self.memory_store,
+                self.embedding_engine,
+                max_context_tokens=self.cfg.memory.max_context_tokens,
+            )
+        except Exception:
+            self.memory_store = None
+            self.embedding_engine = None
+            self.retriever = None
+            self.compactor = None
+
+        try:
+            self.voice_pipeline = VoicePipeline(gateway=self.gateway)
+        except Exception:
+            self.voice_pipeline = None
+
         self.bridge = UIBridge()
         self.window = MainWindow(self.bridge)
-        self.worker = AgentWorker(self.gateway, self.bridge, firewall=self.firewall)
+        self.worker = AgentWorker(
+            self.gateway,
+            self.bridge,
+            firewall=self.firewall,
+            voice_pipeline=self.voice_pipeline,
+            retriever=self.retriever,
+            compactor=self.compactor,
+        )
 
         self._setup_approval_handler()
 
@@ -382,7 +466,7 @@ class ShamuApp:
     def on_ptt_triggered(self):
         self.window.show()
         self.window.activateWindow()
-        self.bridge.status_updated.emit("Listening...")
+        self.worker.submit_listen()
 
     def on_global_hotkey(self):
         self.toggle_window()
