@@ -1,7 +1,7 @@
 """Unified Voice Pipeline coordinating Push-to-Talk, VAD, STT, and streaming TTS."""
 
 import asyncio
-from typing import AsyncIterator, List, Optional
+from typing import AsyncIterator, Callable, List, Optional, Any
 from shamu.types import ChatMessage, Role
 from shamu.protocols import (
     SpeechToTextEngine,
@@ -29,6 +29,7 @@ class VoicePipeline:
         capture: Optional[AudioCapture] = None,
         vad: Optional[VoiceActivityDetector] = None,
         lexicon: Optional[DynamicLexicon] = None,
+        on_audio_chunk: Optional[Callable[[bytes], Any]] = None,
     ):
         self.stt = stt or FasterWhisperSTT()
         self.tts = tts or TextToSpeech()
@@ -36,6 +37,33 @@ class VoicePipeline:
         self.capture = capture or PushToTalkCapture()
         self.vad = vad or VoiceActivityDetector()
         self.lexicon = lexicon
+        self.on_audio_chunk = on_audio_chunk
+
+    async def _play_audio_chunk(self, audio_data: bytes) -> None:
+        """Dispatches audio bytes to the configured playback handler or audio device."""
+        if not audio_data:
+            return
+        if self.on_audio_chunk:
+            if asyncio.iscoroutinefunction(self.on_audio_chunk):
+                await self.on_audio_chunk(audio_data)
+            else:
+                self.on_audio_chunk(audio_data)
+            return
+
+        try:
+            import sounddevice as sd
+            import numpy as np
+
+            loop = asyncio.get_running_loop()
+
+            def _play():
+                arr = np.frombuffer(audio_data, dtype=np.int16)
+                sd.play(arr, samplerate=22050)
+                sd.wait()
+
+            await loop.run_in_executor(None, _play)
+        except Exception:
+            pass
 
     async def listen_and_transcribe(
         self,
@@ -90,15 +118,17 @@ class VoicePipeline:
                 # Check if a sentence or clause completed
                 sentences = splitter.feed(chunk.text_delta)
                 for sentence in sentences:
-                    # Stream sentence or clause to TTS
-                    async for _ in self.tts.synthesize_stream(sentence):
-                        pass
+                    # Stream sentence or clause to TTS and play audio
+                    async for audio_chunk in self.tts.synthesize_stream(sentence):
+                        if audio_chunk:
+                            await self._play_audio_chunk(audio_chunk)
 
         # Flush any remaining text at end of stream
         flushed = splitter.flush()
         for sentence in flushed:
-            async for _ in self.tts.synthesize_stream(sentence):
-                pass
+            async for audio_chunk in self.tts.synthesize_stream(sentence):
+                if audio_chunk:
+                    await self._play_audio_chunk(audio_chunk)
 
         final_reply = "".join(full_reply_buffer)
         if final_reply:

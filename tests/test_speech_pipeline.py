@@ -131,3 +131,32 @@ async def test_voice_pipeline_clause_streaming_ttfa():
     assert tts.spoken_sentences[0] == "Scanning all system directories now,"
     assert tts.spoken_sentences[1] == "this will take only a few moments."
 
+
+@pytest.mark.asyncio
+async def test_voice_pipeline_audio_chunks_dispatched_to_playback():
+    """SPCH-01: Audio chunks yielded by TTS must be forwarded to playback, not discarded."""
+    played_chunks = []
+
+    def mock_play(chunk: bytes):
+        played_chunks.append(chunk)
+
+    stt = MockSTT()
+    tts = MockTTS()
+    gateway = MockGateway()
+    capture = MockCapture()
+
+    pipeline = VoicePipeline(
+        stt=stt,
+        tts=tts,
+        gateway=gateway,
+        capture=capture,
+        on_audio_chunk=mock_play,
+    )
+
+    async for _ in pipeline.run_voice_turn(prompt="What is the time?"):
+        pass
+
+    assert len(played_chunks) == 2
+    assert played_chunks == [b"AUDIO_BYTES", b"AUDIO_BYTES"]
+
+
