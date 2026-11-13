@@ -13,6 +13,57 @@ class Role(str, Enum):
     TOOL = "tool"
 
 
+class PermissionTier(str, Enum):
+    """Authoritative permission tier classification for tools and security policies."""
+    TIER_1_READ_ONLY = "TIER_1_READ_ONLY"      # Read-only / autonomous within bounds
+    TIER_2_MUTATION = "TIER_2_MUTATION"        # Ordinary reversible mutation -> Interactive approval required
+    TIER_3_HIGH_IMPACT = "TIER_3_HIGH_IMPACT"  # Destructive / system / shell -> Double confirmation required
+    PROHIBITED = "PROHIBITED"                  # Permanently prohibited -> Hard deny
+
+    # Backward-compatible legacy aliases
+    TIER_1_AUTO = "TIER_1_AUTO"                # Equivalent to TIER_1_READ_ONLY
+    TIER_2_AUDITED = "TIER_2_AUDITED"          # Equivalent to TIER_2_MUTATION
+    TIER_3_CONFIRMATION = "TIER_3_CONFIRMATION"# Equivalent to TIER_3_HIGH_IMPACT
+
+    def canonical(self) -> "PermissionTier":
+        """Return canonical permission tier (mapping legacy aliases to authoritative tiers)."""
+        mapping = {
+            PermissionTier.TIER_1_AUTO: PermissionTier.TIER_1_READ_ONLY,
+            PermissionTier.TIER_2_AUDITED: PermissionTier.TIER_2_MUTATION,
+            PermissionTier.TIER_3_CONFIRMATION: PermissionTier.TIER_3_HIGH_IMPACT,
+        }
+        return mapping.get(self, self)
+
+    def __eq__(self, other: object) -> bool:
+        if super().__eq__(other):
+            return True
+        val1 = self.value if isinstance(self, Enum) else str(self)
+        val2 = other.value if isinstance(other, Enum) else str(other) if isinstance(other, str) else None
+        if val2 is None:
+            return False
+        aliases = {
+            "TIER_1_AUTO": "TIER_1_READ_ONLY",
+            "TIER_2_AUDITED": "TIER_2_MUTATION",
+            "TIER_3_CONFIRMATION": "TIER_3_HIGH_IMPACT",
+        }
+        return aliases.get(val1, val1) == aliases.get(val2, val2)
+
+    def __hash__(self) -> int:
+        aliases = {
+            "TIER_1_AUTO": "TIER_1_READ_ONLY",
+            "TIER_2_AUDITED": "TIER_2_MUTATION",
+            "TIER_3_CONFIRMATION": "TIER_3_HIGH_IMPACT",
+        }
+        return hash(aliases.get(self.value, self.value))
+
+
+class PolicyOutcome(str, Enum):
+    """Authorization policy evaluation outcomes."""
+    ALLOW = "ALLOW"
+    REQUIRE_APPROVAL = "REQUIRE_APPROVAL"
+    DENY = "DENY"
+
+
 class ToolCall(BaseModel):
     """Represents a function/tool call requested by a model."""
     id: str = Field(default="", description="Unique identifier for the tool call")

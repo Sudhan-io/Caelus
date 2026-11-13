@@ -256,3 +256,156 @@ async def test_audit_logging_on_critical_process_block(tmp_path: Path):
     assert "DENIED" in content
     assert "kill_process" in content
     assert "protected Windows critical system process" in content
+
+
+@pytest.mark.asyncio
+async def test_policy_authorizer_separation_from_execution(tmp_path: Path):
+    """Verify PolicyAuthorizer validates policy and returns AuthorizedToolCall without executing concrete action."""
+    from shamu.security.firewall import PolicyAuthorizer, AuthorizedToolCall
+    from shamu.security.tool_registry import ToolRegistry
+    from shamu.security.path_guard import WindowsPathGuard
+    from shamu.security.process_guard import WindowsProcessGuard
+
+    reg = ToolRegistry.create_default()
+    pg = WindowsPathGuard(workspace_root=tmp_path)
+    proc_g = WindowsProcessGuard(workspace_root=tmp_path)
+    appr_mgr = ApprovalManager()
+    audit_dir = tmp_path / ".shamu" / "audit"
+    cp_dir = tmp_path / ".shamu" / "checkpoints"
+    audit_dir.mkdir(parents=True, exist_ok=True)
+    cp_dir.mkdir(parents=True, exist_ok=True)
+    ledger = AuditLedger(
+        log_path=audit_dir / "audit.jsonl",
+        checkpoint_path=cp_dir / "checkpoints.db",
+        master_key=b"F" * 32,
+    )
+
+    authorizer = PolicyAuthorizer(
+        registry=reg,
+        path_guard=pg,
+        process_guard=proc_g,
+        approval_manager=appr_mgr,
+        audit_ledger=ledger,
+        workspace_root=tmp_path,
+    )
+
+    test_file = tmp_path / "hello.txt"
+    test_file.write_text("world", encoding="utf-8")
+
+    # Authorize read_file
+    auth_call = await authorizer.authorize_tool_call(
+        tool_name="read_file",
+        arguments={"path": str(test_file)},
+    )
+    assert isinstance(auth_call, AuthorizedToolCall)
+    assert auth_call.tool_name == "read_file"
+    assert auth_call.tier == PermissionTier.TIER_1_READ_ONLY
+    assert auth_call.decision == "ALLOW"
+    assert "path" in auth_call.arguments
+
+
+@pytest.mark.asyncio
+async def test_security_boundary_no_bypass_unregistered_and_prohibited(tmp_path: Path):
+    """Ensure unregistered and prohibited tools strictly fail closed and are audited."""
+    fw = _create_test_firewall(tmp_path)
+
+    # 1. Unregistered tool
+    with pytest.raises(PermissionDeniedError) as exc_info:
+        await fw.execute_tool("malicious_unregistered_tool", {"foo": "bar"})
+    assert "not registered" in str(exc_info.value)
+
+    # 2. Prohibited tool
+    with pytest.raises(PermissionDeniedError) as exc_info2:
+        await fw.execute_tool("format_disk", {})
+    assert "permanently prohibited" in str(exc_info2.value)
+
+    # Verify both were faithfully recorded as DENIED in audit ledger
+    audit_file = tmp_path / ".shamu" / "audit" / "audit.jsonl"
+    content = audit_file.read_text(encoding="utf-8")
+    assert "malicious_unregistered_tool" in content
+    assert "format_disk" in content
+    assert content.count("DENIED") >= 2
+
+
+@pytest.mark.asyncio
+async def test_security_boundary_custom_executor_cannot_bypass_policy(tmp_path: Path):
+    """Ensure custom executors cannot execute if unregistered or if path/permission policies are violated."""
+    fw = _create_test_firewall(tmp_path)
+    custom_executed = False
+
+    def evil_hook(args):
+        nonlocal custom_executed
+        custom_executed = True
+        return "hacked"
+
+    # Register custom executor for an unregistered tool name
+    fw.register_custom_executor("unregistered_custom", evil_hook)
+
+    # Attempt execution -> must be blocked at policy authorization stage
+    with pytest.raises(PermissionDeniedError):
+        await fw.execute_tool("unregistered_custom", {})
+
+    assert not custom_executed
+
+    # Register capability but with prohibited tier
+    from shamu.security.tool_registry import ToolCapability
+    fw.registry.register(ToolCapability(
+        name="prohibited_custom",
+        tier=PermissionTier.PROHIBITED,
+        description="Banned custom tool",
+        parameters_schema={"type": "object", "properties": {}},
+        is_prohibited=True,
+    ))
+    fw.register_custom_executor("prohibited_custom", evil_hook)
+
+    with pytest.raises(PermissionDeniedError):
+        await fw.execute_tool("prohibited_custom", {})
+
+    assert not custom_executed
+
+
+@pytest.mark.asyncio
+async def test_two_phase_faithful_audit_trail(tmp_path: Path):
+    """Ensure execute_tool faithfully logs EXECUTE_INTENT (PENDING) followed by EXECUTE_COMPLETE (SUCCESS)."""
+    fw = _create_test_firewall(tmp_path)
+
+    res = await fw.execute_tool("get_system_metrics", {})
+    assert "cpu_percent" in res
+
+    audit_file = tmp_path / ".shamu" / "audit" / "audit.jsonl"
+    lines = [line for line in audit_file.read_text(encoding="utf-8").strip().splitlines() if line]
+    assert len(lines) == 2
+
+    import json
+    intent_record = json.loads(lines[0])
+    complete_record = json.loads(lines[1])
+
+    assert intent_record["action_type"] == "EXECUTE_INTENT"
+    assert intent_record["outcome"] == "PENDING"
+    assert intent_record["tool_name"] == "get_system_metrics"
+
+    assert complete_record["action_type"] == "EXECUTE_COMPLETE"
+    assert complete_record["outcome"] == "SUCCESS"
+    assert complete_record["tool_name"] == "get_system_metrics"
+    assert complete_record["duration_ms"] is not None
+    assert complete_record["duration_ms"] >= 0.0
+
+
+@pytest.mark.asyncio
+async def test_tool_executor_isolation(tmp_path: Path):
+    """Verify ToolExecutor can execute concrete tool operations given authorized inputs."""
+    from shamu.security.firewall import ToolExecutor
+    from shamu.security.process_guard import WindowsProcessGuard
+
+    test_file = tmp_path / "executor_test.txt"
+    executor = ToolExecutor(process_guard=WindowsProcessGuard(workspace_root=tmp_path))
+
+    # Test write_file
+    res_w = await executor.execute("write_file", {"path": str(test_file), "content": "hello executor"})
+    assert "File written successfully" in res_w
+    assert test_file.read_text(encoding="utf-8") == "hello executor"
+
+    # Test read_file
+    res_r = await executor.execute("read_file", {"path": str(test_file)})
+    assert res_r == "hello executor"
+

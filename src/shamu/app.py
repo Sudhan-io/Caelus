@@ -30,6 +30,16 @@ from shamu.ui.window import MainWindow, UIBridge
 from shamu.ui.tray import ShamuTrayIcon
 from shamu.ui.hotkey import GlobalHotkeyListener
 from shamu.ui.modal import ApprovalModal
+from shamu.agent.orchestrator import (
+    AgentOrchestrator,
+    StatusUpdate,
+    TokenChunk,
+    ToolExecuted,
+    ToolRequested,
+    TurnReset,
+    is_complete_json_object,
+    sanitize_error_message,
+)
 
 _SECRET_PATTERNS = [
     re.compile(r"sk-[a-zA-Z0-9_\-]{16,}", re.IGNORECASE),
@@ -83,6 +93,7 @@ class AgentWorker(QThread):
         retriever: Optional[HybridRetriever] = None,
         compactor: Optional[ContextCompactor] = None,
         parent=None,
+        orchestrator: Optional[AgentOrchestrator] = None,
     ):
         super().__init__(parent)
         self.gateway = gateway
@@ -95,6 +106,11 @@ class AgentWorker(QThread):
         self.compactor = compactor
         self.last_retrieval_error: Optional[str] = None
         self.last_compaction_error: Optional[str] = None
+        self.orchestrator = orchestrator or AgentOrchestrator(
+            gateway=self.gateway,
+            firewall=self.firewall,
+            compactor=self.compactor,
+        )
         self.history: List[ChatMessage] = []
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._queue = asyncio.Queue()
@@ -170,194 +186,33 @@ class AgentWorker(QThread):
 
         self.history.append(ChatMessage(role=Role.USER, content=user_text))
 
-        # 2. Compact history with ContextCompactor if context budget exceeded
-        self.last_compaction_error = None
-        if self.compactor:
-            try:
-                compacted, _ = await self.compactor.compact(self.history)
-                self.history = list(compacted)
-            except Exception as e:
-                self.last_compaction_error = str(e)
-                logger.warning("Context compaction failed during chat turn: %s", e)
-
         self.bridge.status_updated.emit("Thinking...")
 
         session_id = getattr(self, "session_id", "desktop-session")
-        turn_counter = 0
-        max_tool_turns = 5
-        executed_id_cache: Dict[str, str] = {}
+        self.orchestrator.gateway = self.gateway
+        self.orchestrator.firewall = self.firewall
+        self.orchestrator.compactor = self.compactor
 
         try:
-            while turn_counter < max_tool_turns:
-                turn_counter += 1
-                turn_id = f"turn-{len(self.history)}-{turn_counter}"
-                tools = self.firewall.get_tool_definitions()
+            async for event in self.orchestrator.run_turn(self.history, session_id=session_id):
+                if isinstance(event, TurnReset):
+                    if hasattr(self.bridge, "turn_reset"):
+                        self.bridge.turn_reset.emit()
+                    if hasattr(self.bridge, "clear_partial"):
+                        self.bridge.clear_partial.emit()
+                elif isinstance(event, TokenChunk):
+                    self.bridge.chunk_received.emit(event.text)
+                elif isinstance(event, ToolRequested):
+                    self.bridge.status_updated.emit(f"Executing {event.tool_call.name}...")
+                elif isinstance(event, StatusUpdate):
+                    self.bridge.status_updated.emit(event.status)
 
-                full_reply = []
-                completed_tool_calls: List[ToolCall] = []
-                current_streaming_call: Optional[ToolCall] = None
-                response_call_cache: Dict[str, str] = {}
-
-                async for chunk in self.gateway.stream_chat(self.history, tools=tools):
-                    if chunk.reset_turn:
-                        full_reply.clear()
-                        completed_tool_calls.clear()
-                        current_streaming_call = None
-                        if hasattr(self.bridge, "turn_reset"):
-                            self.bridge.turn_reset.emit()
-                        if hasattr(self.bridge, "clear_partial"):
-                            self.bridge.clear_partial.emit()
-
-                    if chunk.text_delta:
-                        self.bridge.chunk_received.emit(chunk.text_delta)
-                        full_reply.append(chunk.text_delta)
-
-                    if chunk.is_tool_call and chunk.tool_call_delta:
-                        tc = chunk.tool_call_delta
-                        if current_streaming_call is not None:
-                            is_prev_complete = is_complete_json_object(current_streaming_call.arguments)
-                            is_diff_id = bool(tc.id and current_streaming_call.id and tc.id != current_streaming_call.id)
-                            is_diff_name = bool(tc.name and current_streaming_call.name and tc.name != current_streaming_call.name)
-                            is_diff_distinct = is_prev_complete and not tc.arguments.startswith(current_streaming_call.arguments)
-
-                            if is_diff_id or is_diff_name or is_diff_distinct or (is_prev_complete and tc.arguments == current_streaming_call.arguments):
-                                completed_tool_calls.append(current_streaming_call)
-                                current_streaming_call = tc.model_copy()
-                            else:
-                                if tc.id and not current_streaming_call.id:
-                                    current_streaming_call.id = tc.id
-                                if tc.name and not current_streaming_call.name:
-                                    current_streaming_call.name = tc.name
-                                current_streaming_call.arguments = tc.arguments
-                        else:
-                            current_streaming_call = tc.model_copy()
-
-                if current_streaming_call is not None:
-                    completed_tool_calls.append(current_streaming_call)
-                    current_streaming_call = None
-
-                reply_text = "".join(full_reply)
-
-                if not completed_tool_calls:
-                    if reply_text:
-                        self.history.append(ChatMessage(role=Role.ASSISTANT, content=reply_text))
-                    break
-
-                # Record assistant message containing tool calls
-                self.history.append(
-                    ChatMessage(
-                        role=Role.ASSISTANT,
-                        content=reply_text or None,
-                        tool_calls=completed_tool_calls,
-                    )
-                )
-
-                # Process all completed tool calls strictly via ExecutionFirewall
-                for idx, tc in enumerate(completed_tool_calls):
-                    if isinstance(tc.arguments, str):
-                        raw_args = tc.arguments.strip()
-                        try:
-                            args_dict = json.loads(raw_args) if raw_args else {}
-                        except Exception:
-                            args_dict = raw_args
-                    elif isinstance(tc.arguments, dict):
-                        args_dict = tc.arguments
-                    else:
-                        args_dict = {}
-
-                    # Deduplication key combines ID (if available) or tool name + arguments
-                    if tc.id:
-                        dedup_key = tc.id
-                    else:
-                        try:
-                            dedup_key = f"{tc.name}:{json.dumps(args_dict, sort_keys=True)}"
-                        except Exception:
-                            dedup_key = f"{tc.name}:{tc.arguments}"
-
-                    # Finding B: Duplicate calls within the SAME assistant response do not execute twice.
-                    # Explicit tool IDs repeated across turns (hallucinated duplicate IDs) are also reused.
-                    cached_result: Optional[str] = None
-                    if dedup_key in response_call_cache:
-                        cached_result = response_call_cache[dedup_key]
-                    elif tc.id and tc.id in executed_id_cache:
-                        cached_result = executed_id_cache[tc.id]
-
-                    if cached_result is not None:
-                        self.history.append(
-                            ChatMessage(
-                                role=Role.TOOL,
-                                content=cached_result,
-                                name=tc.name,
-                                tool_call_id=tc.id or None,
-                            )
-                        )
-                        continue
-
-                    self.bridge.status_updated.emit(f"Executing {tc.name}...")
-
-                    res_str = ""
-                    try:
-                        if not isinstance(args_dict, dict):
-                            raise ValueError(f"Arguments for tool '{tc.name}' must be a JSON object.")
-
-                        tool_result = await self.firewall.execute_tool(
-                            tool_name=tc.name,
-                            arguments=args_dict,
-                            session_id=session_id,
-                            turn_id=turn_id,
-                        )
-
-                        if hasattr(tool_result, "stdout") and hasattr(tool_result, "stderr"):
-                            res_str = tool_result.stdout
-                            if tool_result.stderr:
-                                res_str += f"\n[stderr]: {tool_result.stderr}"
-                        else:
-                            res_str = str(tool_result)
-
-                    except PermissionDeniedError as pde:
-                        safe_err = sanitize_error_message(pde)
-                        res_str = f"Permission denied for tool '{tc.name}': {safe_err}"
-                    except Exception as err:
-                        safe_err = sanitize_error_message(err)
-                        res_str = f"Error executing tool '{tc.name}': {safe_err}"
-
-                    # Cache result for within-response deduplication and across-turn duplicate IDs
-                    response_call_cache[dedup_key] = res_str
-                    if tc.id:
-                        executed_id_cache[tc.id] = res_str
-
-                    self.history.append(
-                        ChatMessage(
-                            role=Role.TOOL,
-                            content=res_str,
-                            name=tc.name,
-                            tool_call_id=tc.id or None,
-                        )
-                    )
-
-                self.bridge.status_updated.emit("Thinking...")
-
-                # SEC-01-C: If tool-turn limit reached, request one final assistant response with tools disabled
-                if turn_counter >= max_tool_turns:
-                    self.bridge.status_updated.emit("Finalizing response...")
-                    final_reply = []
-                    try:
-                        async for chunk in self.gateway.stream_chat(self.history, tools=None):
-                            if chunk.text_delta:
-                                self.bridge.chunk_received.emit(chunk.text_delta)
-                                final_reply.append(chunk.text_delta)
-                        final_text = "".join(final_reply)
-                        if final_text:
-                            self.history.append(ChatMessage(role=Role.ASSISTANT, content=final_text))
-                    except Exception as exc:
-                        safe_exc = sanitize_error_message(exc)
-                        self.bridge.chunk_received.emit(f"\n[Error: {safe_exc}]")
-                    break
-
+            self.last_compaction_error = self.orchestrator.last_compaction_error
             self.bridge.stream_finished.emit()
             self.bridge.status_updated.emit("Ready")
 
         except Exception as e:
+            self.last_compaction_error = self.orchestrator.last_compaction_error
             safe_err = sanitize_error_message(e)
             self.bridge.chunk_received.emit(f"\n[Error: {safe_err}]")
             self.bridge.stream_finished.emit()

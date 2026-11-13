@@ -23,6 +23,14 @@ from shamu.security.approval_manager import ApprovalManager, ApprovalRequest, Ap
 from shamu.security.audit import AuditLogger
 from shamu.memory.sqlite_store import SQLiteMemoryStore
 from shamu.memory.context_compactor import ContextCompactor
+from shamu.agent.orchestrator import (
+    AgentOrchestrator,
+    StatusUpdate,
+    TokenChunk,
+    ToolExecuted,
+    ToolRequested,
+    is_complete_json_object,
+)
 
 
 def is_complete_json_object(s: str) -> bool:
@@ -69,6 +77,7 @@ class ShamuREPL:
         voice_mode: bool = False,
         firewall: Optional[ExecutionFirewall] = None,
         compactor: Optional[ContextCompactor] = None,
+        orchestrator: Optional[AgentOrchestrator] = None,
     ):
         self.gateway = gateway
         self.console = console
@@ -76,6 +85,11 @@ class ShamuREPL:
         self.voice_pipeline = VoicePipeline(gateway=self.gateway) if voice_mode else None
         self.firewall = firewall or ExecutionFirewall(approval_manager=ApprovalManager())
         self.compactor = compactor
+        self.orchestrator = orchestrator or AgentOrchestrator(
+            gateway=self.gateway,
+            firewall=self.firewall,
+            compactor=self.compactor,
+        )
         self.history: List[ChatMessage] = []
         self._setup_approval_handler()
 
@@ -176,107 +190,20 @@ class ShamuREPL:
                     self.console.print(chunk_text, end="", highlight=False)
             else:
                 self.history.append(ChatMessage(role=Role.USER, content=user_input))
-                if self.compactor:
-                    try:
-                        compacted, _ = await self.compactor.compact(self.history)
-                        self.history = list(compacted)
-                    except Exception:
-                        pass
-                tools = self.firewall.get_tool_definitions() if self.firewall else None
-                max_turns = 5
-                turns = 0
+                self.orchestrator.gateway = self.gateway
+                self.orchestrator.firewall = self.firewall
+                self.orchestrator.compactor = self.compactor
 
-                while turns < max_turns:
-                    turns += 1
-                    completed_tool_calls: List[ToolCall] = []
-                    current_streaming_call: Optional[ToolCall] = None
-                    response_chunks: List[str] = []
-
-                    async for chunk in self.gateway.stream_chat(self.history, tools=tools):
-                        if chunk.reset_turn:
-                            response_chunks.clear()
-                            completed_tool_calls.clear()
-                            current_streaming_call = None
-
-                        if chunk.text_delta:
-                            self.console.print(chunk.text_delta, end="", highlight=False)
-                            response_chunks.append(chunk.text_delta)
-
-                        if chunk.is_tool_call and chunk.tool_call_delta:
-                            tc = chunk.tool_call_delta
-                            if current_streaming_call is not None:
-                                is_prev_complete = is_complete_json_object(current_streaming_call.arguments)
-                                is_diff_id = bool(tc.id and current_streaming_call.id and tc.id != current_streaming_call.id)
-                                is_diff_name = bool(tc.name and current_streaming_call.name and tc.name != current_streaming_call.name)
-                                is_diff_distinct = is_prev_complete and not tc.arguments.startswith(current_streaming_call.arguments)
-
-                                if is_diff_id or is_diff_name or is_diff_distinct or (is_prev_complete and tc.arguments == current_streaming_call.arguments):
-                                    completed_tool_calls.append(current_streaming_call)
-                                    current_streaming_call = tc.model_copy()
-                                else:
-                                    if tc.id and not current_streaming_call.id:
-                                        current_streaming_call.id = tc.id
-                                    if tc.name and not current_streaming_call.name:
-                                        current_streaming_call.name = tc.name
-                                    current_streaming_call.arguments = tc.arguments
-                            else:
-                                current_streaming_call = tc.model_copy()
-
-                    if current_streaming_call is not None:
-                        completed_tool_calls.append(current_streaming_call)
-                        current_streaming_call = None
-
-                    full_reply = "".join(response_chunks)
-
-                    if not completed_tool_calls:
-                        if full_reply:
-                            self.history.append(ChatMessage(role=Role.ASSISTANT, content=full_reply))
-                        break
-
-                    # Record assistant message containing tool calls
-                    self.history.append(
-                        ChatMessage(
-                            role=Role.ASSISTANT,
-                            content=full_reply or None,
-                            tool_calls=completed_tool_calls,
-                        )
-                    )
-
-                    # Execute tool calls strictly through firewall
-                    for tc in completed_tool_calls:
-                        self.console.print(f"\n[dim cyan]⚡ Executing {tc.name}...[/dim cyan]")
-                        try:
-                            args = json.loads(tc.arguments) if tc.arguments else {}
-                        except Exception:
-                            args = {}
-
-                        try:
-                            tool_result = await self.firewall.execute_tool(
-                                tool_name=tc.name,
-                                arguments=args,
-                            )
-                            if hasattr(tool_result, "stdout") and hasattr(tool_result, "stderr"):
-                                res_str = tool_result.stdout
-                                if tool_result.stderr:
-                                    res_str += f"\n[stderr]: {tool_result.stderr}"
-                            else:
-                                res_str = str(tool_result)
-                            self.console.print(f"[dim green]✓ {tc.name} completed[/dim green]")
-                        except PermissionDeniedError as pde:
-                            res_str = f"Permission denied for tool '{tc.name}': {pde}"
-                            self.console.print(f"[dim red]✗ {res_str}[/dim red]")
-                        except Exception as ex:
-                            res_str = f"Error executing tool '{tc.name}': {ex}"
-                            self.console.print(f"[dim red]✗ {res_str}[/dim red]")
-
-                        self.history.append(
-                            ChatMessage(
-                                role=Role.TOOL,
-                                content=res_str,
-                                name=tc.name,
-                                tool_call_id=tc.id or None,
-                            )
-                        )
+                async for event in self.orchestrator.run_turn(self.history):
+                    if isinstance(event, TokenChunk):
+                        self.console.print(event.text, end="", highlight=False)
+                    elif isinstance(event, ToolRequested):
+                        self.console.print(f"\n[dim cyan]⚡ Executing {event.tool_call.name}...[/dim cyan]")
+                    elif isinstance(event, ToolExecuted):
+                        if event.is_error:
+                            self.console.print(f"[dim red]✗ {event.result}[/dim red]")
+                        elif not event.is_cached:
+                            self.console.print(f"[dim green]✓ {event.tool_call.name} completed[/dim green]")
             self.console.print()
 
         except KeyboardInterrupt:
@@ -433,109 +360,22 @@ async def async_main(args: Optional[argparse.Namespace] = None):
     if args.prompt:
         # Non-interactive single prompt execution with multi-turn tool support
         try:
-            tools = firewall.get_tool_definitions() if firewall else None
             history: List[ChatMessage] = [ChatMessage(role=Role.USER, content=args.prompt)]
-            if compactor:
-                try:
-                    compacted, _ = await compactor.compact(history)
-                    history = list(compacted)
-                except Exception:
-                    pass
-
-            max_turns = 5
-            turns = 0
-
-            while turns < max_turns:
-                turns += 1
-                completed_tool_calls: List[ToolCall] = []
-                current_streaming_call: Optional[ToolCall] = None
-                response_chunks: List[str] = []
-
-                async for chunk in gateway.stream_chat(history, tools=tools):
-                    if chunk.reset_turn:
-                        response_chunks.clear()
-                        completed_tool_calls.clear()
-                        current_streaming_call = None
-
-                    if chunk.text_delta:
-                        console.print(chunk.text_delta, end="", highlight=False)
-                        response_chunks.append(chunk.text_delta)
-
-                    if chunk.is_tool_call and chunk.tool_call_delta:
-                        tc = chunk.tool_call_delta
-                        if current_streaming_call is not None:
-                            is_prev_complete = is_complete_json_object(current_streaming_call.arguments)
-                            is_diff_id = bool(tc.id and current_streaming_call.id and tc.id != current_streaming_call.id)
-                            is_diff_name = bool(tc.name and current_streaming_call.name and tc.name != current_streaming_call.name)
-                            is_diff_distinct = is_prev_complete and not tc.arguments.startswith(current_streaming_call.arguments)
-
-                            if is_diff_id or is_diff_name or is_diff_distinct or (is_prev_complete and tc.arguments == current_streaming_call.arguments):
-                                completed_tool_calls.append(current_streaming_call)
-                                current_streaming_call = tc.model_copy()
-                            else:
-                                if tc.id and not current_streaming_call.id:
-                                    current_streaming_call.id = tc.id
-                                if tc.name and not current_streaming_call.name:
-                                    current_streaming_call.name = tc.name
-                                current_streaming_call.arguments = tc.arguments
-                        else:
-                            current_streaming_call = tc.model_copy()
-
-                if current_streaming_call is not None:
-                    completed_tool_calls.append(current_streaming_call)
-                    current_streaming_call = None
-
-                full_reply = "".join(response_chunks)
-
-                if not completed_tool_calls:
-                    if full_reply:
-                        history.append(ChatMessage(role=Role.ASSISTANT, content=full_reply))
-                    break
-
-                # Record assistant message containing tool calls
-                history.append(
-                    ChatMessage(
-                        role=Role.ASSISTANT,
-                        content=full_reply or None,
-                        tool_calls=completed_tool_calls,
-                    )
-                )
-
-                # Execute tool calls strictly through firewall
-                for tc in completed_tool_calls:
-                    console.print(f"\n[dim cyan]⚡ Executing {tc.name}...[/dim cyan]")
-                    try:
-                        args_dict = json.loads(tc.arguments) if tc.arguments else {}
-                    except Exception:
-                        args_dict = {}
-
-                    try:
-                        tool_result = await firewall.execute_tool(
-                            tool_name=tc.name,
-                            arguments=args_dict,
-                        )
-                        if hasattr(tool_result, "stdout") and hasattr(tool_result, "stderr"):
-                            res_str = tool_result.stdout
-                            if tool_result.stderr:
-                                res_str += f"\n[stderr]: {tool_result.stderr}"
-                        else:
-                            res_str = str(tool_result)
-                        console.print(f"[dim green]✓ {tc.name} completed[/dim green]")
-                    except PermissionDeniedError as pde:
-                        res_str = f"Permission denied for tool '{tc.name}': {pde}"
-                        console.print(f"[dim red]✗ {res_str}[/dim red]")
-                    except Exception as ex:
-                        res_str = f"Error executing tool '{tc.name}': {ex}"
-                        console.print(f"[dim red]✗ {res_str}[/dim red]")
-
-                    history.append(
-                        ChatMessage(
-                            role=Role.TOOL,
-                            content=res_str,
-                            name=tc.name,
-                            tool_call_id=tc.id or None,
-                        )
-                    )
+            orchestrator = AgentOrchestrator(
+                gateway=gateway,
+                firewall=firewall,
+                compactor=compactor,
+            )
+            async for event in orchestrator.run_turn(history):
+                if isinstance(event, TokenChunk):
+                    console.print(event.text, end="", highlight=False)
+                elif isinstance(event, ToolRequested):
+                    console.print(f"\n[dim cyan]⚡ Executing {event.tool_call.name}...[/dim cyan]")
+                elif isinstance(event, ToolExecuted):
+                    if event.is_error:
+                        console.print(f"[dim red]✗ {event.result}[/dim red]")
+                    elif not event.is_cached:
+                        console.print(f"[dim green]✓ {event.tool_call.name} completed[/dim green]")
             console.print()
         except ShamuError as e:
             console.print(f"[bold red]Error:[/bold red] {e}", file=sys.stderr)

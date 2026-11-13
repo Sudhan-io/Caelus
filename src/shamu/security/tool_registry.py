@@ -4,18 +4,7 @@ from enum import Enum
 from typing import Any, Dict, List, Optional, Tuple
 from pydantic import BaseModel, Field
 
-
-class PermissionTier(str, Enum):
-    TIER_1_READ_ONLY = "TIER_1_READ_ONLY"      # Read-only / autonomous within bounds
-    TIER_2_MUTATION = "TIER_2_MUTATION"        # Ordinary reversible mutation -> Interactive approval required
-    TIER_3_HIGH_IMPACT = "TIER_3_HIGH_IMPACT"  # Destructive / system / shell -> Double confirmation required
-    PROHIBITED = "PROHIBITED"                  # Permanently prohibited -> Hard deny
-
-
-class PolicyOutcome(str, Enum):
-    ALLOW = "ALLOW"
-    REQUIRE_APPROVAL = "REQUIRE_APPROVAL"
-    DENY = "DENY"
+from shamu.types import PermissionTier, PolicyOutcome
 
 
 class ToolCapability(BaseModel):

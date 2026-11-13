@@ -15,13 +15,17 @@ from shamu.security.audit_ledger import (
     AuditVerificationResult,
 )
 from shamu.security.firewall import (
+    AuthorizedToolCall,
     ExecutionFirewall,
     PermissionDecision,
     PermissionTier,
+    PolicyAuthorizer,
+    ProcessProtectionError,
     SecurityFirewall,
     TIER_1_TOOLS,
     TIER_2_TOOLS,
     TIER_3_TOOLS,
+    ToolExecutor,
 )
 from shamu.security.path_guard import (
     PathSecurityViolationError,
@@ -40,6 +44,10 @@ from shamu.security.tool_registry import (
 __all__ = [
     "SecurityFirewall",
     "ExecutionFirewall",
+    "PolicyAuthorizer",
+    "ToolExecutor",
+    "AuthorizedToolCall",
+    "ProcessProtectionError",
     "PermissionTier",
     "PermissionDecision",
     "AuditLogger",

@@ -1,7 +1,15 @@
 """Abstract interfaces and exception hierarchy for SHAMU."""
 
 from typing import Protocol, AsyncIterator, List, Optional, runtime_checkable
-from shamu.types import ChatMessage, ToolDefinition, ChatChunk, ChatResponse, MemoryRecord
+from shamu.types import (
+    ChatChunk,
+    ChatMessage,
+    ChatResponse,
+    MemoryRecord,
+    PermissionTier,
+    PolicyOutcome,
+    ToolDefinition,
+)
 
 
 # =====================================================================
