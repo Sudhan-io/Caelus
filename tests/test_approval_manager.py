@@ -258,3 +258,25 @@ async def test_tier_3_double_confirmation_required():
         "powershell_exec",
         {"command": "rmdir /s /q test"},
     ) is True
+
+
+def test_approval_manager_evicts_expired_tokens():
+    """NEW-SEC-01: ApprovalManager must evict expired tokens to prevent unbounded memory growth."""
+    manager = ApprovalManager()
+
+    # Pre-populate with an expired redeemed token
+    manager._redeemed_tokens["old-token-1"] = time.time() - 10.0
+    manager._redeemed_tokens["old-token-2"] = time.time() - 5.0
+    # And an active redeemed token
+    manager._redeemed_tokens["active-token"] = time.time() + 60.0
+
+    assert len(manager._redeemed_tokens) == 3
+
+    # Manually invoke eviction
+    manager._evict_expired_tokens()
+
+    assert "old-token-1" not in manager._redeemed_tokens
+    assert "old-token-2" not in manager._redeemed_tokens
+    assert "active-token" in manager._redeemed_tokens
+    assert len(manager._redeemed_tokens) == 1
+

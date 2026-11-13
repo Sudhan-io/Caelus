@@ -85,8 +85,15 @@ class ApprovalManager:
         self.secret_key = secret_key or secrets.token_bytes(32)
         self.default_timeout = default_timeout
         self.handler: Optional[ApprovalHandler] = None
-        self._redeemed_tokens: Set[str] = set()
+        self._redeemed_tokens: Dict[str, float] = {}
         self._lock = threading.Lock()
+
+    def _evict_expired_tokens(self) -> None:
+        """Evicts redeemed tokens whose expiration timestamp has passed to prevent memory growth."""
+        now = time.time()
+        expired_ids = [tid for tid, exp in self._redeemed_tokens.items() if exp < now]
+        for tid in expired_ids:
+            del self._redeemed_tokens[tid]
 
     def register_handler(self, handler: ApprovalHandler) -> None:
         """Register the interactive approval handler callback."""
@@ -210,13 +217,14 @@ class ApprovalManager:
         if not hmac.compare_digest(token.signature, expected_sig):
             raise TokenSecurityError("Invalid token signature.")
 
-        # 5. Atomic single-use check
+        # 5. Atomic single-use check and expired token eviction
         with self._lock:
+            self._evict_expired_tokens()
             if token.token_id in self._redeemed_tokens:
                 raise TokenSecurityError(
                     f"Token {token.token_id} has already been redeemed (replay attack prevented)."
                 )
-            self._redeemed_tokens.add(token.token_id)
+            self._redeemed_tokens[token.token_id] = token.expires_at
 
         return True
 
