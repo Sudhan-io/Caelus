@@ -56,6 +56,7 @@ class HybridRetriever:
         self.store = store
         self.embedding_engine = embedding_engine
         self.config = config
+        self._is_canonical_retriever = True
 
     async def retrieve(self, query: str, limit: Optional[int] = None) -> List[MemoryRecord]:
         """Retrieves top relevant memories for the query using hybrid ranking or lexical fallback."""
@@ -119,4 +120,9 @@ class HybridRetriever:
         # Sort descending by fused RRF score
         fused_records.sort(key=lambda r: r.score, reverse=True)
         return fused_records[:effective_limit]
+
+    async def hybrid_retrieve(self, query: str, top_k: Optional[int] = None, limit: Optional[int] = None) -> List[MemoryRecord]:
+        """Backward-compatible alias for retrieve()."""
+        effective_limit = limit if limit is not None else top_k
+        return await self.retrieve(query, limit=effective_limit)
 

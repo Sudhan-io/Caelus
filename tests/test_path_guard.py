@@ -214,4 +214,244 @@ def test_reject_clock_dos_device(workspace_dirs):
         assert guard.is_safe_path(target, mode="read") is False
 
 
+# ==============================================================================
+# CANON-P0-02 Secret Protection & Protected Directory Tests
+# ==============================================================================
+
+def test_reject_dot_shamu_directory_and_contents(workspace_dirs):
+    """CANON-P0-02: .shamu application state and all nested files must be blocked."""
+    ws, _ = workspace_dirs
+    guard = WindowsPathGuard(workspace_root=ws)
+
+    shamu_dir = ws / ".shamu"
+    shamu_dir.mkdir()
+    (shamu_dir / "master.key").write_bytes(b"SUPER_SECRET_KEY")
+    (shamu_dir / "audit.db").write_text("sqlite format")
+    nested_dir = shamu_dir / "checkpoints"
+    nested_dir.mkdir()
+    (nested_dir / "state.json").write_text("{}")
+
+    shamu_targets = [
+        str(shamu_dir),
+        str(shamu_dir / "master.key"),
+        str(shamu_dir / "audit.db"),
+        str(nested_dir / "state.json"),
+        ".shamu",
+        r".shamu\master.key",
+        ".shamu/audit.db",
+        r"subdir\..\.shamu\master.key",
+    ]
+    for target in shamu_targets:
+        with pytest.raises(PathSecurityViolationError, match="protected"):
+            guard.authorize_path(target, mode="read")
+        assert guard.is_safe_path(target, mode="read") is False
+        assert guard.is_safe_path(target, mode="write") is False
+
+
+def test_reject_dot_git_directory_and_contents(workspace_dirs):
+    """CANON-P0-02: .git repository state, objects, and hooks must be blocked."""
+    ws, _ = workspace_dirs
+    guard = WindowsPathGuard(workspace_root=ws)
+
+    git_dir = ws / ".git"
+    git_dir.mkdir()
+    (git_dir / "config").write_text("[core]\nrepositoryformatversion = 0\n")
+    (git_dir / "HEAD").write_text("ref: refs/heads/main\n")
+    hooks_dir = git_dir / "hooks"
+    hooks_dir.mkdir()
+    (hooks_dir / "pre-commit").write_text("#!/bin/sh\n")
+
+    git_targets = [
+        str(git_dir),
+        str(git_dir / "config"),
+        str(git_dir / "HEAD"),
+        str(hooks_dir / "pre-commit"),
+        ".git",
+        r".git\config",
+        ".git/HEAD",
+        r"foo\..\.git\config",
+    ]
+    for target in git_targets:
+        with pytest.raises(PathSecurityViolationError, match="protected"):
+            guard.authorize_path(target, mode="read")
+        assert guard.is_safe_path(target, mode="read") is False
+        assert guard.is_safe_path(target, mode="write") is False
+
+
+def test_reject_dotenv_variants(workspace_dirs):
+    """CANON-P0-02: .env and all variations must be blocked."""
+    ws, _ = workspace_dirs
+    guard = WindowsPathGuard(workspace_root=ws)
+
+    env_files = [
+        ".env",
+        ".env.local",
+        ".env.production",
+        ".env.staging",
+        ".env.development",
+        ".env.vault",
+        ".env.backup",
+        "secrets.env",
+        "app.env",
+    ]
+    for name in env_files:
+        target_file = ws / name
+        target_file.write_text("API_SECRET=12345")
+
+        with pytest.raises(PathSecurityViolationError, match="protected|sensitive"):
+            guard.authorize_path(str(target_file), mode="read")
+        with pytest.raises(PathSecurityViolationError, match="protected|sensitive"):
+            guard.authorize_path(name, mode="read")
+        assert guard.is_safe_path(str(target_file), mode="read") is False
+
+
+def test_reject_private_keys_and_certificates(workspace_dirs):
+    """CANON-P0-02: Private keys, certificates, and keyfiles must be blocked."""
+    ws, _ = workspace_dirs
+    guard = WindowsPathGuard(workspace_root=ws)
+
+    key_names = [
+        "id_rsa",
+        "id_ed25519",
+        "id_ecdsa",
+        "id_dsa",
+        "master.key",
+        "deploy.key",
+        "server.pem",
+        "client.p12",
+        "tls.pkcs12",
+        "backup.kdbx",
+        "identity.pfx",
+    ]
+    for name in key_names:
+        key_file = ws / name
+        key_file.write_bytes(b"-----BEGIN PRIVATE KEY-----")
+
+        with pytest.raises(PathSecurityViolationError, match="protected|sensitive"):
+            guard.authorize_path(str(key_file), mode="read")
+        with pytest.raises(PathSecurityViolationError, match="protected|sensitive"):
+            guard.authorize_path(name, mode="read")
+        assert guard.is_safe_path(str(key_file), mode="read") is False
+
+
+def test_reject_credentials_and_secrets_files(workspace_dirs):
+    """CANON-P0-02: Credential config files and secrets must be blocked."""
+    ws, _ = workspace_dirs
+    guard = WindowsPathGuard(workspace_root=ws)
+
+    cred_names = [
+        "credentials",
+        "credentials.json",
+        "credentials.ini",
+        "credentials.xml",
+        "aws_credentials.ini",
+        "service_account.json",
+        "service-account.json",
+        "secrets.json",
+        "secrets.yaml",
+        "audit.db",
+        "audit.key",
+        "audit_secrets.json",
+    ]
+    for name in cred_names:
+        cred_file = ws / name
+        cred_file.write_text('{"token": "xyz"}')
+
+        with pytest.raises(PathSecurityViolationError, match="protected|sensitive"):
+            guard.authorize_path(str(cred_file), mode="read")
+        assert guard.is_safe_path(str(cred_file), mode="read") is False
+
+
+def test_case_variance_defense_in_depth(workspace_dirs):
+    """CANON-P0-02: Mixed-case variants of protected paths must be blocked."""
+    ws, _ = workspace_dirs
+    guard = WindowsPathGuard(workspace_root=ws)
+
+    case_variants = [
+        ".ENV",
+        ".Env",
+        ".eNv.LoCaL",
+        ".GIT/config",
+        ".Git/HEAD",
+        ".SHAMU/MASTER.KEY",
+        ".sHaMu/audit.db",
+        "ID_RSA",
+        "Id_Ed25519",
+        "MASTER.KEY",
+        "CrEdEnTiAlS.jSoN",
+    ]
+    for cv in case_variants:
+        with pytest.raises(PathSecurityViolationError, match="protected|sensitive"):
+            guard.authorize_path(cv, mode="read")
+        assert guard.is_safe_path(cv, mode="read") is False
+
+
+def test_nonexistent_sensitive_targets_rejected_fail_closed(workspace_dirs):
+    """CANON-P0-02: Writing nonexistent sensitive files must be blocked before creation."""
+    ws, _ = workspace_dirs
+    guard = WindowsPathGuard(workspace_root=ws)
+
+    future_secrets = [
+        ws / ".env",
+        ws / ".shamu" / "future.key",
+        ws / ".git" / "hooks" / "evil.ps1",
+        ws / "stolen_id_rsa",
+        ws / "new_master.key",
+    ]
+    for target in future_secrets:
+        assert not target.exists()
+        with pytest.raises(PathSecurityViolationError, match="protected|sensitive"):
+            guard.authorize_path(str(target), mode="write")
+        assert guard.is_safe_path(str(target), mode="write") is False
+
+
+@pytest.mark.skipif(not (sys.platform == "win32" and HAS_WINAPI), reason="Real Windows NTFS junction test")
+def test_junction_to_protected_directory_blocked(workspace_dirs):
+    """CANON-P0-02: NTFS junction to .shamu or .git must resolve physically and be blocked."""
+    ws, _ = workspace_dirs
+    guard = WindowsPathGuard(workspace_root=ws)
+
+    real_shamu = ws / ".shamu"
+    real_shamu.mkdir()
+    secret_key = real_shamu / "master.key"
+    secret_key.write_bytes(b"SECRET_KEY_123")
+
+    junction_alias = ws / "innocent_folder"
+    try:
+        _winapi.CreateJunction(str(real_shamu), str(junction_alias))
+    except (OSError, NotImplementedError) as e:
+        pytest.skip(f"Junction creation not supported: {e}")
+
+    # Accessing master.key through the innocent_folder junction
+    target = str(junction_alias / "master.key")
+    with pytest.raises(PathSecurityViolationError, match="protected|sensitive"):
+        guard.authorize_path(target, mode="read")
+    assert guard.is_safe_path(target, mode="read") is False
+
+
+def test_legitimate_workspace_files_remain_accessible(workspace_dirs):
+    """CANON-P0-02: Legitimate source code, docs, and configs must remain accessible."""
+    ws, _ = workspace_dirs
+    guard = WindowsPathGuard(workspace_root=ws)
+
+    safe_files = [
+        ws / "main.py",
+        ws / "doc.txt",
+        ws / "config.json",
+        ws / "README.md",
+        ws / ".gitignore",
+        ws / "keyboard.py",
+        ws / "src" / "utils" / "helper.py",
+    ]
+    for sf in safe_files:
+        sf.parent.mkdir(parents=True, exist_ok=True)
+        sf.write_text("legitimate content")
+
+        canon = guard.authorize_path(str(sf), mode="read")
+        assert canon == sf.resolve()
+        assert guard.is_safe_path(str(sf), mode="read") is True
+        assert guard.is_safe_path(str(sf), mode="write") is True
+
+
+
 

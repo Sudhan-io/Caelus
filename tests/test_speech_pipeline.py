@@ -289,3 +289,230 @@ async def test_interrupt_halts_playback_and_drains_queue():
     assert pipeline._playback_task is None
     # Subsequent chunks were drained without playing
     assert len(played_chunks) <= 1
+
+
+class PipelineMockStream:
+    def __init__(self, callback, *args, **kwargs):
+        self.callback = callback
+        self.active = False
+        self.closed = False
+
+    def start(self):
+        self.active = True
+
+    def stop(self):
+        self.active = False
+
+    def close(self):
+        self.closed = True
+        self.active = False
+
+    def emit_chunk(self, val=0):
+        import numpy as np
+        data = np.full((512, 1), fill_value=val, dtype=np.int16)
+        self.callback(data, 512, None, None)
+
+
+@pytest.mark.asyncio
+async def test_pipeline_listen_and_transcribe_short_speech_vad(monkeypatch):
+    """CANON-P0-03: VoicePipeline.listen_and_transcribe terminates promptly on trailing silence."""
+    import sounddevice
+    from shamu.speech.audio_capture import PushToTalkCapture
+    from shamu.speech.vad import VoiceActivityDetector, VADState
+
+    created_streams = []
+
+    def mock_stream_factory(*args, **kwargs):
+        stream = PipelineMockStream(kwargs.get("callback"))
+        created_streams.append(stream)
+        return stream
+
+    monkeypatch.setattr(sounddevice, "InputStream", mock_stream_factory)
+
+    vad = VoiceActivityDetector(sample_rate=16000, trailing_silence_ms=64)
+    capture = PushToTalkCapture(sample_rate=16000, block_size=512, vad=vad)
+    stream = created_streams[0]
+
+    stt = MockSTT()
+    pipeline = VoicePipeline(stt=stt, capture=capture, vad=vad)
+
+    stop_feeder = asyncio.Event()
+
+    async def feeder():
+        while not capture.is_recording() and not stop_feeder.is_set():
+            await asyncio.sleep(0.005)
+
+        # Emit 3 loud speech chunks
+        for _ in range(3):
+            if stop_feeder.is_set():
+                return
+            stream.emit_chunk(val=5000)
+            await asyncio.sleep(0.01)
+
+        # Emit silence chunks to trigger trailing silence finish
+        while not stop_feeder.is_set():
+            stream.emit_chunk(val=0)
+            await asyncio.sleep(0.01)
+
+    feeder_task = asyncio.create_task(feeder())
+
+    start_time = time.perf_counter()
+    try:
+        # Full timeout is 10.0 seconds
+        result = await pipeline.listen_and_transcribe(timeout_sec=10.0)
+        elapsed = time.perf_counter() - start_time
+
+        # Finished promptly on trailing silence (<< 10.0s)
+        assert elapsed < 1.0
+        assert result == "What is the time?"
+        assert vad.state == VADState.FINISHED
+        assert not capture.is_recording()
+    finally:
+        stop_feeder.set()
+        await feeder_task
+        capture.close()
+
+
+@pytest.mark.asyncio
+async def test_pipeline_listen_and_transcribe_silence_only(monkeypatch):
+    """CANON-P0-03: Silence-only input stops within reasonable limit, no endless stall, returns empty string."""
+    import sounddevice
+    from shamu.speech.audio_capture import PushToTalkCapture
+    from shamu.speech.vad import VoiceActivityDetector, VADState
+
+    created_streams = []
+
+    def mock_stream_factory(*args, **kwargs):
+        stream = PipelineMockStream(kwargs.get("callback"))
+        created_streams.append(stream)
+        return stream
+
+    monkeypatch.setattr(sounddevice, "InputStream", mock_stream_factory)
+
+    vad = VoiceActivityDetector(sample_rate=16000, trailing_silence_ms=64)
+    capture = PushToTalkCapture(sample_rate=16000, block_size=512, vad=vad)
+    stream = created_streams[0]
+
+    stt = MockSTT()
+    pipeline = VoicePipeline(stt=stt, capture=capture, vad=vad)
+
+    stop_feeder = asyncio.Event()
+
+    async def feeder():
+        while not stop_feeder.is_set():
+            stream.emit_chunk(val=0)
+            await asyncio.sleep(0.01)
+
+    feeder_task = asyncio.create_task(feeder())
+
+    start_time = time.perf_counter()
+    try:
+        # Initial silence limit 0.15s, timeout 5.0s
+        result = await pipeline.listen_and_transcribe(timeout_sec=5.0, max_initial_silence_sec=0.15)
+        elapsed = time.perf_counter() - start_time
+
+        assert elapsed < 0.8
+        assert result == ""
+        assert vad.state == VADState.WAITING
+        assert not capture.is_recording()
+    finally:
+        stop_feeder.set()
+        await feeder_task
+        capture.close()
+
+
+@pytest.mark.asyncio
+async def test_pipeline_listen_and_transcribe_long_speech(monkeypatch):
+    """CANON-P0-03: Long speech bounds at timeout_sec and transcribes."""
+    import sounddevice
+    from shamu.speech.audio_capture import PushToTalkCapture
+    from shamu.speech.vad import VoiceActivityDetector, VADState
+
+    created_streams = []
+
+    def mock_stream_factory(*args, **kwargs):
+        stream = PipelineMockStream(kwargs.get("callback"))
+        created_streams.append(stream)
+        return stream
+
+    monkeypatch.setattr(sounddevice, "InputStream", mock_stream_factory)
+
+    vad = VoiceActivityDetector(sample_rate=16000, trailing_silence_ms=600)
+    capture = PushToTalkCapture(sample_rate=16000, block_size=512, vad=vad)
+    stream = created_streams[0]
+
+    stt = MockSTT()
+    pipeline = VoicePipeline(stt=stt, capture=capture, vad=vad)
+
+    stop_feeder = asyncio.Event()
+
+    async def feeder():
+        while not capture.is_recording() and not stop_feeder.is_set():
+            await asyncio.sleep(0.005)
+        while not stop_feeder.is_set():
+            stream.emit_chunk(val=5000)
+            await asyncio.sleep(0.01)
+
+    feeder_task = asyncio.create_task(feeder())
+
+    start_time = time.perf_counter()
+    try:
+        result = await pipeline.listen_and_transcribe(timeout_sec=0.25)
+        elapsed = time.perf_counter() - start_time
+
+        assert elapsed >= 0.20
+        assert elapsed < 0.8
+        assert result == "What is the time?"
+        assert not capture.is_recording()
+        assert vad.state == VADState.SPEAKING
+    finally:
+        stop_feeder.set()
+        await feeder_task
+        capture.close()
+
+
+@pytest.mark.asyncio
+async def test_pipeline_listen_and_transcribe_cancellation(monkeypatch):
+    """CANON-P0-03: Cancellation of listen_and_transcribe cancels capture cleanly."""
+    import sounddevice
+    from shamu.speech.audio_capture import PushToTalkCapture
+
+    created_streams = []
+
+    def mock_stream_factory(*args, **kwargs):
+        stream = PipelineMockStream(kwargs.get("callback"))
+        created_streams.append(stream)
+        return stream
+
+    monkeypatch.setattr(sounddevice, "InputStream", mock_stream_factory)
+
+    capture = PushToTalkCapture(sample_rate=16000, block_size=512)
+    stream = created_streams[0]
+
+    pipeline = VoicePipeline(stt=MockSTT(), capture=capture)
+
+    stop_feeder = asyncio.Event()
+
+    async def feeder():
+        while not stop_feeder.is_set():
+            stream.emit_chunk(val=0)
+            await asyncio.sleep(0.01)
+
+    feeder_task = asyncio.create_task(feeder())
+
+    try:
+        task = asyncio.create_task(pipeline.listen_and_transcribe(timeout_sec=10.0))
+        await asyncio.sleep(0.05)
+        assert capture.is_recording()
+
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        assert not capture.is_recording()
+        assert len(capture._chunks) == 0
+    finally:
+        stop_feeder.set()
+        await feeder_task
+        capture.close()
+

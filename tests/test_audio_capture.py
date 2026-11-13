@@ -171,4 +171,271 @@ def test_audio_capture_persistent_stream_preserves_pre_speech(monkeypatch):
     assert stream.closed
 
 
+@pytest.mark.asyncio
+async def test_record_utterance_silence_only(monkeypatch):
+    """CANON-P0-03 Synthetic Test: Silence only stops within reasonable limit, no endless stall."""
+    import time
+    import asyncio
+    import sounddevice
+    from shamu.speech.vad import VoiceActivityDetector, VADState
+
+    created_streams = []
+
+    def mock_stream_factory(*args, **kwargs):
+        stream = ControllableMockStream(kwargs.get("callback"))
+        created_streams.append(stream)
+        return stream
+
+    monkeypatch.setattr(sounddevice, "InputStream", mock_stream_factory)
+
+    vad = VoiceActivityDetector(sample_rate=16000, trailing_silence_ms=64)
+    capture = PushToTalkCapture(sample_rate=16000, block_size=512, vad=vad)
+    stream = created_streams[0]
+
+    stop_feeder = asyncio.Event()
+
+    async def feeder():
+        while not stop_feeder.is_set():
+            stream.emit_chunk(val=0)  # Silence (RMS = 0)
+            await asyncio.sleep(0.01)
+
+    feeder_task = asyncio.create_task(feeder())
+
+    start_time = time.perf_counter()
+    try:
+        # Timeout set to 5.0s, but max_initial_silence_sec is 0.15s
+        audio = await capture.record_utterance(timeout_sec=5.0, max_initial_silence_sec=0.15)
+        elapsed = time.perf_counter() - start_time
+
+        # Must stop promptly when initial silence exceeds threshold, well before 5.0s
+        assert elapsed < 0.8
+        assert audio == b""
+        assert not capture.is_recording()
+        assert vad.state == VADState.WAITING
+    finally:
+        stop_feeder.set()
+        await feeder_task
+        capture.close()
+
+
+@pytest.mark.asyncio
+async def test_record_utterance_short_speech_terminates_promptly(monkeypatch):
+    """CANON-P0-03 Synthetic Test: Short speech followed by silence terminates promptly,
+    does NOT wait for full timeout."""
+    import time
+    import asyncio
+    import sounddevice
+    from shamu.speech.vad import VoiceActivityDetector, VADState
+
+    created_streams = []
+
+    def mock_stream_factory(*args, **kwargs):
+        stream = ControllableMockStream(kwargs.get("callback"))
+        created_streams.append(stream)
+        return stream
+
+    monkeypatch.setattr(sounddevice, "InputStream", mock_stream_factory)
+
+    # 64ms trailing silence = 2 consecutive silent frames of 32ms
+    vad = VoiceActivityDetector(sample_rate=16000, trailing_silence_ms=64)
+    capture = PushToTalkCapture(sample_rate=16000, block_size=512, vad=vad)
+    stream = created_streams[0]
+
+    stop_feeder = asyncio.Event()
+
+    async def feeder():
+        # Step 1: Wait until recording is active
+        while not capture.is_recording() and not stop_feeder.is_set():
+            await asyncio.sleep(0.005)
+
+        # Step 2: Emit 3 loud speech chunks
+        for _ in range(3):
+            if stop_feeder.is_set():
+                return
+            stream.emit_chunk(val=5000)  # RMS 5000 -> speech prob 0.95
+            await asyncio.sleep(0.01)
+
+        # Step 3: Emit trailing silence chunks until stopped
+        while not stop_feeder.is_set():
+            stream.emit_chunk(val=0)  # Silence -> will trigger VADState.FINISHED
+            await asyncio.sleep(0.01)
+
+    feeder_task = asyncio.create_task(feeder())
+
+    start_time = time.perf_counter()
+    try:
+        # Full timeout is 10.0s
+        audio = await capture.record_utterance(timeout_sec=10.0)
+        elapsed = time.perf_counter() - start_time
+
+        # Must terminate promptly (<< 10.0s) as soon as trailing silence condition is met
+        assert elapsed < 1.0
+        assert len(audio) > 0
+        assert not capture.is_recording()
+        assert vad.state == VADState.FINISHED
+    finally:
+        stop_feeder.set()
+        await feeder_task
+        capture.close()
+
+
+@pytest.mark.asyncio
+async def test_record_utterance_long_speech_reaches_timeout(monkeypatch):
+    """CANON-P0-03 Synthetic Test: Continuous long speech records up to timeout_sec upper bound."""
+    import time
+    import asyncio
+    import sounddevice
+    from shamu.speech.vad import VoiceActivityDetector, VADState
+
+    created_streams = []
+
+    def mock_stream_factory(*args, **kwargs):
+        stream = ControllableMockStream(kwargs.get("callback"))
+        created_streams.append(stream)
+        return stream
+
+    monkeypatch.setattr(sounddevice, "InputStream", mock_stream_factory)
+
+    vad = VoiceActivityDetector(sample_rate=16000, trailing_silence_ms=600)
+    capture = PushToTalkCapture(sample_rate=16000, block_size=512, vad=vad)
+    stream = created_streams[0]
+
+    stop_feeder = asyncio.Event()
+
+    async def feeder():
+        while not capture.is_recording() and not stop_feeder.is_set():
+            await asyncio.sleep(0.005)
+
+        # Emit continuous speech without trailing silence
+        while not stop_feeder.is_set():
+            stream.emit_chunk(val=5000)
+            await asyncio.sleep(0.01)
+
+    feeder_task = asyncio.create_task(feeder())
+
+    start_time = time.perf_counter()
+    try:
+        # Upper bound limit is 0.25 seconds
+        audio = await capture.record_utterance(timeout_sec=0.25)
+        elapsed = time.perf_counter() - start_time
+
+        # Upper bound limit reached
+        assert elapsed >= 0.20
+        assert elapsed < 0.8
+        assert len(audio) > 0
+        assert not capture.is_recording()
+        assert vad.state == VADState.SPEAKING
+    finally:
+        stop_feeder.set()
+        await feeder_task
+        capture.close()
+
+
+@pytest.mark.asyncio
+async def test_record_utterance_cancellation_stops_stream(monkeypatch):
+    """CANON-P0-03 Synthetic Test: Cancellation stops stream, cleans up state, and releases buffers."""
+    import asyncio
+    import sounddevice
+
+    created_streams = []
+
+    def mock_stream_factory(*args, **kwargs):
+        stream = ControllableMockStream(kwargs.get("callback"))
+        created_streams.append(stream)
+        return stream
+
+    monkeypatch.setattr(sounddevice, "InputStream", mock_stream_factory)
+
+    capture = PushToTalkCapture(sample_rate=16000, block_size=512)
+    stream = created_streams[0]
+
+    stop_feeder = asyncio.Event()
+
+    async def feeder():
+        while not stop_feeder.is_set():
+            stream.emit_chunk(val=100)
+            await asyncio.sleep(0.01)
+
+    feeder_task = asyncio.create_task(feeder())
+
+    try:
+        record_task = asyncio.create_task(capture.record_utterance(timeout_sec=10.0))
+        await asyncio.sleep(0.05)
+        assert capture.is_recording()
+
+        # Cancel the active recording task
+        record_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await record_task
+
+        # Recording must be inactive and internal buffers cleared
+        assert not capture.is_recording()
+        assert len(capture._chunks) == 0
+        # Background stream remains intact for future captures
+        assert stream.active
+    finally:
+        stop_feeder.set()
+        await feeder_task
+        capture.close()
+
+
+@pytest.mark.asyncio
+async def test_record_utterance_preserves_pre_speech(monkeypatch):
+    """CANON-P0-03 Synthetic Test: Ring buffer preserves pre-speech audio frames."""
+    import asyncio
+    import numpy as np
+    import sounddevice
+    from shamu.speech.vad import VoiceActivityDetector, VADState
+
+    created_streams = []
+
+    def mock_stream_factory(*args, **kwargs):
+        stream = ControllableMockStream(kwargs.get("callback"))
+        created_streams.append(stream)
+        return stream
+
+    monkeypatch.setattr(sounddevice, "InputStream", mock_stream_factory)
+
+    vad = VoiceActivityDetector(sample_rate=16000, trailing_silence_ms=64)
+    capture = PushToTalkCapture(sample_rate=16000, block_size=512, pre_buffer_ms=200, vad=vad)
+    stream = created_streams[0]
+
+    # Emit 4 pre-speech chunks with distinct value 777 while idle
+    for _ in range(4):
+        stream.emit_chunk(val=777)
+
+    assert len(capture._ring_buffer) == 4
+
+    stop_feeder = asyncio.Event()
+
+    async def feeder():
+        while not capture.is_recording() and not stop_feeder.is_set():
+            await asyncio.sleep(0.005)
+
+        # Emit speech
+        stream.emit_chunk(val=5000)
+        await asyncio.sleep(0.01)
+
+        # Emit trailing silence
+        for _ in range(5):
+            stream.emit_chunk(val=0)
+            await asyncio.sleep(0.01)
+
+    feeder_task = asyncio.create_task(feeder())
+
+    try:
+        audio = await capture.record_utterance(timeout_sec=5.0)
+        assert len(audio) > 0
+
+        # Check that pre-speech data (val 777) is preserved at beginning of audio
+        arr = np.frombuffer(audio, dtype=np.int16)
+        assert arr[0] == 777
+        assert vad.state == VADState.FINISHED
+    finally:
+        stop_feeder.set()
+        await feeder_task
+        capture.close()
+
+
+
 

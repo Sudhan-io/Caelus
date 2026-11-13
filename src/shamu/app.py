@@ -3,6 +3,7 @@
 import asyncio
 import ctypes
 import json
+import logging
 import re
 import sys
 import threading
@@ -11,7 +12,9 @@ from typing import Any, Dict, List, Optional, Set
 from PySide6.QtCore import QThread, Signal, Slot, QTimer
 from PySide6.QtWidgets import QApplication
 
-from shamu.config import get_config
+logger = logging.getLogger(__name__)
+
+from shamu.config import ShamuConfig, get_config
 from shamu.protocols import PermissionDeniedError
 from shamu.types import ChatMessage, Role, ToolCall
 from shamu.gateway.router import ModelGateway
@@ -88,6 +91,8 @@ class AgentWorker(QThread):
         self.voice_pipeline = voice_pipeline
         self.retriever = retriever
         self.compactor = compactor
+        self.last_retrieval_error: Optional[str] = None
+        self.last_compaction_error: Optional[str] = None
         self.history: List[ChatMessage] = []
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._queue = asyncio.Queue()
@@ -135,27 +140,43 @@ class AgentWorker(QThread):
 
     async def _process_chat(self, user_text: str):
         # 1. Retrieve relevant memories via HybridRetriever
+        self.last_retrieval_error = None
         if self.retriever:
             try:
-                memories = await self.retriever.hybrid_retrieve(user_text, top_k=3)
+                # Prioritize retrieve() as the canonical interface; fallback to hybrid_retrieve() if mocked/custom
+                if hasattr(self.retriever, "hybrid_retrieve") and not hasattr(self.retriever, "_is_canonical_retriever"):
+                    memories = await self.retriever.hybrid_retrieve(user_text, top_k=3)
+                elif hasattr(self.retriever, "retrieve"):
+                    memories = await self.retriever.retrieve(user_text, limit=3)
+                else:
+                    memories = []
                 if memories:
                     context_str = format_retrieved_context(memories)
                     if self.history and self.history[0].role == Role.SYSTEM:
-                        self.history[0].content = f"{self.history[0].content}\n\n{context_str}"
+                        base_prompt = self.history[0].content or ""
+                        if "### Retrieved Relevant Knowledge & Context:" in base_prompt:
+                            base_prompt = base_prompt.split("### Retrieved Relevant Knowledge & Context:")[0].rstrip()
+                        if base_prompt:
+                            self.history[0].content = f"{base_prompt}\n\n{context_str}"
+                        else:
+                            self.history[0].content = context_str
                     else:
                         self.history.insert(0, ChatMessage(role=Role.SYSTEM, content=context_str))
-            except Exception:
-                pass
+            except Exception as e:
+                self.last_retrieval_error = str(e)
+                logger.warning("Memory retrieval failed during chat turn: %s", e)
 
         self.history.append(ChatMessage(role=Role.USER, content=user_text))
 
         # 2. Compact history with ContextCompactor if context budget exceeded
+        self.last_compaction_error = None
         if self.compactor:
             try:
                 compacted, _ = await self.compactor.compact(self.history)
                 self.history = list(compacted)
-            except Exception:
-                pass
+            except Exception as e:
+                self.last_compaction_error = str(e)
+                logger.warning("Context compaction failed during chat turn: %s", e)
 
         self.bridge.status_updated.emit("Thinking...")
 
@@ -353,28 +374,52 @@ class AgentWorker(QThread):
 class ShamuApp:
     """Master controller managing Qt application lifecycle."""
 
-    def __init__(self):
+    def __init__(
+        self,
+        cfg: Optional[ShamuConfig] = None,
+        gateway: Optional[ModelGateway] = None,
+        firewall: Optional[ExecutionFirewall] = None,
+    ):
         self._set_dpi_awareness()
         self.qapp = QApplication.instance() or QApplication(sys.argv)
         self.qapp.setApplicationName("SHAMU")
         self.qapp.setQuitOnLastWindowClosed(False)
 
-        self.cfg = get_config()
-        self.gateway = ModelGateway()
-        self.firewall = ExecutionFirewall()
+        self.cfg = cfg or get_config()
+        self.gateway = gateway or ModelGateway()
+        self.firewall = firewall or ExecutionFirewall()
         self.audit = self.firewall.audit_ledger
 
         # Initialize Memory and Speech subsystems
+        self.memory_store = None
+        self.embedding_engine = None
+        self.retriever = None
+        self.compactor = None
+        self.memory_init_error = None
+
         try:
-            self.memory_store = SQLiteMemoryStore(db_path=self.cfg.memory.sqlite_path)
+            if not getattr(self.cfg, "memory", None):
+                raise ValueError("Memory configuration is missing or disabled")
+            self.memory_store = SQLiteMemoryStore(self.cfg.memory)
             self.embedding_engine = EmbeddingEngine(self.cfg.memory)
-            self.retriever = HybridRetriever(self.memory_store, self.embedding_engine)
-            self.compactor = ContextCompactor(
-                self.memory_store,
-                self.embedding_engine,
-                max_context_tokens=self.cfg.memory.max_context_tokens,
+            self.retriever = HybridRetriever(
+                store=self.memory_store,
+                embedding_engine=self.embedding_engine,
+                config=self.cfg.memory,
             )
-        except Exception:
+            self.compactor = ContextCompactor(
+                store=self.memory_store,
+                config=self.cfg.memory,
+            )
+            logger.info("GUI Memory subsystem initialized successfully.")
+        except Exception as e:
+            self.memory_init_error = str(e)
+            logger.error("Failed to initialize GUI Memory subsystem: %s", e, exc_info=True)
+            if self.memory_store:
+                try:
+                    self.memory_store.close()
+                except Exception:
+                    pass
             self.memory_store = None
             self.embedding_engine = None
             self.retriever = None
@@ -490,6 +535,11 @@ class ShamuApp:
     def quit(self):
         self.hotkey.stop()
         self.worker.stop()
+        if self.memory_store:
+            try:
+                self.memory_store.close()
+            except Exception:
+                pass
         self.tray.hide()
         self.qapp.quit()
 

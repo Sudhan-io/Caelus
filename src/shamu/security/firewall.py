@@ -26,16 +26,146 @@ from shamu.security.tool_registry import (
 class ProcessProtectionError(PermissionDeniedError, ToolExecutionError):
     """Raised when an attempt is made to kill a protected system or current process."""
 
-    def __init__(self, pid: int):
+    def __init__(
+        self,
+        pid: int,
+        process_name: Optional[str] = None,
+        reason: Optional[str] = None,
+    ):
+        self.pid = pid
+        self.process_name = process_name
+        self.reason = reason
+
+        details = f"Cannot terminate protected system or current process (PID: {pid}"
+        if process_name:
+            details += f", name: {process_name}"
+        details += ")."
+        if reason:
+            details += f" Reason: {reason}"
+
         ToolExecutionError.__init__(
             self,
             "kill_process",
-            f"Cannot terminate protected system or current process (PID: {pid}).",
+            details,
         )
         PermissionDeniedError.__init__(
             self,
-            f"Cannot terminate protected system or current process (PID: {pid}).",
+            details,
         )
+
+
+CRITICAL_SYSTEM_PROCESSES: Set[str] = {
+    # System Architecture & Kernel Session Managers
+    "system",
+    "system idle process",
+    "registry",
+    "smss.exe",
+    "csrss.exe",
+    "wininit.exe",
+    "services.exe",
+    "lsass.exe",
+    "winlogon.exe",
+    "dwm.exe",
+    # Service Host & Font Driver
+    "svchost.exe",
+    "fontdrvhost.exe",
+    # Shell & Security Isolation
+    "sihost.exe",
+    "lsaiso.exe",
+    "securityhealthservice.exe",
+    # Memory Compression
+    "memory compression",
+}
+
+
+def is_critical_process_name(name: Optional[str]) -> bool:
+    """Checks whether a process name matches any protected critical Windows system binary."""
+    if not name or not isinstance(name, str):
+        return False
+    clean = name.strip().lower()
+    if clean in CRITICAL_SYSTEM_PROCESSES:
+        return True
+    if clean.endswith(".exe"):
+        if clean[:-4] in CRITICAL_SYSTEM_PROCESSES:
+            return True
+    else:
+        if f"{clean}.exe" in CRITICAL_SYSTEM_PROCESSES:
+            return True
+    return False
+
+
+def validate_process_target(pid: int) -> None:
+    """Validates that a PID does not correspond to a protected system process or the current process.
+
+    Enforces fail-closed semantics: if process identity cannot be verified
+    or access is denied, ProcessProtectionError is raised.
+    """
+    if pid <= 4 or pid == os.getpid():
+        raise ProcessProtectionError(
+            pid,
+            reason="Cannot terminate core system (PID <= 4) or current process.",
+        )
+
+    import psutil
+
+    try:
+        proc = psutil.Process(pid)
+    except psutil.NoSuchProcess:
+        # Non-existent process is handled at execution time (returns not found)
+        return
+    except psutil.AccessDenied as exc:
+        raise ProcessProtectionError(
+            pid,
+            reason=f"Access denied inspecting process identity (fail-closed): {exc}",
+        ) from exc
+    except Exception as exc:
+        raise ProcessProtectionError(
+            pid,
+            reason=f"Unable to inspect process (fail-closed): {exc}",
+        ) from exc
+
+    try:
+        if not proc.is_running():
+            return
+        name = proc.name()
+    except psutil.NoSuchProcess:
+        return
+    except psutil.AccessDenied as exc:
+        raise ProcessProtectionError(
+            pid,
+            reason=f"Access denied inspecting process name (fail-closed): {exc}",
+        ) from exc
+    except Exception as exc:
+        raise ProcessProtectionError(
+            pid,
+            reason=f"Failed to inspect process name (fail-closed): {exc}",
+        ) from exc
+
+    if not name or not isinstance(name, str):
+        raise ProcessProtectionError(
+            pid,
+            reason="Process identity could not be verified: empty process name (fail-closed).",
+        )
+
+    if is_critical_process_name(name):
+        raise ProcessProtectionError(
+            pid,
+            process_name=name,
+            reason=f"Process '{name}' is a protected Windows critical system process.",
+        )
+
+    try:
+        exe_path = proc.exe()
+        if exe_path and is_critical_process_name(Path(exe_path).name):
+            raise ProcessProtectionError(
+                pid,
+                process_name=Path(exe_path).name,
+                reason=f"Process binary '{Path(exe_path).name}' is a protected Windows critical system process.",
+            )
+    except psutil.NoSuchProcess:
+        return
+    except (psutil.AccessDenied, Exception):
+        pass
 
 
 class PermissionTier(str, Enum):
@@ -133,6 +263,21 @@ class ExecutionFirewall:
                 reason=f"Action '{tool_name}' is permanently prohibited by security policy.",
             )
 
+        # Process protection check for kill_process
+        if tool_name == "kill_process" and "pid" in arguments:
+            try:
+                pid_val = int(arguments["pid"])
+                validate_process_target(pid_val)
+            except ProcessProtectionError as exc:
+                return PermissionDecision(
+                    allowed=False,
+                    tier=PermissionTier.PROHIBITED,
+                    requires_confirmation=False,
+                    reason=str(exc),
+                )
+            except (ValueError, TypeError):
+                pass
+
         # 2. Check path containment for filesystem tools
         if "path" in arguments:
             path_val = str(arguments["path"])
@@ -224,7 +369,7 @@ class ExecutionFirewall:
             )
             raise PermissionDeniedError(f"Argument validation failed for tool '{tool_name}': {err_msg}")
 
-        # 3. Path Security Authorization
+        # 3. Path & Process Security Authorization
         mode = "read" if cap.tier == RegistryPermissionTier.TIER_1_READ_ONLY else "write"
         path_keys = cap.path_arg_names or (["path"] if "path" in arguments else [])
         raw_paths = {k: str(arguments[k]) for k in path_keys if k in arguments and arguments[k] is not None}
@@ -247,6 +392,23 @@ class ExecutionFirewall:
                     raise PermissionDeniedError(
                         f"Target path is outside approved workspace: {exc}"
                     ) from exc
+
+        if tool_name == "kill_process" and "pid" in arguments:
+            try:
+                pid_val = int(arguments["pid"])
+                await asyncio.to_thread(validate_process_target, pid_val)
+            except ProcessProtectionError as exc:
+                self.audit_ledger.append_event(
+                    session_id=session_id,
+                    turn_id=turn_id,
+                    tool_name=tool_name,
+                    arguments=arguments,
+                    tier=cap.tier,
+                    decision="DENY",
+                    outcome="DENIED",
+                    error=str(exc),
+                )
+                raise
 
         # 4. Tiered Approval Engine
         approval_id: Optional[str] = None
@@ -502,21 +664,88 @@ class ExecutionFirewall:
         if tool_name == "kill_process":
             pid = int(arguments["pid"])
             if pid <= 4 or pid == os.getpid():
-                raise ProcessProtectionError(pid)
+                raise ProcessProtectionError(
+                    pid,
+                    reason="Cannot terminate core system (PID <= 4) or current process.",
+                )
 
             def _kill():
                 import psutil
                 try:
                     proc = psutil.Process(pid)
+                except psutil.NoSuchProcess:
+                    return f"Process {pid} not found (may have already terminated)."
+                except psutil.AccessDenied as exc:
+                    raise ProcessProtectionError(
+                        pid,
+                        reason=f"Access denied inspecting process identity (fail-closed): {exc}",
+                    ) from exc
+                except Exception as exc:
+                    raise ProcessProtectionError(
+                        pid,
+                        reason=f"Unable to inspect process (fail-closed): {exc}",
+                    ) from exc
+
+                # Fail-closed process identity validation
+                try:
+                    if not proc.is_running():
+                        return f"Process {pid} not found (may have already terminated)."
+                    create_time = proc.create_time()
+                    name = proc.name()
+                except psutil.NoSuchProcess:
+                    return f"Process {pid} not found (may have already terminated)."
+                except psutil.AccessDenied as exc:
+                    raise ProcessProtectionError(
+                        pid,
+                        reason=f"Access denied inspecting process name (fail-closed): {exc}",
+                    ) from exc
+                except Exception as exc:
+                    raise ProcessProtectionError(
+                        pid,
+                        reason=f"Failed to inspect process name (fail-closed): {exc}",
+                    ) from exc
+
+                if not name or not isinstance(name, str):
+                    raise ProcessProtectionError(
+                        pid,
+                        reason="Process identity could not be verified: empty process name (fail-closed).",
+                    )
+
+                if is_critical_process_name(name):
+                    raise ProcessProtectionError(
+                        pid,
+                        process_name=name,
+                        reason=f"Process '{name}' is a protected Windows critical system process.",
+                    )
+
+                try:
+                    exe_path = proc.exe()
+                    if exe_path and is_critical_process_name(Path(exe_path).name):
+                        raise ProcessProtectionError(
+                            pid,
+                            process_name=Path(exe_path).name,
+                            reason=f"Process binary '{Path(exe_path).name}' is a protected Windows critical system process.",
+                        )
+                except psutil.NoSuchProcess:
+                    return f"Process {pid} not found (may have already terminated)."
+                except (psutil.AccessDenied, Exception):
+                    pass
+
+                # Post-validation TOCTOU / PID-reuse check and termination
+                try:
+                    if not proc.is_running() or proc.create_time() != create_time:
+                        return f"Process {pid} not found (may have already terminated)."
+
                     proc.terminate()
                     try:
                         proc.wait(timeout=3)
                     except psutil.TimeoutExpired:
-                        try:
+                        if proc.is_running() and proc.create_time() == create_time:
                             proc.kill()
-                            proc.wait(timeout=3)
-                        except psutil.NoSuchProcess:
-                            pass
+                            try:
+                                proc.wait(timeout=3)
+                            except (psutil.TimeoutExpired, psutil.NoSuchProcess):
+                                pass
                     return f"Process {pid} terminated successfully."
                 except psutil.NoSuchProcess:
                     return f"Process {pid} not found (may have already terminated)."

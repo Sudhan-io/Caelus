@@ -1,25 +1,96 @@
-"""Windows filesystem security guard enforcing handle-based canonicalization and boundary containment."""
+"""Windows filesystem security guard enforcing handle-based canonicalization, boundary containment, and secret protection."""
 
 import os
 import re
 from pathlib import Path
-from typing import List, Optional
+from typing import Iterable, List, Optional, Set, Tuple
 
 from shamu.protocols import ShamuError
 
 # Windows reserved DOS device names (case-insensitive, with or without extension)
 DOS_DEVICE_RE = re.compile(r"^(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|CLOCK\$|COM[0-9]|LPT[0-9])(\..*)?$", re.IGNORECASE)
 
+# Protected directory names (matched case-insensitively against components)
+PROTECTED_DIRECTORY_NAMES = frozenset({
+    ".shamu",
+    ".git",
+    ".ssh",
+    ".gnupg",
+    ".gpg",
+    ".aws",
+    ".azure",
+    ".gcp",
+    ".kube",
+    ".docker",
+    ".vault",
+})
+
+# Protected exact file names (matched case-insensitively)
+PROTECTED_EXACT_FILENAMES = frozenset({
+    ".env",
+    "master.key",
+    "id_rsa",
+    "id_ed25519",
+    "id_ecdsa",
+    "id_dsa",
+    "credentials",
+    "credentials.json",
+    "credentials.ini",
+    "credentials.xml",
+    "service_account.json",
+    "service-account.json",
+    "audit.db",
+    "audit.key",
+    "audit_ledger.db",
+    "audit_secrets",
+    "audit_secrets.json",
+    "secrets.json",
+    "secrets.yaml",
+    "secrets.yml",
+    "secrets.ini",
+    "secrets.toml",
+    "htpasswd",
+})
+
+# Protected sensitive file extensions (matched case-insensitively)
+PROTECTED_EXTENSIONS = frozenset({
+    ".key",
+    ".pem",
+    ".pkcs12",
+    ".pfx",
+    ".p12",
+    ".kdbx",
+    ".keystore",
+    ".jks",
+})
+
+# Protected filename prefixes (matched case-insensitively)
+PROTECTED_PREFIXES = (
+    ".env.",
+    "id_rsa",
+    "id_ed25519",
+    "id_ecdsa",
+    "id_dsa",
+)
+
 
 class PathSecurityViolationError(ShamuError):
-    """Raised when a path fails canonical containment, uses reserved names, or attempts traversal."""
+    """Raised when a path fails canonical containment, uses reserved names, attempts traversal, or targets secrets."""
     pass
 
 
 class WindowsPathGuard:
     """Centralized filesystem path authorizer designed for Windows NTFS/ReFS security semantics."""
 
-    def __init__(self, workspace_root: Optional[Path] = None, allowed_roots: Optional[List[Path]] = None) -> None:
+    def __init__(
+        self,
+        workspace_root: Optional[Path] = None,
+        allowed_roots: Optional[List[Path]] = None,
+        protected_dirs: Optional[Iterable[str]] = None,
+        protected_files: Optional[Iterable[str]] = None,
+        protected_extensions: Optional[Iterable[str]] = None,
+        protected_prefixes: Optional[Iterable[str]] = None,
+    ) -> None:
         raw_ws = (workspace_root or Path.cwd()).resolve()
         self.workspace_root = Path(self._clean_extended_prefix(os.path.realpath(raw_ws)))
 
@@ -30,6 +101,27 @@ class WindowsPathGuard:
             ]
         else:
             self.allowed_roots = [self.workspace_root]
+
+        self.protected_dirs: Set[str] = (
+            {d.lower() for d in protected_dirs}
+            if protected_dirs is not None
+            else set(PROTECTED_DIRECTORY_NAMES)
+        )
+        self.protected_files: Set[str] = (
+            {f.lower() for f in protected_files}
+            if protected_files is not None
+            else set(PROTECTED_EXACT_FILENAMES)
+        )
+        self.protected_extensions: Set[str] = (
+            {e.lower() for e in protected_extensions}
+            if protected_extensions is not None
+            else set(PROTECTED_EXTENSIONS)
+        )
+        self.protected_prefixes: Tuple[str, ...] = (
+            tuple(p.lower() for p in protected_prefixes)
+            if protected_prefixes is not None
+            else PROTECTED_PREFIXES
+        )
 
     @staticmethod
     def _clean_extended_prefix(path_str: str) -> str:
@@ -108,24 +200,124 @@ class WindowsPathGuard:
 
         return canonical
 
+    def check_sensitive_path(
+        self,
+        target: Path,
+        original_str: Optional[str] = None,
+        relative_to: Optional[Path] = None,
+    ) -> Optional[str]:
+        """Inspects canonical path and original string for protected directories and sensitive secrets.
+
+        Returns:
+            A descriptive violation string if the path targets sensitive secrets/directories, or None if safe.
+        """
+        # 1. Inspect directory components in original_str (defense-in-depth against pre-canonical evasion)
+        if original_str:
+            norm_parts = re.split(r"[\\/]+", original_str.strip())
+            for part in norm_parts:
+                part_clean = part.strip().lower()
+                if part_clean in self.protected_dirs:
+                    return f"input path targets protected directory '{part}'"
+
+        # 2. Inspect path components in canonical path
+        # If relative_to is provided, check components relative to the allowed root;
+        # otherwise check all components.
+        parts_to_check = target.parts
+        if relative_to is not None:
+            try:
+                parts_to_check = target.relative_to(relative_to).parts
+            except ValueError:
+                parts_to_check = target.parts
+
+        for part in parts_to_check:
+            part_clean = part.strip().lower()
+            if part_clean in self.protected_dirs:
+                return f"targets protected directory '{part}'"
+
+        # 3. Inspect target file name
+        target_name = target.name.strip().lower()
+
+        # Exact match
+        if target_name in self.protected_files:
+            return f"targets sensitive file '{target.name}'"
+
+        # SSH private keys (e.g. id_rsa, id_ed25519, stolen_id_rsa, id_rsa_prod)
+        if any(ssh_term in target_name for ssh_term in ("id_rsa", "id_ed25519", "id_ecdsa", "id_dsa")):
+            return f"targets SSH private key secret ('{target.name}')"
+
+        # Prefixes
+        for prefix in self.protected_prefixes:
+            if target_name.startswith(prefix):
+                return f"targets sensitive file pattern '{prefix}*' ('{target.name}')"
+
+        # Suffix / extension checks
+        if target_name.endswith(".env"):
+            return f"targets environment configuration secret ('{target.name}')"
+
+        suffix = target.suffix.lower()
+        if suffix in self.protected_extensions:
+            return f"targets sensitive cryptographic or secret key file (extension '{suffix}')"
+
+        # Specific credential data files: e.g. aws_credentials.ini, service_account.json, audit_secrets.json
+        data_exts = (".json", ".ini", ".xml", ".yaml", ".yml", ".toml", ".txt", ".conf", ".cfg", "")
+        if target_name.endswith(data_exts):
+            if any(term in target_name for term in ("credential", "service_account", "service-account")):
+                return f"targets credential configuration file ('{target.name}')"
+            if "audit" in target_name and any(term in target_name for term in ("secret", "key", ".db", "token")):
+                return f"targets audit secret file ('{target.name}')"
+            if "master" in target_name and "key" in target_name:
+                return f"targets master key secret ('{target.name}')"
+
+        # 4. Check original_str basename if provided (defense-in-depth)
+        if original_str:
+            raw_base = Path(original_str.strip()).name.strip().lower()
+            if raw_base in self.protected_files:
+                return f"targets sensitive file '{raw_base}'"
+            for prefix in self.protected_prefixes:
+                if raw_base.startswith(prefix):
+                    return f"targets sensitive file pattern '{prefix}*' ('{raw_base}')"
+            if raw_base.endswith(".env"):
+                return f"targets environment configuration secret ('{raw_base}')"
+            if Path(original_str).suffix.lower() in self.protected_extensions:
+                return f"targets sensitive cryptographic or secret key file (extension '{Path(original_str).suffix}')"
+
+        return None
+
     def authorize_path(self, path_str: str, mode: str = "read") -> Path:
-        """Authorizes and returns canonical Path if contained strictly within allowed roots.
+        """Authorizes and returns canonical Path if contained strictly within allowed roots
+        and does not target protected directories or sensitive application secrets.
 
         Raises:
-            PathSecurityViolationError: If path attempts traversal or escapes permitted roots.
+            PathSecurityViolationError: If path attempts traversal, escapes permitted roots,
+                                        or targets protected directories/sensitive files.
         """
         canonical = self.canonicalize(path_str)
         canon_norm = os.path.normcase(str(canonical))
 
+        # 1. Workspace Boundary Containment Verification
+        is_contained = False
+        matching_root = None
         for root in self.allowed_roots:
             root_norm = os.path.normcase(str(root))
             # Must either match the root exactly or be a direct descendant beneath root
             if canon_norm == root_norm or canon_norm.startswith(root_norm + os.sep):
-                return canonical
+                is_contained = True
+                matching_root = root
+                break
 
-        raise PathSecurityViolationError(
-            f"Target path '{path_str}' resolves outside approved workspace ({self.workspace_root})."
-        )
+        if not is_contained:
+            raise PathSecurityViolationError(
+                f"Target path '{path_str}' resolves outside approved workspace ({self.workspace_root})."
+            )
+
+        # 2. Defense-in-depth: Protected Directory & Sensitive Secret Protection
+        violation = self.check_sensitive_path(canonical, original_str=path_str, relative_to=matching_root)
+        if violation:
+            raise PathSecurityViolationError(
+                f"Access to protected path '{path_str}' is strictly prohibited: {violation}."
+            )
+
+        return canonical
 
     def is_safe_path(self, path_str: str, mode: str = "read") -> bool:
         """Returns True if path passes canonical authorization, False otherwise."""

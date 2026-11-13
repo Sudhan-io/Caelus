@@ -34,8 +34,8 @@ class VoicePipeline:
         self.stt = stt or FasterWhisperSTT()
         self.tts = tts or TextToSpeech()
         self.gateway = gateway or ModelGateway()
-        self.capture = capture or PushToTalkCapture()
         self.vad = vad or VoiceActivityDetector()
+        self.capture = capture or PushToTalkCapture(vad=self.vad)
         self.lexicon = lexicon
         self.on_audio_chunk = on_audio_chunk
         self._audio_queue: Optional[asyncio.Queue] = None
@@ -140,14 +140,27 @@ class VoicePipeline:
         self,
         timeout_sec: float = 10.0,
         initial_prompt: Optional[str] = None,
+        max_initial_silence_sec: Optional[float] = 3.0,
     ) -> str:
         """Captures Push-to-Talk utterance with automatic VAD silence detection."""
         self.vad.reset()
         try:
-            audio_data = await self.capture.record_utterance(timeout_sec=timeout_sec)
+            audio_data = await self.capture.record_utterance(
+                timeout_sec=timeout_sec,
+                vad=self.vad,
+                max_initial_silence_sec=max_initial_silence_sec,
+            )
         except TypeError:
-            # Fallback if capture protocol implementation takes no arguments
-            audio_data = await self.capture.record_utterance()
+            try:
+                audio_data = await self.capture.record_utterance(
+                    timeout_sec=timeout_sec,
+                    vad=self.vad,
+                )
+            except TypeError:
+                try:
+                    audio_data = await self.capture.record_utterance(timeout_sec=timeout_sec)
+                except TypeError:
+                    audio_data = await self.capture.record_utterance()
 
         if not audio_data:
             return ""
