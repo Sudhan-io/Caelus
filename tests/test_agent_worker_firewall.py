@@ -149,10 +149,10 @@ async def test_valid_tool_call_executed_through_firewall(qapp, tmp_path: Path):
     assert worker.history[3].role == Role.ASSISTANT
     assert "TOP SECRET CONTENT" in worker.history[3].content
 
-    # Verify audit ledger recorded the tool execution
+    # Verify audit ledger recorded the tool execution (intent + completion)
     ledger_res = firewall.audit_ledger.verify_integrity()
     assert ledger_res.is_valid is True
-    assert ledger_res.verified_records == 1
+    assert ledger_res.verified_records == 2
 
 
 @pytest.mark.asyncio
@@ -287,10 +287,10 @@ async def test_streaming_duplicate_execution_prevention(qapp, tmp_path: Path):
 
     await worker._process_chat("Stream read")
 
-    # Audit ledger must have exactly 1 record, not 3 or 4
+    # Audit ledger must have exactly 2 records (intent + completion), not 6 or 8
     ledger_res = firewall.audit_ledger.verify_integrity()
     assert ledger_res.is_valid is True
-    assert ledger_res.verified_records == 1
+    assert ledger_res.verified_records == 2
 
 
 @pytest.mark.asyncio

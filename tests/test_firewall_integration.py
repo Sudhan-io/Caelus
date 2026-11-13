@@ -23,10 +23,10 @@ async def test_tier_1_read_file_autonomous_execution(tmp_path: Path):
 
     assert result == "Autonomous read content"
 
-    # Verify audit ledger
+    # Verify audit ledger (two-phase: intent + completion)
     verify_res = firewall.audit_ledger.verify_integrity()
     assert verify_res.is_valid is True
-    assert verify_res.verified_records == 1
+    assert verify_res.verified_records == 2
 
 
 @pytest.mark.asyncio
@@ -55,10 +55,10 @@ async def test_tier_2_write_file_interactive_approval(tmp_path: Path):
     assert out_file.exists()
     assert out_file.read_text(encoding="utf-8") == "Approved content"
 
-    # Verify audit ledger
+    # Verify audit ledger (two-phase: intent + completion)
     verify_res = firewall.audit_ledger.verify_integrity()
     assert verify_res.is_valid is True
-    assert verify_res.verified_records == 1
+    assert verify_res.verified_records == 2
 
 
 @pytest.mark.asyncio
@@ -85,10 +85,10 @@ async def test_tier_3_powershell_double_confirmation(tmp_path: Path):
     assert "P3 Verified" in res.stdout
     assert res.exit_code == 0
 
-    # Verify audit ledger recorded the execution
+    # Verify audit ledger recorded the execution (two-phase: intent + completion)
     verify_res = firewall.audit_ledger.verify_integrity()
     assert verify_res.is_valid is True
-    assert verify_res.verified_records == 1
+    assert verify_res.verified_records == 2
 
 
 @pytest.mark.asyncio
@@ -207,10 +207,10 @@ async def test_tier_3_powershell_prohibited_command_rejected_by_firewall(tmp_pat
             turn_id="turn-ps-path",
         )
 
-    # Audit ledger records both failed execution attempts
+    # Audit ledger records both execution attempts (each has intent + failure = 4 records)
     verify_res = firewall.audit_ledger.verify_integrity()
     assert verify_res.is_valid is True
-    assert verify_res.verified_records == 2
+    assert verify_res.verified_records == 4
 
 
 @pytest.mark.asyncio
@@ -300,10 +300,55 @@ async def test_powershell_foreach_object_rejected_by_firewall(tmp_path: Path):
             turn_id="turn-foreach-2",
         )
 
-    # Audit ledger records both failed execution attempts
+    # Audit ledger records both execution attempts (each has intent + failure = 4 records)
+    verify_res = firewall.audit_ledger.verify_integrity()
+    assert verify_res.is_valid is True
+    assert verify_res.verified_records == 4
+
+
+@pytest.mark.asyncio
+async def test_two_phase_write_ahead_audit_logging(tmp_path: Path):
+    """SEC-07: ExecutionFirewall must write intent before side effects and complete in finally."""
+    import json
+    firewall = ExecutionFirewall(workspace_root=tmp_path)
+
+    intent_recorded_during_execution = False
+
+    def monitored_executor(args):
+        nonlocal intent_recorded_during_execution
+        # Read audit log while the tool is inside execution
+        lines = firewall.audit_ledger.log_path.read_text(encoding="utf-8").splitlines()
+        if len(lines) == 1:
+            rec = json.loads(lines[0])
+            if rec["action_type"] == "EXECUTE_INTENT" and rec["outcome"] == "PENDING":
+                intent_recorded_during_execution = True
+        return "custom execution output"
+
+    firewall.register_custom_executor("read_file", monitored_executor)
+
+    res = await firewall.execute_tool(
+        tool_name="read_file",
+        arguments={"path": str(tmp_path / "dummy.txt")},
+        session_id="sess-sec07",
+        turn_id="turn-1",
+    )
+
+    assert res == "custom execution output"
+    assert intent_recorded_during_execution is True, "Intent must be recorded before tool execution starts"
+
+    # Integrity verification must succeed with both records present
     verify_res = firewall.audit_ledger.verify_integrity()
     assert verify_res.is_valid is True
     assert verify_res.verified_records == 2
+
+    lines = firewall.audit_ledger.log_path.read_text(encoding="utf-8").splitlines()
+    rec1 = json.loads(lines[0])
+    rec2 = json.loads(lines[1])
+    assert rec1["action_type"] == "EXECUTE_INTENT"
+    assert rec1["outcome"] == "PENDING"
+    assert rec2["action_type"] == "EXECUTE_COMPLETE"
+    assert rec2["outcome"] == "SUCCESS"
+
 
 
 

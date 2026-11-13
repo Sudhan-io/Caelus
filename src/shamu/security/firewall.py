@@ -74,12 +74,14 @@ class ExecutionFirewall:
         process_guard: Optional[WindowsProcessGuard] = None,
         approval_manager: Optional[ApprovalManager] = None,
         audit_ledger: Optional[AuditLedger] = None,
+        enable_two_phase_audit: bool = True,
     ) -> None:
         self.workspace_root = (workspace_root or Path.cwd()).resolve()
         self.registry = registry or ToolRegistry.create_default()
         self.path_guard = path_guard or WindowsPathGuard(workspace_root=self.workspace_root)
         self.process_guard = process_guard or WindowsProcessGuard(workspace_root=self.workspace_root)
         self.approval_manager = approval_manager or ApprovalManager()
+        self.enable_two_phase_audit = enable_two_phase_audit
 
         if audit_ledger is None:
             audit_dir = self.workspace_root / ".shamu" / "audit"
@@ -258,7 +260,20 @@ class ExecutionFirewall:
                 )
                 raise
 
-        # 5. Dispatch Protected Execution
+        # 5. Dispatch Protected Execution (Two-Phase Write-Ahead Logging: Phase 1 Intent)
+        if self.enable_two_phase_audit:
+            self.audit_ledger.append_event(
+                session_id=session_id,
+                turn_id=turn_id,
+                tool_name=tool_name,
+                arguments=arguments,
+                tier=cap.tier,
+                decision=decision,
+                approval_id=approval_id,
+                outcome="PENDING",
+                action_type="EXECUTE_INTENT",
+            )
+
         t0 = time.perf_counter()
         outcome = "SUCCESS"
         error_msg = None
@@ -326,6 +341,7 @@ class ExecutionFirewall:
                 outcome=outcome,
                 duration_ms=duration_ms,
                 error=error_msg,
+                action_type="EXECUTE_COMPLETE" if self.enable_two_phase_audit else "tool_execution",
             )
 
         return result
