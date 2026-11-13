@@ -112,3 +112,4 @@ class ContextCompactor:
 
         compacted = build_candidate()
         return compacted, len(pruned_messages)
+

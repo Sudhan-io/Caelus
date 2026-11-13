@@ -181,3 +181,4 @@ async def test_sqlite_lexical_fallback_when_fts_disabled(tmp_path: Path):
     assert len(res) == 1
     assert res[0].id == "rec-fb"
     store.close()
+

@@ -156,3 +156,4 @@ def test_format_retrieved_context_empty_and_populated():
     assert "### Retrieved Relevant Knowledge & Context:" in formatted
     assert "[preference] User prefers concise answers" in formatted
     assert "[project] Project uses uv and Python 3.12" in formatted
+

@@ -100,3 +100,4 @@ async def test_full_memory_lifecycle_and_prompt_injection(tmp_path: Path):
     assert archived_records[0].category == "conversation_history"
 
     store.close()
+

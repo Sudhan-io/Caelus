@@ -58,3 +58,4 @@ def test_benchmark_ring_buffer_audio_callback_overhead():
     print(f"\n[BENCHMARK] AudioCapture callback overhead: {avg_us:.2f} microseconds per 32ms frame")
     # Must be extremely lightweight (< 50 microseconds) so it never causes buffer underruns
     assert avg_us < 200.0
+

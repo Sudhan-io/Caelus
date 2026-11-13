@@ -101,3 +101,4 @@ class EmbeddingEngine:
     def embed_batch(self, texts: List[str]) -> List[Optional[List[float]]]:
         """Embeds a batch of texts, returning None for any failed entry."""
         return [self.embed_text(t) for t in texts]
+

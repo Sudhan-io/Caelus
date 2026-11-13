@@ -147,3 +147,4 @@ class DynamicLexicon:
             return prefix.strip() + "."
 
         return f"{prefix}{', '.join(selected_terms)}."
+

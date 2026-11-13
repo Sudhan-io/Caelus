@@ -1,0 +1,113 @@
+import pytest
+from shamu.security.tool_registry import (
+    ToolRegistry,
+    ToolCapability,
+    PermissionTier,
+    PolicyOutcome,
+)
+
+
+def test_tool_registry_registration_and_lookup():
+    reg = ToolRegistry()
+    cap = ToolCapability(
+        name="custom_read",
+        tier=PermissionTier.TIER_1_READ_ONLY,
+        description="Reads safe files",
+        parameters_schema={
+            "type": "object",
+            "required": ["path"],
+            "properties": {"path": {"type": "string"}},
+            "additionalProperties": False,
+        },
+        path_arg_names=["path"],
+    )
+    reg.register(cap)
+    retrieved = reg.get("custom_read")
+    assert retrieved is not None
+    assert retrieved.name == "custom_read"
+    assert retrieved.tier == PermissionTier.TIER_1_READ_ONLY
+
+
+def test_tool_registry_validates_valid_arguments():
+    reg = ToolRegistry()
+    valid, err = reg.validate_call("read_file", {"path": "workspace/doc.txt"})
+    assert valid is True
+    assert err is None
+
+
+def test_tool_registry_rejects_missing_required_arguments():
+    reg = ToolRegistry()
+    # write_file requires both 'path' and 'content'
+    valid, err = reg.validate_call("write_file", {"path": "workspace/doc.txt"})
+    assert valid is False
+    assert "content" in err.lower()
+
+
+def test_tool_registry_rejects_extra_undeclared_arguments():
+    reg = ToolRegistry()
+    # read_file only accepts 'path'; extra 'admin_override' must be rejected
+    valid, err = reg.validate_call("read_file", {"path": "workspace/doc.txt", "admin_override": True})
+    assert valid is False
+    assert "additional" in err.lower() or "unexpected" in err.lower()
+
+
+def test_tool_registry_rejects_invalid_types():
+    reg = ToolRegistry()
+    # path must be a string, not an integer or dict
+    valid, err = reg.validate_call("read_file", {"path": 12345})
+    assert valid is False
+    assert "string" in err.lower() or "type" in err.lower()
+
+
+def test_tool_registry_unregistered_tool_default_deny():
+    reg = ToolRegistry()
+    valid, err = reg.validate_call("unknown_agent_hack_tool", {"arg": "val"})
+    assert valid is False
+    assert "unregistered" in err.lower()
+
+
+def test_tool_registry_prohibited_tools_hard_deny():
+    reg = ToolRegistry()
+    # format_disk is permanently prohibited
+    valid, err = reg.validate_call("format_disk", {"drive": "C:"})
+    assert valid is False
+    assert "prohibited" in err.lower()
+
+    cap = reg.get("format_disk")
+    assert cap is not None
+    assert cap.is_prohibited is True
+    assert cap.tier == PermissionTier.PROHIBITED
+
+
+def test_builtin_capabilities_populated():
+    reg = ToolRegistry()
+    read_cap = reg.get("read_file")
+    assert read_cap is not None
+    assert read_cap.tier == PermissionTier.TIER_1_READ_ONLY
+
+    write_cap = reg.get("write_file")
+    assert write_cap is not None
+    assert write_cap.tier == PermissionTier.TIER_2_MUTATION
+
+    ps_cap = reg.get("powershell_exec")
+    assert ps_cap is not None
+    assert ps_cap.tier == PermissionTier.TIER_3_HIGH_IMPACT
+    assert ps_cap.requires_double_confirmation is True
+
+
+def test_get_tool_definitions_filters_prohibited():
+    reg = ToolRegistry()
+    tool_defs = reg.get_tool_definitions()
+    names = [td.name for td in tool_defs]
+
+    # Authorized tools must be present
+    assert "read_file" in names
+    assert "write_file" in names
+    assert "powershell_exec" in names
+
+    # Prohibited tools must never be converted to ToolDefinitions
+    assert "format_disk" not in names
+    assert "reg_delete" not in names
+    assert "disable_firewall" not in names
+    assert "elevate_uac" not in names
+

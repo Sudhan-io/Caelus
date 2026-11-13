@@ -96,3 +96,4 @@ class HybridRetriever:
         # Sort descending by fused RRF score
         fused_records.sort(key=lambda r: r.score, reverse=True)
         return fused_records[:effective_limit]
+

@@ -57,3 +57,4 @@ def test_clause_splitter_flush_remainder():
     flushed = splitter.flush()
     assert len(flushed) == 1
     assert flushed[0] == "Incomplete sentence buffer without punctuation"
+

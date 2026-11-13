@@ -84,3 +84,4 @@ def test_dynamic_lexicon_malformed_json_graceful_fallback(tmp_path: Path):
     # Must not raise exception, must use defaults
     assert "S.H.A.M.U." in prompt
     assert "Gravitas" in prompt
+

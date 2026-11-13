@@ -79,3 +79,4 @@ def test_embedding_failure_recovery():
     # Must catch and return None safely
     res = engine.embed_text("crash this")
     assert res is None
+
