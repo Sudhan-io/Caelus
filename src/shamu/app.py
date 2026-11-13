@@ -118,6 +118,9 @@ class AgentWorker(QThread):
                 response_call_cache: Dict[str, str] = {}
 
                 async for chunk in self.gateway.stream_chat(self.history, tools=tools):
+                    if chunk.reset_turn:
+                        full_reply.clear()
+
                     if chunk.text_delta:
                         self.bridge.chunk_received.emit(chunk.text_delta)
                         full_reply.append(chunk.text_delta)

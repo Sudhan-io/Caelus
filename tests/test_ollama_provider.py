@@ -212,4 +212,47 @@ async def test_ollama_multi_tool_streaming_separated_indices(monkeypatch):
     assert call_2_chunks[-1].name == "write_file"
 
 
+@pytest.mark.asyncio
+async def test_ollama_http_500_raises_provider_unavailable(monkeypatch):
+    """ARCH-05: HTTP 5xx errors from Ollama must raise ProviderUnavailableError to trigger router fallback."""
+    class Mock500Response:
+        status_code = 500
+        text = "Internal Server Error: model failed to load"
+        async def aread(self):
+            return b"Internal Server Error: model failed to load"
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, exc_type, exc_val, exc_tb):
+            pass
+
+    class MockClient500:
+        def __init__(self, *args, **kwargs):
+            pass
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, exc_type, exc_val, exc_tb):
+            pass
+        def stream(self, method, url, **kwargs):
+            return Mock500Response()
+        async def post(self, url, **kwargs):
+            return Mock500Response()
+
+    monkeypatch.setattr(httpx, "AsyncClient", MockClient500)
+
+    provider = OllamaProvider(base_url="http://mock-ollama:11434")
+
+    # In stream_chat
+    with pytest.raises(ProviderUnavailableError) as exc_info:
+        async for _ in provider.stream_chat([ChatMessage(role=Role.USER, content="Hello")]):
+            pass
+    assert exc_info.value.provider == "ollama"
+    assert "500" in str(exc_info.value)
+
+    # In complete_chat
+    with pytest.raises(ProviderUnavailableError) as exc_info:
+        await provider.complete_chat([ChatMessage(role=Role.USER, content="Hello")])
+    assert exc_info.value.provider == "ollama"
+
+
+
 

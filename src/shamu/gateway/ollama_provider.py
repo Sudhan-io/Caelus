@@ -72,6 +72,8 @@ class OllamaProvider(ModelProvider):
                         decoded_error = error_text.decode("utf-8", errors="replace")
                         if "out of memory" in decoded_error.lower() or "cuda" in decoded_error.lower():
                             raise ContextWindowExceededError(f"Ollama GPU Out of Memory: {decoded_error}")
+                        if response.status_code >= 500:
+                            raise ProviderUnavailableError(f"Ollama server error (HTTP {response.status_code}): {decoded_error}", provider="ollama")
                         raise ShamuError(f"Ollama returned HTTP {response.status_code}: {decoded_error}")
 
                     # Buffer for assembling fragmented tool call JSON per call index
@@ -173,6 +175,8 @@ class OllamaProvider(ModelProvider):
                     text = res.text
                     if "out of memory" in text.lower() or "cuda" in text.lower():
                         raise ContextWindowExceededError(f"Ollama GPU Out of Memory: {text}")
+                    if res.status_code >= 500:
+                        raise ProviderUnavailableError(f"Ollama server error (HTTP {res.status_code}): {text}", provider="ollama")
                     raise ShamuError(f"Ollama error {res.status_code}: {text}")
 
                 data = res.json()

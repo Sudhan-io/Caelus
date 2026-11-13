@@ -137,6 +137,9 @@ class ShamuREPL:
                     response_chunks: List[str] = []
 
                     async for chunk in self.gateway.stream_chat(self.history, tools=tools):
+                        if chunk.reset_turn:
+                            response_chunks.clear()
+
                         if chunk.text_delta:
                             self.console.print(chunk.text_delta, end="", highlight=False)
                             response_chunks.append(chunk.text_delta)

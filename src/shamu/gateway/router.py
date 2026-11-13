@@ -63,15 +63,19 @@ class ModelGateway(ModelProvider):
             return
 
         # AUTO_FALLBACK mode: Attempt local first
+        yielded_any = False
         try:
             async for chunk in self.ollama.stream_chat(messages, tools, temperature, max_tokens):
+                if chunk.text_delta or chunk.tool_call_delta:
+                    yielded_any = True
                 yield chunk
         except (ProviderUnavailableError, ContextWindowExceededError) as exc:
             if self.on_fallback:
                 self.on_fallback("Local Ollama failed; failing over to OpenRouter.", exc)
 
             yield ChatChunk(
-                text_delta=f"\n[Notice: Local model unavailable ({exc}). Failing over to cloud provider...]\n\n"
+                reset_turn=yielded_any,
+                text_delta=f"\n[Notice: Local model unavailable ({exc}). Failing over to cloud provider...]\n\n",
             )
 
             async for chunk in self.openrouter.stream_chat(messages, tools, temperature, max_tokens):

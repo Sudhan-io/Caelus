@@ -82,3 +82,40 @@ async def test_router_auto_fallback_success():
     assert len(fallback_events) == 1
     assert "failing over" in fallback_events[0][0].lower()
 
+
+@pytest.mark.asyncio
+async def test_router_mid_stream_failover_signals_reset():
+    """ARCH-01: When failover occurs mid-stream, router emits reset_turn=True on fallback chunk."""
+    class FailingMidStreamProvider(ModelProvider):
+        async def stream_chat(self, messages, tools=None, temperature=0.7, max_tokens=None):
+            yield ChatChunk(text_delta="Partial text that should be reset")
+            raise ProviderUnavailableError("Lost connection mid-turn", provider="ollama")
+
+        async def complete_chat(self, messages, tools=None, temperature=0.7, max_tokens=None):
+            raise ProviderUnavailableError("Lost connection", provider="ollama")
+
+    ollama = FailingMidStreamProvider()
+    openrouter = MockProvider(response_text="Complete answer from cloud")
+
+    router = ModelGateway(
+        ollama_provider=ollama,
+        openrouter_provider=openrouter,
+        policy=RoutingPolicy.AUTO_FALLBACK,
+    )
+
+    chunks = []
+    async for c in router.stream_chat([ChatMessage(role=Role.USER, content="Hello")]):
+        chunks.append(c)
+
+    # First chunk is partial
+    assert chunks[0].text_delta == "Partial text that should be reset"
+    assert chunks[0].reset_turn is False
+
+    # Second chunk is the failover notification, which MUST signal reset_turn=True
+    assert chunks[1].reset_turn is True
+    assert "Failing over" in chunks[1].text_delta
+
+    # Third chunk is cloud answer
+    assert chunks[2].text_delta == "Complete answer from cloud"
+
+

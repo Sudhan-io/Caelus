@@ -85,6 +85,7 @@ class ChatChunk(BaseModel):
     text_delta: str = ""
     tool_call_delta: Optional[ToolCall] = None
     finish_reason: Optional[str] = None
+    reset_turn: bool = False
 
     @property
     def is_tool_call(self) -> bool:
