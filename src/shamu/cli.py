@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+import json
 import sys
 from typing import List, Optional
 from rich.console import Console
@@ -11,12 +12,24 @@ from rich.markdown import Markdown
 
 from shamu import __version__
 from shamu.config import get_config, set_api_key, get_api_key
-from shamu.types import ChatMessage, Role
-from shamu.protocols import ShamuError
+from shamu.types import ChatMessage, Role, ToolCall
+from shamu.protocols import ShamuError, PermissionDeniedError
 from shamu.gateway.ollama_provider import OllamaProvider
 from shamu.gateway.openrouter_provider import OpenRouterProvider
 from shamu.gateway.router import ModelGateway, RoutingPolicy
 from shamu.speech.pipeline import VoicePipeline
+from shamu.security.firewall import ExecutionFirewall
+from shamu.security.approval_manager import ApprovalManager, ApprovalRequest, ApprovalResponse
+from shamu.security.audit import AuditLogger
+
+
+def is_complete_json_object(s: str) -> bool:
+    """Returns True if the string is a complete and valid JSON object."""
+    try:
+        val = json.loads(s)
+        return isinstance(val, dict)
+    except Exception:
+        return False
 
 
 def create_parser() -> argparse.ArgumentParser:
@@ -47,12 +60,50 @@ def parse_cli_policy(args: argparse.Namespace) -> RoutingPolicy:
 class ShamuREPL:
     """Interactive command-line session manager."""
 
-    def __init__(self, gateway: ModelGateway, console: Console, voice_mode: bool = False):
+    def __init__(
+        self,
+        gateway: ModelGateway,
+        console: Console,
+        voice_mode: bool = False,
+        firewall: Optional[ExecutionFirewall] = None,
+    ):
         self.gateway = gateway
         self.console = console
         self.voice_mode = voice_mode
         self.voice_pipeline = VoicePipeline(gateway=self.gateway) if voice_mode else None
+        self.firewall = firewall or ExecutionFirewall(audit_logger=AuditLogger(), approval_manager=ApprovalManager())
         self.history: List[ChatMessage] = []
+        self._setup_approval_handler()
+
+    def _setup_approval_handler(self):
+        async def cli_approval_handler(req: ApprovalRequest) -> ApprovalResponse:
+            self.console.print(Panel(
+                f"[bold yellow]⚠️ High-Risk Action Requested:[/bold yellow] [cyan]{req.tool_name}[/cyan]\n"
+                f"[dim]Reason: {req.reason}[/dim]\n"
+                f"Arguments:\n[dim]{json.dumps(req.arguments, indent=2)}[/dim]",
+                title="[bold red]Security Approval Required[/bold red]",
+                border_style="red",
+            ))
+            loop = asyncio.get_running_loop()
+            if req.requires_double_confirmation:
+                self.console.print("[bold red]This action requires double confirmation.[/bold red]")
+                try:
+                    user_conf = await loop.run_in_executor(None, input, "Type 'CONFIRM' to authorize: ")
+                    if user_conf.strip() == "CONFIRM":
+                        return ApprovalResponse(request_id=req.request_id, approved=True, double_confirmed=True, reason="Approved via CLI confirmation")
+                    return ApprovalResponse(request_id=req.request_id, approved=False, reason="Confirmation keyword not matched")
+                except Exception:
+                    return ApprovalResponse(request_id=req.request_id, approved=False, reason="CLI input error")
+            else:
+                try:
+                    user_conf = await loop.run_in_executor(None, input, "Approve execution? [y/N]: ")
+                    approved = user_conf.strip().lower() in ("y", "yes")
+                    return ApprovalResponse(request_id=req.request_id, approved=approved, reason="Approved via CLI" if approved else "Rejected via CLI")
+                except Exception:
+                    return ApprovalResponse(request_id=req.request_id, approved=False, reason="CLI input error")
+
+        if self.firewall and self.firewall.approval_manager:
+            self.firewall.approval_manager.register_handler(cli_approval_handler)
 
     def print_welcome(self):
         banner = Text()
@@ -66,7 +117,7 @@ class ShamuREPL:
         self.console.print(Panel(banner, border_style="cyan", title="[bold]Welcome[/bold]"))
 
     async def execute_turn(self, user_input: str):
-        """Streams a single conversational turn."""
+        """Streams a single conversational turn with full firewall and tool support."""
         self.console.print("\n[bold cyan]SHAMU:[/bold cyan] ", end="")
 
         try:
@@ -75,14 +126,96 @@ class ShamuREPL:
                     self.console.print(chunk_text, end="", highlight=False)
             else:
                 self.history.append(ChatMessage(role=Role.USER, content=user_input))
-                response_chunks = []
-                async for chunk in self.gateway.stream_chat(self.history):
-                    if chunk.text_delta:
-                        self.console.print(chunk.text_delta, end="", highlight=False)
-                        response_chunks.append(chunk.text_delta)
-                full_reply = "".join(response_chunks)
-                if full_reply:
-                    self.history.append(ChatMessage(role=Role.ASSISTANT, content=full_reply))
+                tools = self.firewall.get_tool_definitions() if self.firewall else None
+                max_turns = 5
+                turns = 0
+
+                while turns < max_turns:
+                    turns += 1
+                    completed_tool_calls: List[ToolCall] = []
+                    current_streaming_call: Optional[ToolCall] = None
+                    response_chunks: List[str] = []
+
+                    async for chunk in self.gateway.stream_chat(self.history, tools=tools):
+                        if chunk.text_delta:
+                            self.console.print(chunk.text_delta, end="", highlight=False)
+                            response_chunks.append(chunk.text_delta)
+
+                        if chunk.is_tool_call and chunk.tool_call_delta:
+                            tc = chunk.tool_call_delta
+                            if current_streaming_call is not None:
+                                is_prev_complete = is_complete_json_object(current_streaming_call.arguments)
+                                is_diff_id = bool(tc.id and current_streaming_call.id and tc.id != current_streaming_call.id)
+                                is_diff_name = bool(tc.name and current_streaming_call.name and tc.name != current_streaming_call.name)
+                                is_diff_distinct = is_prev_complete and not tc.arguments.startswith(current_streaming_call.arguments)
+
+                                if is_diff_id or is_diff_name or is_diff_distinct or (is_prev_complete and tc.arguments == current_streaming_call.arguments):
+                                    completed_tool_calls.append(current_streaming_call)
+                                    current_streaming_call = tc.model_copy()
+                                else:
+                                    if tc.id and not current_streaming_call.id:
+                                        current_streaming_call.id = tc.id
+                                    if tc.name and not current_streaming_call.name:
+                                        current_streaming_call.name = tc.name
+                                    current_streaming_call.arguments = tc.arguments
+                            else:
+                                current_streaming_call = tc.model_copy()
+
+                    if current_streaming_call is not None:
+                        completed_tool_calls.append(current_streaming_call)
+                        current_streaming_call = None
+
+                    full_reply = "".join(response_chunks)
+
+                    if not completed_tool_calls:
+                        if full_reply:
+                            self.history.append(ChatMessage(role=Role.ASSISTANT, content=full_reply))
+                        break
+
+                    # Record assistant message containing tool calls
+                    self.history.append(
+                        ChatMessage(
+                            role=Role.ASSISTANT,
+                            content=full_reply or None,
+                            tool_calls=completed_tool_calls,
+                        )
+                    )
+
+                    # Execute tool calls strictly through firewall
+                    for tc in completed_tool_calls:
+                        self.console.print(f"\n[dim cyan]⚡ Executing {tc.name}...[/dim cyan]")
+                        try:
+                            args = json.loads(tc.arguments) if tc.arguments else {}
+                        except Exception:
+                            args = {}
+
+                        try:
+                            tool_result = await self.firewall.execute_tool(
+                                tool_name=tc.name,
+                                arguments=args,
+                            )
+                            if hasattr(tool_result, "stdout") and hasattr(tool_result, "stderr"):
+                                res_str = tool_result.stdout
+                                if tool_result.stderr:
+                                    res_str += f"\n[stderr]: {tool_result.stderr}"
+                            else:
+                                res_str = str(tool_result)
+                            self.console.print(f"[dim green]✓ {tc.name} completed[/dim green]")
+                        except PermissionDeniedError as pde:
+                            res_str = f"Permission denied for tool '{tc.name}': {pde}"
+                            self.console.print(f"[dim red]✗ {res_str}[/dim red]")
+                        except Exception as ex:
+                            res_str = f"Error executing tool '{tc.name}': {ex}"
+                            self.console.print(f"[dim red]✗ {res_str}[/dim red]")
+
+                        self.history.append(
+                            ChatMessage(
+                                role=Role.TOOL,
+                                content=res_str,
+                                name=tc.name,
+                                tool_call_id=tc.id or None,
+                            )
+                        )
             self.console.print()
 
         except KeyboardInterrupt:
@@ -235,7 +368,8 @@ async def async_main(args: Optional[argparse.Namespace] = None):
         return
 
     # Interactive REPL mode
-    repl = ShamuREPL(gateway, console, voice_mode=args.voice)
+    firewall = ExecutionFirewall(audit_logger=AuditLogger(), approval_manager=ApprovalManager())
+    repl = ShamuREPL(gateway, console, voice_mode=args.voice, firewall=firewall)
     await repl.run()
 
 

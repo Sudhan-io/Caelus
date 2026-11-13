@@ -36,6 +36,12 @@ desktop = [
     "PySide6>=6.7.0",
     "uiautomation>=2.0.19",
 ]
+memory = [
+    "fastembed>=0.2.0",
+]
+all = [
+    "shamu[speech,desktop,memory,dev]",
+]
 
 [project.scripts]
 shamu = "shamu.cli:main"
