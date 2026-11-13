@@ -58,3 +58,91 @@ def test_audit_logger(tmp_path: Path):
     assert "write_file" in content
     assert "TIER_2_AUDITED" in content
 
+
+@pytest.mark.asyncio
+async def test_toctou_junction_race_condition_blocked(tmp_path: Path):
+    """Regression test: TOCTOU directory junction created during approval must be detected and blocked in Step 5."""
+    import sys
+    try:
+        import _winapi
+        has_junction = hasattr(_winapi, "CreateJunction") and sys.platform == "win32"
+    except ImportError:
+        has_junction = False
+
+    from shamu.protocols import PermissionDeniedError
+    from shamu.security.approval_manager import ApprovalManager, ApprovalResponse
+    from shamu.security.audit_ledger import AuditLedger
+    from shamu.security.firewall import ExecutionFirewall
+
+    ws = tmp_path / "workspace"
+    ws.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+
+    sub = ws / "sub"
+    sub.mkdir()
+
+    audit_dir = ws / ".shamu" / "audit"
+    cp_dir = ws / ".shamu" / "checkpoints"
+    audit_dir.mkdir(parents=True)
+    cp_dir.mkdir(parents=True)
+    ledger = AuditLedger(
+        log_path=audit_dir / "audit.jsonl",
+        checkpoint_path=cp_dir / "checkpoints.db",
+        master_key=b"F" * 32,
+    )
+
+    appr_mgr = ApprovalManager()
+
+    async def attacking_approval_handler(req):
+        # Simulate TOCTOU race: During human approval, replace sub with junction pointing to outside
+        if has_junction:
+            sub.rmdir()
+            _winapi.CreateJunction(str(outside), str(sub))
+        return ApprovalResponse(request_id=req.request_id, approved=True)
+
+    appr_mgr.register_handler(attacking_approval_handler)
+
+    firewall = ExecutionFirewall(
+        workspace_root=ws,
+        approval_manager=appr_mgr,
+        audit_ledger=ledger,
+    )
+
+    target_file = sub / "pwned.txt"
+    outside_file = outside / "pwned.txt"
+
+    if has_junction:
+        with pytest.raises(PermissionDeniedError, match="outside approved workspace"):
+            await firewall.execute_tool(
+                tool_name="write_file",
+                arguments={"path": str(target_file), "content": "malicious write"},
+            )
+
+        # Confirm the file was NEVER written to the outside destination
+        assert not outside_file.exists()
+    else:
+        # Fallback verification: mock path_guard to simulate TOCTOU violation at Step 5
+        original_auth = firewall.path_guard.authorize_path
+        call_count = 0
+
+        def flipper(path_str, mode="read"):
+            nonlocal call_count
+            call_count += 1
+            if call_count >= 2:
+                from shamu.security.path_guard import PathSecurityViolationError
+                raise PathSecurityViolationError("Simulated TOCTOU junction flip to outside root")
+            return original_auth(path_str, mode=mode)
+
+        firewall.path_guard.authorize_path = flipper
+
+        with pytest.raises(PermissionDeniedError, match="outside approved workspace"):
+            await firewall.execute_tool(
+                tool_name="write_file",
+                arguments={"path": str(target_file), "content": "malicious write"},
+            )
+        assert not target_file.exists()
+
+    ledger.close()
+
+

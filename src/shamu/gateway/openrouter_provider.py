@@ -105,9 +105,31 @@ class OpenRouterProvider(ModelProvider):
 
                         try:
                             chunk_json = json.loads(data_str)
-                            choice = chunk_json.get("choices", [{}])[0]
-                            delta = choice.get("delta", {})
-                            finish_reason = choice.get("finish_reason")
+                            if "error" in chunk_json:
+                                err = chunk_json["error"]
+                                is_429 = False
+                                if isinstance(err, dict):
+                                    code = err.get("code") or err.get("status")
+                                    if code == 429 or str(code) == "429":
+                                        is_429 = True
+                                    elif "429" in str(err.get("message", "")) or "rate limit" in str(err.get("message", "")).lower():
+                                        is_429 = True
+                                elif isinstance(err, str):
+                                    if "429" in err or "rate limit" in err.lower():
+                                        is_429 = True
+                                elif err == 429:
+                                    is_429 = True
+
+                                if is_429:
+                                    raise ProviderUnavailableError(f"OpenRouter rate limit reached mid-stream (HTTP 429): {err}", provider="openrouter")
+                                raise ShamuError(f"OpenRouter mid-stream error: {err}")
+
+                            choices = chunk_json.get("choices") or []
+                            if not choices:
+                                continue
+                            choice = choices[0]
+                            delta = choice.get("delta", {}) if isinstance(choice, dict) else {}
+                            finish_reason = choice.get("finish_reason") if isinstance(choice, dict) else None
 
                             text_delta = delta.get("content") or ""
                             raw_tcs = delta.get("tool_calls") or []
@@ -151,10 +173,12 @@ class OpenRouterProvider(ModelProvider):
                         except json.JSONDecodeError:
                             continue
 
-        except httpx.ConnectError as e:
-            raise ProviderUnavailableError("OpenRouter service unreachable (Network disconnected).", provider="openrouter") from e
-        except httpx.TimeoutException as e:
-            raise ProviderUnavailableError(f"OpenRouter request timed out after {self.timeout}s.", provider="openrouter") from e
+        except (httpx.ConnectError, httpx.TransportError, httpx.ProtocolError, httpx.HTTPError) as e:
+            if isinstance(e, httpx.ConnectError):
+                raise ProviderUnavailableError("OpenRouter service unreachable (Network disconnected).", provider="openrouter") from e
+            if isinstance(e, httpx.TimeoutException):
+                raise ProviderUnavailableError(f"OpenRouter request timed out after {self.timeout}s.", provider="openrouter") from e
+            raise ProviderUnavailableError(f"OpenRouter streaming HTTP error: {e}", provider="openrouter") from e
 
     async def complete_chat(
         self,
@@ -188,7 +212,7 @@ class OpenRouterProvider(ModelProvider):
                 raise ShamuError(f"OpenRouter error {res.status_code}: {res.text}")
 
             data = res.json()
-            choice = data.get("choices", [{}])[0]
+            choice = (data.get("choices") or [{}])[0]
             msg = choice.get("message", {})
             content = msg.get("content")
             finish_reason = choice.get("finish_reason")

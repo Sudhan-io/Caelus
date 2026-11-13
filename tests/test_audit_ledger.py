@@ -384,4 +384,75 @@ def test_audit_checkpoint_directory_segregation(tmp_path: Path):
         ledger.close()
 
 
+def test_dpapi_protect_and_unprotect_roundtrip():
+    """Verify Windows DPAPI CryptProtectData and CryptUnprotectData direct roundtrip."""
+    from shamu.security.audit_ledger import _dpapi_protect, _dpapi_unprotect
+
+    original_secret = b"\x01\x02\x03\x04" * 8
+    encrypted_blob = _dpapi_protect(original_secret)
+    assert encrypted_blob != original_secret
+
+    decrypted_secret = _dpapi_unprotect(encrypted_blob)
+    assert decrypted_secret == original_secret
+
+
+def test_dpapi_master_key_file_fallback_on_keyring_failure(tmp_path: Path, monkeypatch):
+    """Regression test: when keyring fails/unavailable, DPAPI stores/loads master.key persistently."""
+    from shamu.security import audit_ledger
+
+    # Simulate keyring failure
+    monkeypatch.setattr(audit_ledger, "keyring", None)
+
+    key_file = tmp_path / ".shamu" / "master.key"
+    log_file = tmp_path / "audit" / "audit.jsonl"
+    cp_file = tmp_path / "checkpoints" / "checkpoints.db"
+
+    # Startup instance 1: Generates key and protects with DPAPI into key_file
+    ledger1 = AuditLedger(log_path=log_file, checkpoint_path=cp_file, key_path=key_file)
+    key1 = ledger1.master_key
+    assert len(key1) == 32
+    assert key_file.exists()
+
+    # The file on disk must be encrypted by DPAPI, not raw plaintext key
+    raw_file_content = key_file.read_bytes()
+    assert raw_file_content != key1
+
+    # Append an event
+    r1 = ledger1.append_event(
+        session_id="sess-1",
+        turn_id="turn-1",
+        tool_name="read_file",
+        arguments={"path": "doc1.txt"},
+        tier=PermissionTier.TIER_1_READ_ONLY,
+        decision="ALLOW",
+    )
+    assert r1.sequence_id == 1
+    ledger1.close()
+
+    # Startup instance 2 (simulating process restart with keyring still unavailable):
+    # It must reload the persistent DPAPI-protected key instead of an ephemeral key
+    ledger2 = AuditLedger(log_path=log_file, checkpoint_path=cp_file, key_path=key_file)
+    try:
+        assert ledger2.master_key == key1
+        assert ledger2.is_locked is False
+        v_res = ledger2.verify_integrity()
+        assert v_res.is_valid is True
+        assert v_res.verified_records == 1
+
+        # Append another event to ensure ledger remains fully operational
+        r2 = ledger2.append_event(
+            session_id="sess-1",
+            turn_id="turn-2",
+            tool_name="write_file",
+            arguments={"path": "doc2.txt", "content": "persisted"},
+            tier=PermissionTier.TIER_2_MUTATION,
+            decision="ALLOW",
+        )
+        assert r2.sequence_id == 2
+        assert r2.prev_hash == r1.current_hash
+    finally:
+        ledger2.close()
+
+
+
 

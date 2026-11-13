@@ -198,3 +198,20 @@ def test_reject_trailing_dots_and_spaces(workspace_dirs):
         assert guard.is_safe_path(p, mode="write") is False
 
 
+def test_reject_clock_dos_device(workspace_dirs):
+    """Regression test: CLOCK$ reserved DOS device must be strictly blocked."""
+    ws, _ = workspace_dirs
+    guard = WindowsPathGuard(workspace_root=ws)
+
+    clock_devices = [
+        "CLOCK$", "clock$", "Clock$",
+        "CLOCK$.txt", "clock$.dat", "CLOCK$.log"
+    ]
+    for dev in clock_devices:
+        target = str(ws / dev)
+        with pytest.raises(PathSecurityViolationError, match="reserved DOS device"):
+            guard.authorize_path(target, mode="read")
+        assert guard.is_safe_path(target, mode="read") is False
+
+
+

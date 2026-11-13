@@ -412,43 +412,50 @@ class ShamuApp:
         async def ui_approval_handler(req: ApprovalRequest) -> ApprovalResponse:
             loop = asyncio.get_running_loop()
             future = loop.create_future()
-
-            def show_modal():
-                try:
-                    now = time.time()
-                    timeout_left = max(1.0, req.expires_at - now) if req.expires_at > 0 else 30.0
-                    modal = ApprovalModal(
-                        tool_name=req.tool_name,
-                        arguments=req.arguments,
-                        reason=req.reason,
-                        timeout_seconds=int(timeout_left),
-                        requires_double_confirmation=req.requires_double_confirmation,
-                        parent=self.window,
-                    )
-                    modal.exec()
-                    loop.call_soon_threadsafe(
-                        future.set_result,
-                        ApprovalResponse(
-                            request_id=req.request_id,
-                            approved=modal.approved,
-                            double_confirmed=modal.double_confirmed if req.requires_double_confirmation else modal.approved,
-                            reason="Approved by user in security dialog" if modal.approved else "Rejected by user",
-                        ),
-                    )
-                except Exception as ex:
-                    loop.call_soon_threadsafe(
-                        future.set_result,
-                        ApprovalResponse(
-                            request_id=req.request_id,
-                            approved=False,
-                            reason=f"Modal display error: {ex}",
-                        ),
-                    )
-
-            QTimer.singleShot(0, show_modal)
+            self.bridge.approval_requested.emit(req, future)
             return await future
 
         self.firewall.approval_manager.register_handler(ui_approval_handler)
+
+    @Slot(object, object)
+    def _on_approval_requested(self, req: ApprovalRequest, future: Any):
+        try:
+            now = time.time()
+            timeout_left = max(1.0, req.expires_at - now) if req.expires_at > 0 else 30.0
+            modal = ApprovalModal(
+                tool_name=req.tool_name,
+                arguments=req.arguments,
+                reason=req.reason,
+                timeout_seconds=int(timeout_left),
+                requires_double_confirmation=req.requires_double_confirmation,
+                parent=self.window,
+            )
+            modal.exec()
+            resp = ApprovalResponse(
+                request_id=req.request_id,
+                approved=modal.approved,
+                double_confirmed=modal.double_confirmed if req.requires_double_confirmation else modal.approved,
+                reason="Approved by user in security dialog" if modal.approved else "Rejected by user",
+            )
+        except Exception as ex:
+            resp = ApprovalResponse(
+                request_id=req.request_id,
+                approved=False,
+                reason=f"Modal display error: {ex}",
+            )
+
+        if hasattr(future, "get_loop"):
+            loop = future.get_loop()
+            if not future.done():
+                if loop.is_running():
+                    loop.call_soon_threadsafe(
+                        lambda: future.set_result(resp) if not future.done() else None
+                    )
+                else:
+                    future.set_result(resp)
+        else:
+            if not future.done():
+                future.set_result(resp)
 
     def _set_dpi_awareness(self):
         try:
@@ -459,6 +466,8 @@ class ShamuApp:
 
     def _connect_signals(self):
         self.bridge.user_message_sent.connect(self.worker.submit_user_message)
+        self.bridge.user_message_sent.connect(self.window.add_user_message)
+        self.bridge.approval_requested.connect(self._on_approval_requested)
         self.bridge.ptt_clicked.connect(self.on_ptt_triggered)
         self.hotkey.hotkey_triggered.connect(self.on_global_hotkey)
 

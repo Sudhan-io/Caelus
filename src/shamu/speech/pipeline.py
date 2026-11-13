@@ -38,6 +38,72 @@ class VoicePipeline:
         self.vad = vad or VoiceActivityDetector()
         self.lexicon = lexicon
         self.on_audio_chunk = on_audio_chunk
+        self._audio_queue: Optional[asyncio.Queue] = None
+        self._playback_task: Optional[asyncio.Task] = None
+
+    def _ensure_playback_worker(self) -> None:
+        """Ensures the background playback task and queue are running."""
+        if self._audio_queue is None:
+            self._audio_queue = asyncio.Queue()
+        if self._playback_task is None or self._playback_task.done():
+            self._playback_task = asyncio.create_task(self._playback_worker())
+
+    async def _playback_worker(self) -> None:
+        """Background task reading audio chunks from queue and playing them sequentially."""
+        try:
+            while True:
+                chunk = await self._audio_queue.get()
+                if chunk is None:
+                    self._audio_queue.task_done()
+                    break
+                try:
+                    await self._play_audio_chunk(chunk)
+                except Exception:
+                    pass
+                finally:
+                    self._audio_queue.task_done()
+        except asyncio.CancelledError:
+            pass
+
+    async def enqueue_audio(self, audio_data: bytes) -> None:
+        """Enqueues audio data into the background playback queue."""
+        if not audio_data:
+            return
+        self._ensure_playback_worker()
+        await self._audio_queue.put(audio_data)
+
+    async def enqueue_audio_chunk(self, audio_data: bytes) -> None:
+        """Alias for enqueue_audio."""
+        await self.enqueue_audio(audio_data)
+
+    async def wait_for_playback(self) -> None:
+        """Awaits completion of all currently enqueued playback items."""
+        if self._audio_queue is not None:
+            await self._audio_queue.join()
+
+    async def stop_playback(self) -> None:
+        """Immediately halts hardware playback and drains pending items from the queue."""
+        try:
+            import sounddevice as sd
+            sd.stop()
+        except Exception:
+            pass
+
+        if self._audio_queue is not None:
+            while not self._audio_queue.empty():
+                try:
+                    self._audio_queue.get_nowait()
+                    self._audio_queue.task_done()
+                except (asyncio.QueueEmpty, ValueError):
+                    break
+
+        if self._playback_task is not None and not self._playback_task.done():
+            self._playback_task.cancel()
+            try:
+                await self._playback_task
+            except (asyncio.CancelledError, Exception):
+                pass
+            self._playback_task = None
 
     async def _play_audio_chunk(self, audio_data: bytes) -> None:
         """Dispatches audio bytes to the configured playback handler or audio device."""
@@ -57,7 +123,12 @@ class VoicePipeline:
             loop = asyncio.get_running_loop()
 
             def _play():
-                arr = np.frombuffer(audio_data, dtype=np.int16)
+                data = audio_data
+                if len(data) % 2 != 0:
+                    data = data[:len(data) - (len(data) % 2)]
+                if not data:
+                    return
+                arr = np.frombuffer(data, dtype=np.int16)
                 sd.play(arr, samplerate=22050)
                 sd.wait()
 
@@ -110,31 +181,40 @@ class VoicePipeline:
         splitter = SentenceSplitter(min_clause_words=4)
         full_reply_buffer = []
 
-        async for chunk in self.gateway.stream_chat(conv_history):
-            if chunk.text_delta:
-                yield chunk.text_delta
-                full_reply_buffer.append(chunk.text_delta)
+        try:
+            async for chunk in self.gateway.stream_chat(conv_history):
+                if chunk.text_delta:
+                    yield chunk.text_delta
+                    full_reply_buffer.append(chunk.text_delta)
 
-                # Check if a sentence or clause completed
-                sentences = splitter.feed(chunk.text_delta)
-                for sentence in sentences:
-                    # Stream sentence or clause to TTS and play audio
-                    async for audio_chunk in self.tts.synthesize_stream(sentence):
-                        if audio_chunk:
-                            await self._play_audio_chunk(audio_chunk)
+                    # Check if a sentence or clause completed
+                    sentences = splitter.feed(chunk.text_delta)
+                    for sentence in sentences:
+                        # Stream sentence or clause to TTS and queue audio in background
+                        async for audio_chunk in self.tts.synthesize_stream(sentence):
+                            if audio_chunk:
+                                await self.enqueue_audio(audio_chunk)
 
-        # Flush any remaining text at end of stream
-        flushed = splitter.flush()
-        for sentence in flushed:
-            async for audio_chunk in self.tts.synthesize_stream(sentence):
-                if audio_chunk:
-                    await self._play_audio_chunk(audio_chunk)
+            # Flush any remaining text at end of stream
+            flushed = splitter.flush()
+            for sentence in flushed:
+                async for audio_chunk in self.tts.synthesize_stream(sentence):
+                    if audio_chunk:
+                        await self.enqueue_audio(audio_chunk)
 
-        final_reply = "".join(full_reply_buffer)
-        if final_reply:
-            conv_history.append(ChatMessage(role=Role.ASSISTANT, content=final_reply))
+            # Wait for queued audio playback to complete before finalizing turn
+            await self.wait_for_playback()
+
+            final_reply = "".join(full_reply_buffer)
+            if final_reply:
+                conv_history.append(ChatMessage(role=Role.ASSISTANT, content=final_reply))
+        except GeneratorExit:
+            # Caller closed generator early; halt playback
+            await self.stop_playback()
+            raise
 
     async def interrupt(self) -> None:
         """Barge-In: Immediately halts active speech output."""
         await self.tts.stop()
         self.capture.cancel()
+        await self.stop_playback()

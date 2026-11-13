@@ -80,5 +80,56 @@ def test_window_auto_scroll_range_changed(qapp):
     assert window._auto_scroll_enabled is True
 
 
+def test_ui_bridge_approval_requested_signal(qapp):
+    """UIBridge defines approval_requested signal that emits (req, future)."""
+    bridge = UIBridge()
+    received = []
+    bridge.approval_requested.connect(lambda req, fut: received.append((req, fut)))
+
+    dummy_req = {"tool": "run_shell"}
+    dummy_fut = object()
+    bridge.approval_requested.emit(dummy_req, dummy_fut)
+
+    assert len(received) == 1
+    assert received[0] == (dummy_req, dummy_fut)
+
+
+def test_streaming_chunk_respects_manual_scroll(qapp):
+    """Streaming tokens do not override manual user scrolling when reading history."""
+    window = MainWindow()
+    vsb = window.scroll_area.verticalScrollBar()
+    vsb.setRange(0, 1000)
+    vsb.setValue(200)
+
+    # User manually scrolled up
+    window._auto_scroll_enabled = False
+    window._scroll_to_bottom()
+    assert vsb.value() == 200
+
+    # Incoming streaming chunks should not force scrollbar to bottom
+    window._on_chunk("streamed token")
+    assert vsb.value() == 200
+
+    # When auto scroll is enabled, scrollbar moves to maximum
+    window._auto_scroll_enabled = True
+    window._scroll_to_bottom()
+    assert vsb.value() == vsb.maximum()
+
+
+def test_main_window_on_send(qapp):
+    """_on_send emits user_message_sent and clears input field."""
+    bridge = UIBridge()
+    window = MainWindow(bridge=bridge)
+    emitted = []
+    bridge.user_message_sent.connect(lambda text: emitted.append(text))
+
+    window.input_field.setText("Hello SHAMU")
+    window._on_send()
+
+    assert emitted == ["Hello SHAMU"]
+    assert window.input_field.text() == ""
+
+
+
 
 

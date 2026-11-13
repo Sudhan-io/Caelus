@@ -23,6 +23,7 @@ class UIBridge(QObject):
     chunk_received = Signal(str)
     status_updated = Signal(str)
     stream_finished = Signal()
+    approval_requested = Signal(object, object)
 
 
 class ChatCard(QFrame):
@@ -149,7 +150,6 @@ class MainWindow(QMainWindow):
         if not text:
             return
         self.input_field.clear()
-        self.add_user_message(text)
         self.bridge.user_message_sent.emit(text)
 
     def _on_ptt(self):
@@ -179,8 +179,9 @@ class MainWindow(QMainWindow):
         self.current_assistant_card = None
 
     def _scroll_to_bottom(self):
-        vsb = self.scroll_area.verticalScrollBar()
-        vsb.setValue(vsb.maximum())
+        if self._auto_scroll_enabled:
+            vsb = self.scroll_area.verticalScrollBar()
+            vsb.setValue(vsb.maximum())
 
     def _on_scroll_range_changed(self, min_val: int, max_val: int):
         """Smoothly track new content when auto-scroll is active."""

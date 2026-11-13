@@ -214,6 +214,7 @@ class ExecutionFirewall:
         # 3. Path Security Authorization
         mode = "read" if cap.tier == RegistryPermissionTier.TIER_1_READ_ONLY else "write"
         path_keys = cap.path_arg_names or (["path"] if "path" in arguments else [])
+        raw_paths = {k: str(arguments[k]) for k in path_keys if k in arguments and arguments[k] is not None}
         for k in path_keys:
             if k in arguments and arguments[k] is not None:
                 try:
@@ -282,6 +283,23 @@ class ExecutionFirewall:
         result: Any = None
 
         try:
+            # Re-authorize path immediately prior to file operations (post-approval in Step 5) to eliminate TOCTOU directory junction race conditions
+            for k in path_keys:
+                if k in arguments and arguments[k] is not None:
+                    targets_to_check = []
+                    if k in raw_paths:
+                        targets_to_check.append(raw_paths[k])
+                    if str(arguments[k]) not in targets_to_check:
+                        targets_to_check.append(str(arguments[k]))
+                    for p_to_check in targets_to_check:
+                        try:
+                            auth_path = self.path_guard.authorize_path(str(p_to_check), mode=mode)
+                            arguments[k] = str(auth_path)
+                        except PathSecurityViolationError as exc:
+                            raise PermissionDeniedError(
+                                f"Target path is outside approved workspace: {exc}"
+                            ) from exc
+
             if tool_name in self._custom_executors:
                 res = self._custom_executors[tool_name](arguments)
                 if hasattr(res, "__await__"):

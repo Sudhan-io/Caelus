@@ -14,9 +14,79 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-import keyring
+import sys
+import ctypes
+from ctypes import wintypes
+
+try:
+    import keyring
+except Exception:
+    keyring = None
+
 from shamu.protocols import ShamuError
 from shamu.security.tool_registry import PermissionTier
+
+class _DATA_BLOB(ctypes.Structure):
+    _fields_ = [
+        ("cbData", wintypes.DWORD),
+        ("pbData", ctypes.POINTER(ctypes.c_byte)),
+    ]
+
+
+def _dpapi_protect(data: bytes) -> bytes:
+    """Encrypts bytes using Windows DPAPI CryptProtectData."""
+    if sys.platform != "win32":
+        raise OSError("DPAPI is only supported on Windows.")
+
+    data_in = _DATA_BLOB()
+    data_in.cbData = len(data)
+    data_in.pbData = ctypes.cast(ctypes.create_string_buffer(data, len(data)), ctypes.POINTER(ctypes.c_byte))
+    data_out = _DATA_BLOB()
+
+    # dwFlags = 1: CRYPTPROTECT_UI_FORBIDDEN
+    res = ctypes.windll.crypt32.CryptProtectData(
+        ctypes.byref(data_in),
+        "shamu_master_key",
+        None,
+        None,
+        None,
+        1,
+        ctypes.byref(data_out),
+    )
+    if not res:
+        raise ctypes.WinError()
+    try:
+        return ctypes.string_at(data_out.pbData, data_out.cbData)
+    finally:
+        ctypes.windll.kernel32.LocalFree(data_out.pbData)
+
+
+def _dpapi_unprotect(data: bytes) -> bytes:
+    """Decrypts bytes using Windows DPAPI CryptUnprotectData."""
+    if sys.platform != "win32":
+        raise OSError("DPAPI is only supported on Windows.")
+
+    data_in = _DATA_BLOB()
+    data_in.cbData = len(data)
+    data_in.pbData = ctypes.cast(ctypes.create_string_buffer(data, len(data)), ctypes.POINTER(ctypes.c_byte))
+    data_out = _DATA_BLOB()
+
+    # dwFlags = 1: CRYPTPROTECT_UI_FORBIDDEN
+    res = ctypes.windll.crypt32.CryptUnprotectData(
+        ctypes.byref(data_in),
+        None,
+        None,
+        None,
+        None,
+        1,
+        ctypes.byref(data_out),
+    )
+    if not res:
+        raise ctypes.WinError()
+    try:
+        return ctypes.string_at(data_out.pbData, data_out.cbData)
+    finally:
+        ctypes.windll.kernel32.LocalFree(data_out.pbData)
 
 SENSITIVE_KEY_SUBSTRINGS = (
     "password",
@@ -122,6 +192,7 @@ class AuditLedger:
         checkpoint_path: Optional[Path] = None,
         master_key: Optional[bytes] = None,
         auto_verify: bool = True,
+        key_path: Optional[Path] = None,
     ) -> None:
         if log_path is None:
             base_dir = Path.home() / ".shamu" / "audit"
@@ -141,7 +212,8 @@ class AuditLedger:
             self.checkpoint_path = Path(checkpoint_path)
             self.checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
 
-        self.master_key = master_key or self.get_or_create_master_key()
+        self.key_path = Path(key_path) if key_path is not None else None
+        self.master_key = master_key or self.get_or_create_master_key(key_path=self.key_path)
         self.is_locked = False
         self._lock = threading.Lock()
         self._checkpoint_conn: Optional[sqlite3.Connection] = None
@@ -154,20 +226,51 @@ class AuditLedger:
             self.verify_integrity()
 
     @classmethod
-    def get_or_create_master_key(cls) -> bytes:
-        """Retrieve master key from Windows Credential Manager / DPAPI via keyring or generate one."""
-        try:
-            stored_hex = keyring.get_password(cls.KEYRING_SERVICE, cls.KEYRING_USERNAME)
-            if stored_hex:
-                return bytes.fromhex(stored_hex)
-        except Exception:
-            pass
+    def get_or_create_master_key(cls, key_path: Optional[Path] = None) -> bytes:
+        """Retrieve master key from Windows Credential Manager / DPAPI via keyring or fallback to DPAPI file."""
+        target_file = Path(key_path) if key_path is not None else (Path.home() / ".shamu" / "master.key")
 
+        # 1. Try keyring if available
+        if keyring is not None:
+            try:
+                stored_hex = keyring.get_password(cls.KEYRING_SERVICE, cls.KEYRING_USERNAME)
+                if stored_hex:
+                    return bytes.fromhex(stored_hex)
+            except Exception:
+                pass
+
+        # 2. Try loading from DPAPI-protected file .shamu/master.key
+        if target_file.exists():
+            try:
+                encrypted_data = target_file.read_bytes()
+                if encrypted_data:
+                    decrypted_key = _dpapi_unprotect(encrypted_data)
+                    if len(decrypted_key) == 32:
+                        return decrypted_key
+            except Exception:
+                pass
+
+        # 3. Generate a new 32-byte key
         new_key = secrets.token_bytes(32)
-        try:
-            keyring.set_password(cls.KEYRING_SERVICE, cls.KEYRING_USERNAME, new_key.hex())
-        except Exception:
-            pass
+
+        # 4. Try storing in keyring first
+        keyring_saved = False
+        if keyring is not None:
+            try:
+                keyring.set_password(cls.KEYRING_SERVICE, cls.KEYRING_USERNAME, new_key.hex())
+                keyring_saved = True
+            except Exception:
+                keyring_saved = False
+
+        # 5. If keyring fails or is unavailable, use Windows DPAPI via CryptProtectData to store
+        if not keyring_saved:
+            try:
+                target_file.parent.mkdir(parents=True, exist_ok=True)
+                encrypted_blob = _dpapi_protect(new_key)
+                target_file.write_bytes(encrypted_blob)
+            except Exception:
+                pass
+
         return new_key
 
     def _get_checkpoint_conn(self) -> sqlite3.Connection:

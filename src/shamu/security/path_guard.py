@@ -8,7 +8,7 @@ from typing import List, Optional
 from shamu.protocols import ShamuError
 
 # Windows reserved DOS device names (case-insensitive, with or without extension)
-DOS_DEVICE_RE = re.compile(r"^(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[0-9]|LPT[0-9])(\..*)?$", re.IGNORECASE)
+DOS_DEVICE_RE = re.compile(r"^(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|CLOCK\$|COM[0-9]|LPT[0-9])(\..*)?$", re.IGNORECASE)
 
 
 class PathSecurityViolationError(ShamuError):

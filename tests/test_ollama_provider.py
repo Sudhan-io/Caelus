@@ -2,7 +2,7 @@ import json
 import pytest
 import httpx
 from shamu.types import ChatMessage, Role, ToolDefinition
-from shamu.protocols import ProviderUnavailableError, ContextWindowExceededError
+from shamu.protocols import ProviderUnavailableError, ContextWindowExceededError, ShamuError
 from shamu.gateway.ollama_provider import OllamaProvider
 
 
@@ -267,6 +267,163 @@ async def test_ollama_connection_pool_reuse():
     await provider.aclose()
     assert provider._client is None
     assert client_instance.is_closed is True
+
+
+@pytest.mark.asyncio
+async def test_ollama_empty_choices_sse_chunk(monkeypatch):
+    """SSE chunk with empty choices list must not raise IndexError and must continue."""
+    lines = [
+        b'data: {"choices": []}\n\n',
+        b'data: {"choices":[{"delta":{"content":"Recovered"},"finish_reason":"stop"}]}\n\n',
+        b'data: [DONE]\n\n',
+    ]
+
+    class MockStreamResponse:
+        status_code = 200
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, exc_type, exc_val, exc_tb):
+            pass
+        async def aiter_lines(self):
+            for l in lines:
+                yield l.decode("utf-8")
+
+    class MockAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, exc_type, exc_val, exc_tb):
+            pass
+        def stream(self, method, url, **kwargs):
+            return MockStreamResponse()
+
+    monkeypatch.setattr(httpx, "AsyncClient", MockAsyncClient)
+
+    provider = OllamaProvider()
+    chunks = []
+    async for chunk in provider.stream_chat([ChatMessage(role=Role.USER, content="Hi")]):
+        chunks.append(chunk)
+
+    text = "".join(c.text_delta for c in chunks)
+    assert text == "Recovered"
+
+
+@pytest.mark.asyncio
+async def test_ollama_mid_stream_rate_limit_error(monkeypatch):
+    """SSE mid-stream error with 429 raises ProviderUnavailableError."""
+    lines = [
+        b'data: {"choices":[{"delta":{"content":"Start..."},"finish_reason":null}]}\n\n',
+        b'data: {"error":{"code": 429, "message": "Too many requests"}}\n\n',
+    ]
+
+    class MockStreamResponse:
+        status_code = 200
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, exc_type, exc_val, exc_tb):
+            pass
+        async def aiter_lines(self):
+            for l in lines:
+                yield l.decode("utf-8")
+
+    class MockAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, exc_type, exc_val, exc_tb):
+            pass
+        def stream(self, method, url, **kwargs):
+            return MockStreamResponse()
+
+    monkeypatch.setattr(httpx, "AsyncClient", MockAsyncClient)
+
+    provider = OllamaProvider()
+    with pytest.raises(ProviderUnavailableError) as exc_info:
+        async for _ in provider.stream_chat([ChatMessage(role=Role.USER, content="Hi")]):
+            pass
+
+    assert exc_info.value.provider == "ollama"
+    assert "rate limit" in str(exc_info.value).lower() or "429" in str(exc_info.value)
+
+
+@pytest.mark.asyncio
+async def test_ollama_mid_stream_generic_error(monkeypatch):
+    """SSE mid-stream error without 429 raises ShamuError."""
+    lines = [
+        b'data: {"error":{"message": "Internal processing failure", "code": 500}}\n\n',
+    ]
+
+    class MockStreamResponse:
+        status_code = 200
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, exc_type, exc_val, exc_tb):
+            pass
+        async def aiter_lines(self):
+            for l in lines:
+                yield l.decode("utf-8")
+
+    class MockAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, exc_type, exc_val, exc_tb):
+            pass
+        def stream(self, method, url, **kwargs):
+            return MockStreamResponse()
+
+    monkeypatch.setattr(httpx, "AsyncClient", MockAsyncClient)
+
+    provider = OllamaProvider()
+    with pytest.raises(ShamuError) as exc_info:
+        async for _ in provider.stream_chat([ChatMessage(role=Role.USER, content="Hi")]):
+            pass
+
+    assert not isinstance(exc_info.value, ProviderUnavailableError)
+    assert "mid-stream error" in str(exc_info.value)
+
+
+@pytest.mark.asyncio
+async def test_ollama_transport_and_http_errors_wrapped(monkeypatch):
+    """TransportError, ProtocolError, HTTPError during streaming must wrap to ProviderUnavailableError."""
+    errors_to_test = [
+        httpx.RemoteProtocolError("connection closed abruptly"),
+        httpx.TransportError("transport failure"),
+        httpx.HTTPError("generic http error"),
+    ]
+
+    for err in errors_to_test:
+        class MockFailingStreamResponse:
+            status_code = 200
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, exc_type, exc_val, exc_tb):
+                pass
+            async def aiter_lines(self):
+                raise err
+                yield ""
+
+        class MockClient:
+            def __init__(self, *args, **kwargs):
+                pass
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, exc_type, exc_val, exc_tb):
+                pass
+            def stream(self, method, url, **kwargs):
+                return MockFailingStreamResponse()
+
+        monkeypatch.setattr(httpx, "AsyncClient", MockClient)
+
+        provider = OllamaProvider()
+        with pytest.raises(ProviderUnavailableError) as exc_info:
+            async for _ in provider.stream_chat([ChatMessage(role=Role.USER, content="Hi")]):
+                pass
+        assert exc_info.value.provider == "ollama"
+
 
 
 
