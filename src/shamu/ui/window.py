@@ -24,6 +24,8 @@ class UIBridge(QObject):
     status_updated = Signal(str)
     stream_finished = Signal()
     approval_requested = Signal(object, object)
+    turn_reset = Signal()
+    clear_partial = Signal()
 
 
 class ChatCard(QFrame):
@@ -76,6 +78,17 @@ class ChatCard(QFrame):
         if hasattr(self, "_render_timer") and self._render_timer.isActive():
             self._render_timer.stop()
         self._render_markdown()
+
+    def clear_text(self):
+        """Immediately reset all accumulated and rendered text (e.g. on provider failover)."""
+        if hasattr(self, "_render_timer") and self._render_timer.isActive():
+            self._render_timer.stop()
+        self._raw_text = ""
+        self._pending_markdown = False
+        if hasattr(self.label, "setMarkdown"):
+            self.label.setMarkdown("")
+        else:
+            self.label.setText("")
 
     def finalize(self):
         """Finalize card display when streaming finishes."""
@@ -164,6 +177,8 @@ class MainWindow(QMainWindow):
         self.bridge.chunk_received.connect(self._on_chunk)
         self.bridge.status_updated.connect(self._on_status)
         self.bridge.stream_finished.connect(self._on_stream_finished)
+        self.bridge.turn_reset.connect(self._on_turn_reset)
+        self.bridge.clear_partial.connect(self.clear_partial)
 
     def _toggle_always_on_top(self, checked: bool):
         flags = self.windowFlags()
@@ -208,6 +223,15 @@ class MainWindow(QMainWindow):
         if self.current_assistant_card is not None:
             self.current_assistant_card.finalize()
         self.current_assistant_card = None
+
+    def clear_partial(self):
+        """Clears any partial tokens rendered in the current assistant card."""
+        if self.current_assistant_card is not None:
+            self.current_assistant_card.clear_text()
+
+    def _on_turn_reset(self):
+        """Handles mid-stream failover turn reset by clearing partial text."""
+        self.clear_partial()
 
     def connect_hotkey(self, hotkey_listener: Any):
         """Connect hotkey listener to notify the user of registration errors."""

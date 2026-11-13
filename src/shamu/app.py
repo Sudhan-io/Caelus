@@ -87,6 +87,8 @@ class AgentWorker(QThread):
         super().__init__(parent)
         self.gateway = gateway
         self.bridge = bridge
+        if hasattr(self.gateway, "ui_bridge") and getattr(self.gateway, "ui_bridge", None) is None:
+            self.gateway.ui_bridge = self.bridge
         self.firewall = firewall or ExecutionFirewall()
         self.voice_pipeline = voice_pipeline
         self.retriever = retriever
@@ -199,6 +201,12 @@ class AgentWorker(QThread):
                 async for chunk in self.gateway.stream_chat(self.history, tools=tools):
                     if chunk.reset_turn:
                         full_reply.clear()
+                        completed_tool_calls.clear()
+                        current_streaming_call = None
+                        if hasattr(self.bridge, "turn_reset"):
+                            self.bridge.turn_reset.emit()
+                        if hasattr(self.bridge, "clear_partial"):
+                            self.bridge.clear_partial.emit()
 
                     if chunk.text_delta:
                         self.bridge.chunk_received.emit(chunk.text_delta)

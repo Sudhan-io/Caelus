@@ -509,6 +509,7 @@ class WindowsProcessGuard:
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True) if sys.platform == "win32" else None
 
         t0 = time.perf_counter()
+        proc = None
         try:
             proc = await asyncio.create_subprocess_exec(
                 str(validated_exe),
@@ -540,6 +541,16 @@ class WindowsProcessGuard:
                         proc.kill()
                     except Exception:
                         pass
+                    try:
+                        await asyncio.wait_for(proc.wait(), timeout=1.0)
+                    except Exception:
+                        pass
+                    if hasattr(proc, "_transport") and proc._transport:
+                        try:
+                            proc._transport.close()
+                        except Exception:
+                            pass
+                    await asyncio.sleep(0.01)
                     raise ShamuError("Failed to create or assign Windows Job Object: could not assign process.")
 
                 # Resume the suspended process now that it is securely bounded by the Job Object
@@ -548,6 +559,16 @@ class WindowsProcessGuard:
                         proc.kill()
                     except Exception:
                         pass
+                    try:
+                        await asyncio.wait_for(proc.wait(), timeout=1.0)
+                    except Exception:
+                        pass
+                    if hasattr(proc, "_transport") and proc._transport:
+                        try:
+                            proc._transport.close()
+                        except Exception:
+                            pass
+                    await asyncio.sleep(0.01)
                     raise ShamuError("Failed to resume suspended child process after Job Object assignment.")
 
             input_bytes = stdin_input.encode("utf-8") if stdin_input is not None else None
@@ -565,6 +586,16 @@ class WindowsProcessGuard:
                     proc.kill()
                 except ProcessLookupError:
                     pass
+                try:
+                    await asyncio.wait_for(proc.wait(), timeout=1.0)
+                except Exception:
+                    pass
+                if hasattr(proc, "_transport") and proc._transport:
+                    try:
+                        proc._transport.close()
+                    except Exception:
+                        pass
+                await asyncio.sleep(0.01)
                 return ProcessResult(
                     exit_code=-1,
                     stdout="",
@@ -599,6 +630,21 @@ class WindowsProcessGuard:
                 truncated=truncated,
             )
         finally:
+            if proc is not None and proc.returncode is None:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+                try:
+                    await asyncio.wait_for(proc.wait(), timeout=1.0)
+                except Exception:
+                    pass
+                if hasattr(proc, "_transport") and proc._transport:
+                    try:
+                        proc._transport.close()
+                    except Exception:
+                        pass
+                await asyncio.sleep(0.01)
             if kernel32 and job_handle:
                 kernel32.CloseHandle(job_handle)
 

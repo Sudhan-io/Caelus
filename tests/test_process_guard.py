@@ -1,9 +1,17 @@
+import asyncio
 import os
 import sys
 import pytest
 from pathlib import Path
 from shamu.security.process_guard import WindowsProcessGuard, ProcessResult
 from shamu.protocols import PermissionDeniedError, ShamuError
+
+
+@pytest.fixture(autouse=True)
+async def reap_transports():
+    yield
+    # Give Windows ProactorEventLoop time to reap pipe callbacks before closing loop
+    await asyncio.sleep(0.01)
 
 
 @pytest.fixture

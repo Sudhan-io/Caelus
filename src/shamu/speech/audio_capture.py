@@ -1,16 +1,32 @@
 """Push-to-Talk 16kHz audio capture with thread-safe ring buffers and pre-speech buffering."""
 
+import atexit
 import asyncio
 import collections
 import logging
 import math
 import threading
+import weakref
 from typing import AsyncIterator, List, Optional
 import numpy as np
 from shamu.protocols import AudioCapture, AudioDeviceError
 from shamu.speech.vad import VoiceActivityDetector, VADState
 
 logger = logging.getLogger(__name__)
+
+_active_captures = weakref.WeakSet()
+
+
+def _cleanup_all_captures() -> None:
+    """Closes all active audio capture streams deterministically upon process exit."""
+    for cap in list(_active_captures):
+        try:
+            cap.close()
+        except Exception:
+            pass
+
+
+atexit.register(_cleanup_all_captures)
 
 
 class PushToTalkCapture(AudioCapture):
@@ -36,6 +52,8 @@ class PushToTalkCapture(AudioCapture):
         self.vad = vad
         self._chunk_queue: Optional[asyncio.Queue] = None
         self._loop: Optional[asyncio.AbstractEventLoop] = None
+
+        _active_captures.add(self)
 
         if auto_start_stream:
             try:
@@ -157,13 +175,31 @@ class PushToTalkCapture(AudioCapture):
     def close(self) -> None:
         """Stops and closes the persistent microphone stream."""
         self.cancel()
-        if self._stream is not None:
-            try:
-                self._stream.stop()
-                self._stream.close()
-            except Exception:
-                pass
+        with self._lock:
+            _active_captures.discard(self)
+            stream = self._stream
             self._stream = None
+            if stream is not None:
+                try:
+                    stream.stop()
+                except Exception:
+                    pass
+                try:
+                    stream.close()
+                except Exception:
+                    pass
+
+    def __enter__(self) -> "PushToTalkCapture":
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb) -> None:
+        self.close()
+
+    async def __aenter__(self) -> "PushToTalkCapture":
+        return self
+
+    async def __aexit__(self, exc_type, exc_val, exc_tb) -> None:
+        self.close()
 
     def __del__(self):
         try:

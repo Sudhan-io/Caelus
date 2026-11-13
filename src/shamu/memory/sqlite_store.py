@@ -24,65 +24,84 @@ class SQLiteMemoryStore:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
 
-        self._conn = sqlite3.connect(
-            str(self.db_path),
-            check_same_thread=False,
-            isolation_level=None,  # Autocommit mode with explicit transactions
-        )
-        self._conn.row_factory = sqlite3.Row
-
         self._fts_available = False
         self._write_count = 0
         self._checkpoint_interval = 50
+        self._conn: Optional[sqlite3.Connection] = self._open_connection()
         self._init_db()
+
+    def _open_connection(self) -> sqlite3.Connection:
+        """Opens a SQLite connection configured with busy_timeout=30000 and WAL journal mode."""
+        conn = sqlite3.connect(
+            str(self.db_path),
+            timeout=30.0,
+            check_same_thread=False,
+            isolation_level=None,  # Autocommit mode with explicit transactions
+        )
+        conn.row_factory = sqlite3.Row
+        cur = conn.cursor()
+        try:
+            cur.execute("PRAGMA busy_timeout = 30000;")
+            cur.execute("PRAGMA journal_mode = WAL;")
+            cur.execute("PRAGMA synchronous = NORMAL;")
+            cur.execute("PRAGMA foreign_keys = ON;")
+        finally:
+            cur.close()
+        return conn
 
     def _init_db(self) -> None:
         """Initializes tables, PRAGMAs, and FTS5 virtual tables."""
         with self._lock:
+            if self._conn is None:
+                raise RuntimeError("Database connection is closed.")
             cur = self._conn.cursor()
-            cur.execute("PRAGMA journal_mode = WAL;")
-            cur.execute("PRAGMA synchronous = NORMAL;")
-            cur.execute("PRAGMA foreign_keys = ON;")
+            try:
+                cur.execute("PRAGMA busy_timeout = 30000;")
+                cur.execute("PRAGMA journal_mode = WAL;")
+                cur.execute("PRAGMA synchronous = NORMAL;")
+                cur.execute("PRAGMA foreign_keys = ON;")
 
-            # Base memories table
-            cur.execute("""
-                CREATE TABLE IF NOT EXISTS memories (
-                    id TEXT PRIMARY KEY,
-                    content TEXT NOT NULL,
-                    source TEXT NOT NULL,
-                    category TEXT NOT NULL,
-                    metadata TEXT NOT NULL,
-                    created_at REAL NOT NULL
-                );
-            """)
+                # Base memories table
+                cur.execute("""
+                    CREATE TABLE IF NOT EXISTS memories (
+                        id TEXT PRIMARY KEY,
+                        content TEXT NOT NULL,
+                        source TEXT NOT NULL,
+                        category TEXT NOT NULL,
+                        metadata TEXT NOT NULL,
+                        created_at REAL NOT NULL
+                    );
+                """)
 
-            # Embeddings storage table
-            cur.execute("""
-                CREATE TABLE IF NOT EXISTS embeddings (
-                    memory_id TEXT PRIMARY KEY REFERENCES memories(id) ON DELETE CASCADE,
-                    vector BLOB NOT NULL,
-                    dims INTEGER NOT NULL
-                );
-            """)
+                # Embeddings storage table
+                cur.execute("""
+                    CREATE TABLE IF NOT EXISTS embeddings (
+                        memory_id TEXT PRIMARY KEY REFERENCES memories(id) ON DELETE CASCADE,
+                        vector BLOB NOT NULL,
+                        dims INTEGER NOT NULL
+                    );
+                """)
 
-            # Check FTS5 availability
-            if self.config.fts_enabled:
-                try:
-                    cur.execute("CREATE VIRTUAL TABLE IF NOT EXISTS _test_fts USING fts5(txt);")
-                    cur.execute("DROP TABLE _test_fts;")
-                    # FTS5 works; create memories_fts virtual table
-                    cur.execute("""
-                        CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
-                            id UNINDEXED,
-                            content,
-                            tokenize='porter unicode61'
-                        );
-                    """)
-                    self._fts_available = True
-                except sqlite3.OperationalError:
+                # Check FTS5 availability
+                if self.config.fts_enabled:
+                    try:
+                        cur.execute("CREATE VIRTUAL TABLE IF NOT EXISTS _test_fts USING fts5(txt);")
+                        cur.execute("DROP TABLE _test_fts;")
+                        # FTS5 works; create memories_fts virtual table
+                        cur.execute("""
+                            CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
+                                id UNINDEXED,
+                                content,
+                                tokenize='porter unicode61'
+                            );
+                        """)
+                        self._fts_available = True
+                    except sqlite3.OperationalError:
+                        self._fts_available = False
+                else:
                     self._fts_available = False
-            else:
-                self._fts_available = False
+            finally:
+                cur.close()
 
     def is_fts_available(self) -> bool:
         """Returns True if FTS5 is active and available."""
@@ -113,9 +132,11 @@ class SQLiteMemoryStore:
     def _sync_store(self, record: MemoryRecord, embedding: Optional[List[float]] = None) -> str:
         metadata_str = json.dumps(record.metadata, ensure_ascii=False)
         with self._lock:
+            if self._conn is None:
+                raise RuntimeError("Database connection is closed.")
             cur = self._conn.cursor()
-            cur.execute("BEGIN IMMEDIATE;")
             try:
+                cur.execute("BEGIN IMMEDIATE;")
                 cur.execute(
                     """
                     INSERT INTO memories (id, content, source, category, metadata, created_at)
@@ -155,8 +176,13 @@ class SQLiteMemoryStore:
                 if self._write_count >= self._checkpoint_interval:
                     self._sync_checkpoint()
             except Exception:
-                cur.execute("ROLLBACK;")
+                try:
+                    cur.execute("ROLLBACK;")
+                except Exception:
+                    pass
                 raise
+            finally:
+                cur.close()
         return record.id
 
     async def store_batch(self, records: List[Any]) -> None:
@@ -167,9 +193,11 @@ class SQLiteMemoryStore:
         if not records:
             return
         with self._lock:
+            if self._conn is None:
+                raise RuntimeError("Database connection is closed.")
             cur = self._conn.cursor()
-            cur.execute("BEGIN IMMEDIATE;")
             try:
+                cur.execute("BEGIN IMMEDIATE;")
                 for item in records:
                     if isinstance(item, tuple):
                         record, embedding = item
@@ -215,8 +243,13 @@ class SQLiteMemoryStore:
                 if self._write_count >= self._checkpoint_interval:
                     self._sync_checkpoint()
             except Exception:
-                cur.execute("ROLLBACK;")
+                try:
+                    cur.execute("ROLLBACK;")
+                except Exception:
+                    pass
                 raise
+            finally:
+                cur.close()
 
     async def get(self, record_id: str) -> Optional[MemoryRecord]:
         """Retrieves a memory record by ID."""
@@ -224,22 +257,27 @@ class SQLiteMemoryStore:
 
     def _sync_get(self, record_id: str) -> Optional[MemoryRecord]:
         with self._lock:
+            if self._conn is None:
+                raise RuntimeError("Database connection is closed.")
             cur = self._conn.cursor()
-            cur.execute(
-                "SELECT id, content, source, category, metadata, created_at FROM memories WHERE id = ?;",
-                (record_id,),
-            )
-            row = cur.fetchone()
-            if not row:
-                return None
-            return MemoryRecord(
-                id=row["id"],
-                content=row["content"],
-                source=row["source"],
-                category=row["category"],
-                metadata=json.loads(row["metadata"]),
-                created_at=row["created_at"],
-            )
+            try:
+                cur.execute(
+                    "SELECT id, content, source, category, metadata, created_at FROM memories WHERE id = ?;",
+                    (record_id,),
+                )
+                row = cur.fetchone()
+                if not row:
+                    return None
+                return MemoryRecord(
+                    id=row["id"],
+                    content=row["content"],
+                    source=row["source"],
+                    category=row["category"],
+                    metadata=json.loads(row["metadata"]),
+                    created_at=row["created_at"],
+                )
+            finally:
+                cur.close()
 
     async def delete(self, record_id: str) -> bool:
         """Deletes a memory record and any associated embedding."""
@@ -247,9 +285,11 @@ class SQLiteMemoryStore:
 
     def _sync_delete(self, record_id: str) -> bool:
         with self._lock:
+            if self._conn is None:
+                raise RuntimeError("Database connection is closed.")
             cur = self._conn.cursor()
-            cur.execute("BEGIN IMMEDIATE;")
             try:
+                cur.execute("BEGIN IMMEDIATE;")
                 cur.execute("DELETE FROM memories WHERE id = ?;", (record_id,))
                 changes = cur.rowcount
                 if self._fts_available:
@@ -262,8 +302,13 @@ class SQLiteMemoryStore:
                         self._sync_checkpoint()
                 return changes > 0
             except Exception:
-                cur.execute("ROLLBACK;")
+                try:
+                    cur.execute("ROLLBACK;")
+                except Exception:
+                    pass
                 raise
+            finally:
+                cur.close()
 
     async def search_lexical(self, query: str, limit: int = 10) -> List[MemoryRecord]:
         """Searches memories using BM25 ranking via FTS5, falling back to LIKE if unavailable."""
@@ -281,6 +326,8 @@ class SQLiteMemoryStore:
             return []
 
         with self._lock:
+            if self._conn is None:
+                raise RuntimeError("Database connection is closed.")
             cur = self._conn.cursor()
             # SQLite bm25() returns negative values where lower is better match.
             # We negate it so higher positive score is better match.
@@ -301,6 +348,8 @@ class SQLiteMemoryStore:
             except sqlite3.OperationalError:
                 # Fallback to LIKE if FTS query syntax still fails
                 return self._sync_fallback_search(query, limit)
+            finally:
+                cur.close()
 
             results: List[MemoryRecord] = []
             for row in rows:
@@ -324,18 +373,24 @@ class SQLiteMemoryStore:
 
         pattern = f"%{tokens[0]}%"
         with self._lock:
+            if self._conn is None:
+                raise RuntimeError("Database connection is closed.")
             cur = self._conn.cursor()
-            cur.execute(
-                """
-                SELECT id, content, source, category, metadata, created_at
-                FROM memories
-                WHERE content LIKE ?
-                ORDER BY created_at DESC
-                LIMIT ?;
-                """,
-                (pattern, limit),
-            )
-            rows = cur.fetchall()
+            try:
+                cur.execute(
+                    """
+                    SELECT id, content, source, category, metadata, created_at
+                    FROM memories
+                    WHERE content LIKE ?
+                    ORDER BY created_at DESC
+                    LIMIT ?;
+                    """,
+                    (pattern, limit),
+                )
+                rows = cur.fetchall()
+            finally:
+                cur.close()
+
             results = []
             for row in rows:
                 results.append(
@@ -364,9 +419,14 @@ class SQLiteMemoryStore:
             return []
 
         with self._lock:
+            if self._conn is None:
+                raise RuntimeError("Database connection is closed.")
             cur = self._conn.cursor()
-            cur.execute("SELECT memory_id, vector, dims FROM embeddings;")
-            rows = cur.fetchall()
+            try:
+                cur.execute("SELECT memory_id, vector, dims FROM embeddings;")
+                rows = cur.fetchall()
+            finally:
+                cur.close()
 
             valid_rows = [r for r in rows if r["dims"] == len(query_vector)]
             if not valid_rows:
@@ -417,9 +477,14 @@ class SQLiteMemoryStore:
 
     def _sync_get_all(self) -> List[MemoryRecord]:
         with self._lock:
+            if self._conn is None:
+                raise RuntimeError("Database connection is closed.")
             cur = self._conn.cursor()
-            cur.execute("SELECT id, content, source, category, metadata, created_at FROM memories ORDER BY created_at ASC;")
-            rows = cur.fetchall()
+            try:
+                cur.execute("SELECT id, content, source, category, metadata, created_at FROM memories ORDER BY created_at ASC;")
+                rows = cur.fetchall()
+            finally:
+                cur.close()
             return [
                 MemoryRecord(
                     id=row["id"],
@@ -432,30 +497,55 @@ class SQLiteMemoryStore:
                 for row in rows
             ]
 
-    def checkpoint(self) -> None:
-        """Executes a passive WAL checkpoint (PRAGMA wal_checkpoint(PASSIVE))."""
-        self._sync_checkpoint()
+    def checkpoint(self, mode: str = "PASSIVE") -> None:
+        """Executes a WAL checkpoint (PRAGMA wal_checkpoint(PASSIVE))."""
+        self._sync_checkpoint(mode=mode)
 
-    def _sync_checkpoint(self) -> None:
+    def _sync_checkpoint(self, mode: str = "PASSIVE") -> None:
         with self._lock:
-            if self._conn:
+            if self._conn is not None:
+                cur = None
                 try:
                     cur = self._conn.cursor()
-                    cur.execute("PRAGMA wal_checkpoint(PASSIVE);")
+                    cur.execute(f"PRAGMA wal_checkpoint({mode});")
+                    cur.fetchall()
                     self._write_count = 0
                 except Exception:
                     pass
+                finally:
+                    if cur is not None:
+                        try:
+                            cur.close()
+                        except Exception:
+                            pass
 
     def close(self) -> None:
         """Closes the underlying SQLite connection after running a WAL checkpoint."""
         with self._lock:
-            if self._conn:
+            if self._conn is not None:
                 try:
-                    self._sync_checkpoint()
+                    try:
+                        self._sync_checkpoint(mode="TRUNCATE")
+                    except Exception:
+                        self._sync_checkpoint(mode="PASSIVE")
                 except Exception:
                     pass
                 try:
                     self._conn.close()
                 except Exception:
                     pass
-                self._conn = None
+                finally:
+                    self._conn = None
+
+    def __enter__(self) -> "SQLiteMemoryStore":
+        return self
+
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
+        self.close()
+
+    def __del__(self) -> None:
+        try:
+            if hasattr(self, "_conn") and self._conn is not None:
+                self.close()
+        except Exception:
+            pass

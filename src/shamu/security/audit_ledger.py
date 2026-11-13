@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import atexit
 import hashlib
 import hmac
 import json
@@ -9,6 +10,7 @@ import re
 import secrets
 import sqlite3
 import threading
+import weakref
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -25,6 +27,20 @@ except Exception:
 
 from shamu.protocols import ShamuError
 from shamu.security.tool_registry import PermissionTier
+
+_active_ledgers = weakref.WeakSet()
+
+
+def _cleanup_all_ledgers() -> None:
+    """Closes all active audit ledger checkpoint connections deterministically upon process exit."""
+    for ledger in list(_active_ledgers):
+        try:
+            ledger.close()
+        except Exception:
+            pass
+
+
+atexit.register(_cleanup_all_ledgers)
 
 class _DATA_BLOB(ctypes.Structure):
     _fields_ = [
@@ -219,6 +235,8 @@ class AuditLedger:
         self._checkpoint_conn: Optional[sqlite3.Connection] = None
         self._last_record_cache: Optional[Tuple[int, str]] = None
 
+        _active_ledgers.add(self)
+
         self._init_checkpoint_db()
 
         # SEC-06: Automatically verify ledger integrity on startup
@@ -281,22 +299,28 @@ class AuditLedger:
             self._checkpoint_conn = sqlite3.connect(self.checkpoint_path, check_same_thread=False)
             self._checkpoint_conn.execute("PRAGMA journal_mode=WAL;")
             self._checkpoint_conn.execute("PRAGMA synchronous=NORMAL;")
+            self._checkpoint_conn.execute("PRAGMA busy_timeout=30000;")
         return self._checkpoint_conn
 
     def _init_checkpoint_db(self) -> None:
         """Ensure the secondary checkpoint table exists."""
-        conn = self._get_checkpoint_conn()
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS audit_checkpoints (
-                id INTEGER PRIMARY KEY CHECK (id = 1),
-                sequence_id INTEGER NOT NULL,
-                current_hash TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            )
-            """
-        )
-        conn.commit()
+        with self._lock:
+            conn = self._get_checkpoint_conn()
+            cursor = conn.cursor()
+            try:
+                cursor.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS audit_checkpoints (
+                        id INTEGER PRIMARY KEY CHECK (id = 1),
+                        sequence_id INTEGER NOT NULL,
+                        current_hash TEXT NOT NULL,
+                        updated_at TEXT NOT NULL
+                    )
+                    """
+                )
+                conn.commit()
+            finally:
+                cursor.close()
 
     def _get_tail_checkpoint(self) -> Optional[Tuple[int, str]]:
         """Get the last recorded checkpoint (sequence_id, current_hash)."""
@@ -305,11 +329,14 @@ class AuditLedger:
         try:
             conn = self._get_checkpoint_conn()
             cursor = conn.cursor()
-            cursor.execute("SELECT sequence_id, current_hash FROM audit_checkpoints WHERE id = 1")
-            row = cursor.fetchone()
-            if row:
-                return int(row[0]), str(row[1])
-            return None
+            try:
+                cursor.execute("SELECT sequence_id, current_hash FROM audit_checkpoints WHERE id = 1")
+                row = cursor.fetchone()
+                if row:
+                    return int(row[0]), str(row[1])
+                return None
+            finally:
+                cursor.close()
         except Exception:
             return None
 
@@ -317,27 +344,39 @@ class AuditLedger:
         """Update the secondary checkpoint store with the latest sequence and hash."""
         now_str = datetime.now(timezone.utc).isoformat()
         conn = self._get_checkpoint_conn()
-        conn.execute(
-            """
-            INSERT INTO audit_checkpoints (id, sequence_id, current_hash, updated_at)
-            VALUES (1, ?, ?, ?)
-            ON CONFLICT(id) DO UPDATE SET
-                sequence_id = excluded.sequence_id,
-                current_hash = excluded.current_hash,
-                updated_at = excluded.updated_at
-            """,
-            (sequence_id, current_hash, now_str),
-        )
-        conn.commit()
+        cursor = conn.cursor()
+        try:
+            cursor.execute(
+                """
+                INSERT INTO audit_checkpoints (id, sequence_id, current_hash, updated_at)
+                VALUES (1, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    sequence_id = excluded.sequence_id,
+                    current_hash = excluded.current_hash,
+                    updated_at = excluded.updated_at
+                """,
+                (sequence_id, current_hash, now_str),
+            )
+            conn.commit()
+        finally:
+            cursor.close()
 
     def close(self) -> None:
         """Closes secondary checkpoint connection if open."""
-        if self._checkpoint_conn is not None:
-            try:
-                self._checkpoint_conn.close()
-            except Exception:
-                pass
-            self._checkpoint_conn = None
+        with self._lock:
+            _active_ledgers.discard(self)
+            if self._checkpoint_conn is not None:
+                try:
+                    self._checkpoint_conn.close()
+                except Exception:
+                    pass
+                self._checkpoint_conn = None
+
+    def __enter__(self) -> "AuditLedger":
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb) -> None:
+        self.close()
 
     def __del__(self) -> None:
         self.close()

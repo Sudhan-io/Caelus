@@ -195,6 +195,8 @@ class ShamuREPL:
                     async for chunk in self.gateway.stream_chat(self.history, tools=tools):
                         if chunk.reset_turn:
                             response_chunks.clear()
+                            completed_tool_calls.clear()
+                            current_streaming_call = None
 
                         if chunk.text_delta:
                             self.console.print(chunk.text_delta, end="", highlight=False)
@@ -452,6 +454,8 @@ async def async_main(args: Optional[argparse.Namespace] = None):
                 async for chunk in gateway.stream_chat(history, tools=tools):
                     if chunk.reset_turn:
                         response_chunks.clear()
+                        completed_tool_calls.clear()
+                        current_streaming_call = None
 
                     if chunk.text_delta:
                         console.print(chunk.text_delta, end="", highlight=False)
