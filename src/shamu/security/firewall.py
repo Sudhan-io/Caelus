@@ -85,10 +85,12 @@ class ExecutionFirewall:
 
         if audit_ledger is None:
             audit_dir = self.workspace_root / ".shamu" / "audit"
+            cp_dir = self.workspace_root / ".shamu" / "checkpoints"
             audit_dir.mkdir(parents=True, exist_ok=True)
+            cp_dir.mkdir(parents=True, exist_ok=True)
             self.audit_ledger = AuditLedger(
                 log_path=audit_dir / "audit.jsonl",
-                checkpoint_path=audit_dir / "checkpoints.db",
+                checkpoint_path=cp_dir / "checkpoints.db",
             )
         else:
             self.audit_ledger = audit_ledger

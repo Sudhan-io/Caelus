@@ -132,8 +132,11 @@ class AuditLedger:
             self.log_path.parent.mkdir(parents=True, exist_ok=True)
 
         if checkpoint_path is None:
-            base_dir = self.log_path.parent
+            # SEC-10: Store checkpoints in a segregated secondary directory from the append log
+            # to protect against co-located directory deletion and rollback attacks.
+            base_dir = self.log_path.parent.parent / "checkpoints" if self.log_path.parent.name == "audit" else self.log_path.parent
             self.checkpoint_path = base_dir / "checkpoints.db"
+            self.checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
         else:
             self.checkpoint_path = Path(checkpoint_path)
             self.checkpoint_path.parent.mkdir(parents=True, exist_ok=True)

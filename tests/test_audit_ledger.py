@@ -373,3 +373,15 @@ def test_sensitive_argument_sanitization(tmp_path: Path):
         ledger.close()
 
 
+def test_audit_checkpoint_directory_segregation(tmp_path: Path):
+    """SEC-10: Checkpoints should default to a segregated secondary directory from the audit log."""
+    log_file = tmp_path / "audit" / "audit.jsonl"
+    ledger = AuditLedger(log_path=log_file)
+    try:
+        assert ledger.checkpoint_path.parent != ledger.log_path.parent
+        assert ledger.checkpoint_path.parent.name == "checkpoints"
+    finally:
+        ledger.close()
+
+
+
