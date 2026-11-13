@@ -383,3 +383,44 @@ async def test_powershell_legitimate_commands_succeed(process_guard):
     assert len(res.stdout.strip().splitlines()) >= 1
 
 
+@pytest.mark.asyncio
+async def test_process_guard_suspended_process_resumed(process_guard):
+    """SEC-04: Process is created suspended and resumed via Job Object assignment."""
+    res = await process_guard.run_command(
+        executable=sys.executable,
+        args=["-c", "print('resumed execution confirmed')"],
+        timeout_sec=5.0,
+    )
+    assert res.exit_code == 0
+    assert "resumed execution confirmed" in res.stdout
+
+
+@pytest.mark.asyncio
+async def test_process_guard_fast_exit_race_free(process_guard):
+    """SEC-04: Rapid fast-exit processes must not race with Job Object assignment."""
+    for _ in range(5):
+        res = await process_guard.run_command(
+            executable=sys.executable,
+            args=["-c", "import sys; sys.exit(0)"],
+            timeout_sec=5.0,
+        )
+        assert res.exit_code == 0
+
+
+@pytest.mark.asyncio
+async def test_process_guard_resume_failure_fails_closed(process_guard, monkeypatch):
+    """SEC-04: If process thread resumption fails, guard fails closed and raises ShamuError."""
+    if sys.platform != "win32":
+        pytest.skip("Windows-only test")
+
+    monkeypatch.setattr(process_guard, "_resume_process_threads", lambda pid: False)
+
+    with pytest.raises(ShamuError, match="Failed to resume suspended child process"):
+        await process_guard.run_command(
+            executable=sys.executable,
+            args=["-c", "print('should not run')"],
+            timeout_sec=5.0,
+        )
+
+
+

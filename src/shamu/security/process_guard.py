@@ -20,6 +20,21 @@ PROCESS_TERMINATE = 0x0001
 JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
 JOB_OBJECT_LIMIT_JOB_MEMORY = 0x00000200
 JobObjectExtendedLimitInformation = 9
+CREATE_SUSPENDED = 0x00000004
+TH32CS_SNAPTHREAD = 0x00000004
+THREAD_SUSPEND_RESUME = 0x0002
+
+if sys.platform == "win32":
+    class THREADENTRY32(ctypes.Structure):
+        _fields_ = [
+            ("dwSize", wintypes.DWORD),
+            ("cntUsage", wintypes.DWORD),
+            ("th32ThreadID", wintypes.DWORD),
+            ("th32OwnerProcessID", wintypes.DWORD),
+            ("tpBasePri", ctypes.c_long),
+            ("tpDeltaPri", ctypes.c_long),
+            ("dwFlags", wintypes.DWORD),
+        ]
 
 _PROHIBITED_POWERSHELL_PATTERNS: List[Tuple[re.Pattern, str]] = [
     # Secondary shells and interpreters
@@ -424,6 +439,31 @@ class WindowsProcessGuard:
         finally:
             kernel32.CloseHandle(h_proc)
 
+    def _resume_process_threads(self, pid: int) -> bool:
+        """Resumes threads of a child process created in a suspended state."""
+        if sys.platform != "win32":
+            return True
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        snap = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0)
+        if snap == -1 or snap == 0xFFFFFFFFFFFFFFFF:
+            return False
+
+        entry = THREADENTRY32()
+        entry.dwSize = ctypes.sizeof(THREADENTRY32)
+        success = kernel32.Thread32First(snap, ctypes.byref(entry))
+        resumed = 0
+        while success:
+            if entry.th32OwnerProcessID == pid:
+                h_thread = kernel32.OpenThread(THREAD_SUSPEND_RESUME, False, entry.th32ThreadID)
+                if h_thread:
+                    kernel32.ResumeThread(h_thread)
+                    kernel32.CloseHandle(h_thread)
+                    resumed += 1
+            success = kernel32.Thread32Next(snap, ctypes.byref(entry))
+        kernel32.CloseHandle(snap)
+        return resumed > 0
+
     def build_sanitized_env(self, custom_env: Optional[Dict[str, str]] = None) -> Dict[str, str]:
         """Constructs a clean environment without ambient secrets or execution hijack variables."""
         clean_env: Dict[str, str] = {}
@@ -465,6 +505,7 @@ class WindowsProcessGuard:
         if sys.platform == "win32" and not job_handle:
             raise ShamuError("Failed to create or assign Windows Job Object: could not initialize job sandbox.")
 
+        creationflags = CREATE_SUSPENDED if (sys.platform == "win32" and job_handle) else 0
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True) if sys.platform == "win32" else None
 
         t0 = time.perf_counter()
@@ -478,13 +519,36 @@ class WindowsProcessGuard:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 close_fds=True,
+                creationflags=creationflags,
             )
 
-            # Assign to Job Object
+            # Assign to Job Object while process is suspended, eliminating the race condition (SEC-04)
             if sys.platform == "win32" and job_handle:
-                if not self._assign_process_to_job(job_handle, proc.pid):
-                    proc.kill()
+                assigned = False
+                try:
+                    sub = proc._transport.get_extra_info("subprocess")
+                    if sub and hasattr(sub, "_handle") and sub._handle and kernel32:
+                        assigned = bool(kernel32.AssignProcessToJobObject(job_handle, int(sub._handle)))
+                except Exception:
+                    assigned = False
+
+                if not assigned:
+                    assigned = self._assign_process_to_job(job_handle, proc.pid)
+
+                if not assigned:
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
                     raise ShamuError("Failed to create or assign Windows Job Object: could not assign process.")
+
+                # Resume the suspended process now that it is securely bounded by the Job Object
+                if not self._resume_process_threads(proc.pid):
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
+                    raise ShamuError("Failed to resume suspended child process after Job Object assignment.")
 
             input_bytes = stdin_input.encode("utf-8") if stdin_input is not None else None
             try:
