@@ -82,6 +82,10 @@ class SQLiteMemoryStore:
                     );
                 """)
 
+                # Performance indexes for fast filtering and batch lookups
+                cur.execute("CREATE INDEX IF NOT EXISTS idx_embeddings_dims ON embeddings(dims);")
+                cur.execute("CREATE INDEX IF NOT EXISTS idx_memories_created_at ON memories(created_at);")
+
                 # Check FTS5 availability
                 if self.config.fts_enabled:
                     try:
@@ -279,6 +283,53 @@ class SQLiteMemoryStore:
             finally:
                 cur.close()
 
+    async def get_records_by_ids(self, record_ids: List[str]) -> List[MemoryRecord]:
+        """Retrieves multiple memory records by their IDs in a single batch query (eliminating N+1 queries)."""
+        return await asyncio.to_thread(self._sync_get_records_by_ids, record_ids)
+
+    def _sync_get_records_by_ids(self, record_ids: List[str]) -> List[MemoryRecord]:
+        """Synchronously retrieves multiple memory records using a chunked IN clause batch query."""
+        if not record_ids:
+            return []
+
+        # Deduplicate while preserving order of first appearance
+        unique_ids = list(dict.fromkeys(record_ids))
+        records_by_id: Dict[str, MemoryRecord] = {}
+
+        chunk_size = 500
+        with self._lock:
+            if self._conn is None:
+                raise RuntimeError("Database connection is closed.")
+            cur = self._conn.cursor()
+            try:
+                for i in range(0, len(unique_ids), chunk_size):
+                    chunk = unique_ids[i : i + chunk_size]
+                    placeholders = ",".join("?" for _ in chunk)
+                    query = f"""
+                        SELECT id, content, source, category, metadata, created_at
+                        FROM memories
+                        WHERE id IN ({placeholders});
+                    """
+                    cur.execute(query, chunk)
+                    rows = cur.fetchall()
+                    for row in rows:
+                        records_by_id[row["id"]] = MemoryRecord(
+                            id=row["id"],
+                            content=row["content"],
+                            source=row["source"],
+                            category=row["category"],
+                            metadata=json.loads(row["metadata"]),
+                            created_at=row["created_at"],
+                        )
+            finally:
+                cur.close()
+
+        results: List[MemoryRecord] = []
+        for rid in unique_ids:
+            if rid in records_by_id:
+                results.append(records_by_id[rid])
+        return results
+
     async def delete(self, record_id: str) -> bool:
         """Deletes a memory record and any associated embedding."""
         return await asyncio.to_thread(self._sync_delete, record_id)
@@ -411,62 +462,80 @@ class SQLiteMemoryStore:
         return await asyncio.to_thread(self._sync_search_vector, query_vector, limit)
 
     def _sync_search_vector(self, query_vector: List[float], limit: int = 10) -> List[MemoryRecord]:
-        if not query_vector:
+        if not query_vector or limit <= 0:
             return []
 
         q_norm = math.sqrt(sum(x * x for x in query_vector))
         if q_norm == 0.0:
             return []
 
+        dim = len(query_vector)
+
         with self._lock:
             if self._conn is None:
                 raise RuntimeError("Database connection is closed.")
             cur = self._conn.cursor()
             try:
-                cur.execute("SELECT memory_id, vector, dims FROM embeddings;")
+                # Efficient SQLite query filtering by dimension directly via index
+                cur.execute("SELECT memory_id, vector FROM embeddings WHERE dims = ?;", (dim,))
                 rows = cur.fetchall()
             finally:
                 cur.close()
 
-            valid_rows = [r for r in rows if r["dims"] == len(query_vector)]
-            if not valid_rows:
+            if not rows:
                 return []
 
-            scored_ids = []
+            top_matches = []
             try:
                 import numpy as np
+
                 q_arr = np.array(query_vector, dtype=np.float32)
                 q_norm_val = float(np.linalg.norm(q_arr))
                 if q_norm_val == 0.0:
                     return []
-                q_unit = q_arr / q_norm_val
 
-                raw_bytes = b"".join(r["vector"] for r in valid_rows)
-                matrix = np.frombuffer(raw_bytes, dtype=np.float32).reshape((len(valid_rows), len(query_vector)))
-                row_norms = np.linalg.norm(matrix, axis=1, keepdims=True)
-                row_norms[row_norms == 0.0] = 1e-10
-                norm_matrix = matrix / row_norms
-                sims = np.dot(norm_matrix, q_unit)
-                scored_ids = [(valid_rows[i]["memory_id"], float(sims[i])) for i in range(len(valid_rows))]
+                # Batched numpy matrix construction and BLAS-accelerated dot product
+                raw_bytes = b"".join(r["vector"] for r in rows)
+                matrix = np.frombuffer(raw_bytes, dtype=np.float32).reshape((len(rows), dim))
+                dots = np.dot(matrix, q_arr)
+                row_norms = np.linalg.norm(matrix, axis=1)
+                denom = row_norms * q_norm_val
+                denom = np.where(denom == 0.0, 1e-10, denom)
+                sims = dots / denom
+
+                # Fast top-k selection using argpartition to avoid full O(N log N) sort
+                if len(rows) <= limit:
+                    top_indices = np.argsort(-sims)
+                else:
+                    top_partition = np.argpartition(sims, -limit)[-limit:]
+                    top_indices = top_partition[np.argsort(-sims[top_partition])]
+
+                top_matches = [(rows[int(idx)]["memory_id"], float(sims[idx])) for idx in top_indices]
             except Exception:
                 # Fallback to pure Python unpack loop if numpy unavailable or fails
-                q_norm = math.sqrt(sum(x * x for x in query_vector))
-                for row in valid_rows:
-                    dims = row["dims"]
-                    v = struct.unpack(f"{dims}f", row["vector"])
+                scored_ids = []
+                for row in rows:
+                    v = struct.unpack(f"{dim}f", row["vector"])
                     dot = sum(a * b for a, b in zip(query_vector, v))
                     v_norm = math.sqrt(sum(x * x for x in v))
                     sim = (dot / (q_norm * v_norm)) if (q_norm > 0 and v_norm > 0) else 0.0
                     scored_ids.append((row["memory_id"], sim))
 
-            # Sort descending by cosine similarity
-            scored_ids.sort(key=lambda item: item[1], reverse=True)
-            top_matches = scored_ids[:limit]
+                scored_ids.sort(key=lambda item: item[1], reverse=True)
+                top_matches = scored_ids[:limit]
+
+            if not top_matches:
+                return []
+
+            # Batch retrieve full records in 1 query instead of N individual queries (N+1 elimination)
+            top_ids = [m[0] for m in top_matches]
+            records = self._sync_get_records_by_ids(top_ids)
+            records_map = {r.id: r for r in records}
 
             results: List[MemoryRecord] = []
             for mem_id, sim in top_matches:
-                rec = self._sync_get(mem_id)
-                if rec:
+                if mem_id in records_map:
+                    rec = records_map[mem_id]
                     rec.score = sim
                     results.append(rec)
             return results

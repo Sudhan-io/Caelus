@@ -250,3 +250,140 @@ async def test_async_concurrent_store_and_search(memory_config: MemoryConfig):
     all_records = await store.get_all()
     assert len(all_records) == 50
     store.close()
+
+
+@pytest.mark.asyncio
+async def test_batch_get_records_by_ids_correctness(memory_config: MemoryConfig):
+    """CANON-P2-04: Batch fetching get_records_by_ids correctness, ordering, and chunking."""
+    store = SQLiteMemoryStore(memory_config)
+
+    # 1. Empty list
+    assert await store.get_records_by_ids([]) == []
+
+    # 2. Store multiple records (> 500 to test chunking across SQLite parameter limit)
+    total_records = 600
+    batch_records = [
+        MemoryRecord(
+            id=f"batch-rec-{i}",
+            content=f"Knowledge record payload {i}",
+            category="knowledge",
+            metadata={"index": i},
+        )
+        for i in range(total_records)
+    ]
+    await store.store_batch(batch_records)
+
+    # 3. Retrieve specific subset with arbitrary order and duplicates
+    target_ids = ["batch-rec-42", "batch-rec-100", "batch-rec-42", "batch-rec-999", "batch-rec-5"]
+    fetched = await store.get_records_by_ids(target_ids)
+
+    # Verify deduplication, ordering, and skipping non-existent IDs
+    assert [r.id for r in fetched] == ["batch-rec-42", "batch-rec-100", "batch-rec-5"]
+    assert fetched[0].metadata == {"index": 42}
+    assert fetched[1].metadata == {"index": 100}
+    assert fetched[2].metadata == {"index": 5}
+
+    # 4. Fetch all 600 records across chunk boundaries in a single call
+    all_ids = [f"batch-rec-{i}" for i in range(total_records)]
+    fetched_all = await store.get_records_by_ids(all_ids)
+    assert len(fetched_all) == total_records
+    assert fetched_all[0].id == "batch-rec-0"
+    assert fetched_all[-1].id == f"batch-rec-{total_records - 1}"
+
+    store.close()
+
+
+@pytest.mark.asyncio
+async def test_search_vector_eliminates_n_plus_one_query(memory_config: MemoryConfig, monkeypatch: pytest.MonkeyPatch):
+    """CANON-P2-04: Verify search_vector uses batch fetching and eliminates N+1 queries."""
+    store = SQLiteMemoryStore(memory_config)
+
+    # Store 20 records with embeddings
+    records = []
+    for i in range(20):
+        rec = MemoryRecord(id=f"vec-item-{i}", content=f"Vector item content {i}")
+        vec = [float(i + j) for j in range(4)]
+        records.append((rec, vec))
+    await store.store_batch(records)
+
+    # Patch _sync_get to ensure it is NOT called during search_vector
+    def forbidden_sync_get(*args, **kwargs):
+        pytest.fail("N+1 query detected: _sync_get was called during search_vector!")
+
+    monkeypatch.setattr(store, "_sync_get", forbidden_sync_get)
+
+    # Run vector search
+    query_vec = [1.0, 2.0, 3.0, 4.0]
+    results = await store.search_vector(query_vec, limit=5)
+
+    assert len(results) == 5
+    assert all(r.score is not None for r in results)
+    # Cosine similarity is monotonically sorted
+    assert results[0].score >= results[1].score >= results[2].score
+
+    store.close()
+
+
+@pytest.mark.asyncio
+async def test_memory_retrieval_performance_under_1000_records(memory_config: MemoryConfig):
+    """CANON-P2-04: Verify search_vector and batch retrieval under 1,000+ records remain sub-10ms."""
+    store = SQLiteMemoryStore(memory_config)
+
+    total_records = 1200
+    dim = 64
+    import numpy as np
+
+    rng = np.random.default_rng(42)
+    embeddings = rng.standard_normal((total_records, dim)).astype(np.float32)
+
+    records = [
+        (
+            MemoryRecord(
+                id=f"perf-{i}",
+                content=f"Sub-10ms performance verification record number {i}",
+                category="perf_test",
+                metadata={"seq": i},
+            ),
+            embeddings[i].tolist(),
+        )
+        for i in range(total_records)
+    ]
+    await store.store_batch(records)
+
+    query_vec = rng.standard_normal(dim).astype(np.float32).tolist()
+
+    # Warmup
+    await store.search_vector(query_vec, limit=10)
+
+    # Benchmark search_vector over 1,200 records
+    iterations = 20
+    latencies: List[float] = []
+    for _ in range(iterations):
+        t0 = time.perf_counter()
+        results = await store.search_vector(query_vec, limit=10)
+        t1 = time.perf_counter()
+        latencies.append((t1 - t0) * 1000.0)
+        assert len(results) == 10
+
+    avg_latency = sum(latencies) / len(latencies)
+    sorted_latencies = sorted(latencies)
+    median_latency = sorted_latencies[len(sorted_latencies) // 2]
+
+    # CANON-P2-04 requirement: sub-10ms retrieval under 1000+ records
+    assert avg_latency < 10.0, f"Average vector search latency {avg_latency:.2f}ms exceeded 10ms threshold"
+    assert median_latency < 10.0, f"Median vector search latency {median_latency:.2f}ms exceeded 10ms threshold"
+
+    # Also benchmark batch get_records_by_ids for 50 records
+    sample_ids = [f"perf-{i * 20}" for i in range(50)]
+    batch_latencies = []
+    for _ in range(iterations):
+        t0 = time.perf_counter()
+        batch_results = await store.get_records_by_ids(sample_ids)
+        t1 = time.perf_counter()
+        batch_latencies.append((t1 - t0) * 1000.0)
+        assert len(batch_results) == 50
+
+    avg_batch_latency = sum(batch_latencies) / len(batch_latencies)
+    assert avg_batch_latency < 10.0, f"Average batch retrieval latency {avg_batch_latency:.2f}ms exceeded 10ms"
+
+    store.close()

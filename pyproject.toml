@@ -18,6 +18,8 @@ dependencies = [
     "keyring>=24.3.0",
     "rich>=13.7.0",
     "psutil>=6.0.0",
+    "pywin32>=306; sys_platform == 'win32'",
+    "pywin32-ctypes>=0.2.3; sys_platform == 'win32'",
 ]
 
 [project.optional-dependencies]
@@ -28,6 +30,7 @@ dev = [
 ]
 speech = [
     "sounddevice>=0.4.6",
+    "soundfile>=0.12.1",
     "numpy>=1.26.0",
     "onnxruntime>=1.17.0",
     "faster-whisper>=1.0.0",
@@ -51,5 +54,5 @@ shamu-gui = "shamu.app:main"
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
-pythonpath = ["src"]
+pythonpath = ["src", "."]
 

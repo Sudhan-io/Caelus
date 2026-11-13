@@ -1,5 +1,6 @@
 """Interactive Tier 3 Security Approval Modal for dangerous tool confirmations."""
 
+import html
 import json
 from typing import Any, Dict, Optional
 from PySide6.QtCore import Qt, QTimer
@@ -33,6 +34,9 @@ class ApprovalModal(QDialog):
         self.resize(460, 380)
         self.setStyleSheet(FLUENT_DARK_THEME)
 
+        self.tool_name = tool_name
+        self.arguments = arguments
+        self.reason = reason
         self.timeout_remaining = timeout_seconds
         self.requires_double_confirmation = requires_double_confirmation
         self.approved = False
@@ -47,24 +51,34 @@ class ApprovalModal(QDialog):
         layout.setContentsMargins(18, 18, 18, 18)
         layout.setSpacing(12)
 
-        # Warning Title
-        title_label = QLabel("⚠️ High-Risk Action Confirmation", self)
-        title_label.setStyleSheet("font-size: 16px; font-weight: bold; color: #ffb703;")
-        layout.addWidget(title_label)
+        # Warning Title (Strictly Plain Text)
+        self.title_label = QLabel("⚠️ High-Risk Action Confirmation", self)
+        self.title_label.setTextFormat(Qt.PlainText)
+        self.title_label.setStyleSheet("font-size: 16px; font-weight: bold; color: #ffb703;")
+        layout.addWidget(self.title_label)
 
-        # Description
-        desc_label = QLabel(
-            f"SHAMU is requesting to execute <b>{tool_name}</b>.<br>"
-            f"<span style='color: #adb5bd;'>{reason}</span>",
+        # Description with strict HTML escaping to prevent rich-text injection
+        safe_tool = html.escape(str(tool_name), quote=True)
+        escaped_reason = html.escape(str(reason), quote=True)
+        safe_reason = escaped_reason.replace("\r\n", "<br>").replace("\n", "<br>")
+
+        self.desc_label = QLabel(
+            f"SHAMU is requesting to execute <b>{safe_tool}</b>.<br>"
+            f"<span style='color: #adb5bd;'>{safe_reason}</span>",
             self,
         )
-        desc_label.setWordWrap(True)
-        layout.addWidget(desc_label)
+        self.desc_label.setWordWrap(True)
+        self.desc_label.setTextFormat(Qt.RichText)
+        layout.addWidget(self.desc_label)
 
-        # Code review box showing exact parameters
-        layout.addWidget(QLabel("Proposed Arguments / Script:", self))
+        # Code review box showing exact parameters (Strictly Plain Text)
+        self.args_header_label = QLabel("Proposed Arguments / Script:", self)
+        self.args_header_label.setTextFormat(Qt.PlainText)
+        layout.addWidget(self.args_header_label)
+
         self.code_view = QTextEdit(self)
         self.code_view.setReadOnly(True)
+        self.code_view.setAcceptRichText(False)
         self.code_view.setStyleSheet("""
             QTextEdit {
                 background-color: #141418;
@@ -76,7 +90,10 @@ class ApprovalModal(QDialog):
                 padding: 8px;
             }
         """)
-        formatted_args = json.dumps(arguments, indent=2)
+        try:
+            formatted_args = json.dumps(arguments, indent=2, default=str)
+        except Exception:
+            formatted_args = str(arguments)
         self.code_view.setPlainText(formatted_args)
         layout.addWidget(self.code_view, stretch=1)
 
@@ -110,6 +127,7 @@ class ApprovalModal(QDialog):
         # Countdown & Action Buttons
         button_row = QHBoxLayout()
         self.timer_label = QLabel(f"Auto-deny in {self.timeout_remaining}s", self)
+        self.timer_label.setTextFormat(Qt.PlainText)
         self.timer_label.setStyleSheet("color: #6c757d; font-size: 11px;")
         button_row.addWidget(self.timer_label)
 

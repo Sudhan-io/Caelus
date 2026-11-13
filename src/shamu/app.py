@@ -172,7 +172,9 @@ class AgentWorker(QThread):
                     context_str = format_retrieved_context(memories)
                     if self.history and self.history[0].role == Role.SYSTEM:
                         base_prompt = self.history[0].content or ""
-                        if "### Retrieved Relevant Knowledge & Context:" in base_prompt:
+                        if "<retrieved_context" in base_prompt:
+                            base_prompt = base_prompt.split("<retrieved_context")[0].rstrip()
+                        elif "### Retrieved Relevant Knowledge & Context:" in base_prompt:
                             base_prompt = base_prompt.split("### Retrieved Relevant Knowledge & Context:")[0].rstrip()
                         if base_prompt:
                             self.history[0].content = f"{base_prompt}\n\n{context_str}"
