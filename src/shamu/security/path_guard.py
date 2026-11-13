@@ -8,7 +8,7 @@ from typing import List, Optional
 from shamu.protocols import ShamuError
 
 # Windows reserved DOS device names (case-insensitive, with or without extension)
-DOS_DEVICE_RE = re.compile(r"^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\..*)?$", re.IGNORECASE)
+DOS_DEVICE_RE = re.compile(r"^(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[0-9]|LPT[0-9])(\..*)?$", re.IGNORECASE)
 
 
 class PathSecurityViolationError(ShamuError):
@@ -59,12 +59,17 @@ class WindowsPathGuard:
         if ":" in clean:
             raise PathSecurityViolationError(f"Path contains prohibited Alternate Data Stream specifier: '{path_str}'.")
 
-        # Reserved DOS device names
+        # Reserved DOS device names and component format validation
         # Normalize separators and inspect each component
-        norm_parts = re.split(r"[\\/]+", path_str.strip())
+        norm_parts = re.split(r"[\\/]+", path_str)
         for part in norm_parts:
             if not part:
                 continue
+
+            # Trailing dots or spaces in path components (NTFS silent truncation evasion)
+            if part not in (".", "..") and (part.endswith(".") or part.endswith(" ")):
+                raise PathSecurityViolationError(f"Path component has prohibited trailing dot or space: '{part}'.")
+
             if DOS_DEVICE_RE.match(part):
                 raise PathSecurityViolationError(f"Path targets reserved DOS device name: '{part}'.")
 

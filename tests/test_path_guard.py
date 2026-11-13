@@ -163,3 +163,38 @@ def test_empty_and_whitespace_paths(workspace_dirs):
             guard.authorize_path(invalid, mode="read")
         assert guard.is_safe_path(invalid, mode="read") is False
 
+
+def test_reject_extended_dos_devices(workspace_dirs):
+    """SEC-09: CONIN$, CONOUT$, COM0, LPT0 must be strictly blocked as reserved devices."""
+    ws, _ = workspace_dirs
+    guard = WindowsPathGuard(workspace_root=ws)
+
+    extended_devices = [
+        "CONIN$", "CONOUT$", "conin$", "conout$",
+        "COM0", "LPT0", "com0", "lpt0",
+        "conin$.txt", "CONOUT$.dat", "COM0.log"
+    ]
+    for dev in extended_devices:
+        target = str(ws / dev)
+        with pytest.raises(PathSecurityViolationError, match="reserved DOS device"):
+            guard.authorize_path(target, mode="read")
+        assert guard.is_safe_path(target, mode="read") is False
+
+
+def test_reject_trailing_dots_and_spaces(workspace_dirs):
+    """NEW-SEC-04: Paths with trailing dots or spaces in components must be rejected to prevent NTFS evasion."""
+    ws, _ = workspace_dirs
+    guard = WindowsPathGuard(workspace_root=ws)
+
+    evasion_paths = [
+        str(ws / "file.txt."),
+        str(ws / "secret.doc "),
+        str(ws / "folder." / "file.txt"),
+        str(ws / "dir " / "file.txt"),
+    ]
+    for p in evasion_paths:
+        with pytest.raises(PathSecurityViolationError, match="trailing dot or space"):
+            guard.authorize_path(p, mode="write")
+        assert guard.is_safe_path(p, mode="write") is False
+
+
