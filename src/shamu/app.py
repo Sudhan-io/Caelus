@@ -2,31 +2,82 @@
 
 import asyncio
 import ctypes
+import json
+import re
 import sys
 import threading
-from typing import List, Optional
-from PySide6.QtCore import QThread, Signal, Slot
+import time
+from typing import Any, Dict, List, Optional, Set
+from PySide6.QtCore import QThread, Signal, Slot, QTimer
 from PySide6.QtWidgets import QApplication
 
 from shamu.config import get_config
-from shamu.types import ChatMessage, Role
+from shamu.protocols import PermissionDeniedError
+from shamu.types import ChatMessage, Role, ToolCall
 from shamu.gateway.router import ModelGateway
 from shamu.speech.pipeline import VoicePipeline
-from shamu.security.firewall import SecurityFirewall
+from shamu.security.firewall import ExecutionFirewall, SecurityFirewall
+from shamu.security.approval_manager import ApprovalRequest, ApprovalResponse
 from shamu.security.audit import AuditLogger
 from shamu.ui.window import MainWindow, UIBridge
 from shamu.ui.tray import ShamuTrayIcon
 from shamu.ui.hotkey import GlobalHotkeyListener
 from shamu.ui.modal import ApprovalModal
 
+_SECRET_PATTERNS = [
+    re.compile(r"sk-[a-zA-Z0-9_\-]{16,}", re.IGNORECASE),
+    re.compile(r"bearer\s+[a-zA-Z0-9_\-\.]{16,}", re.IGNORECASE),
+    re.compile(r"gh[pousr]_[a-zA-Z0-9]{36}", re.IGNORECASE),
+    re.compile(r"(?:api[_-]?key|secret|token|password)\s*[:=]\s*['\"]?[^\s'\"]+['\"]?", re.IGNORECASE),
+]
+
+_PATH_PATTERNS = [
+    re.compile(r"[A-Za-z]:[\\/]Users[\\/][A-Za-z0-9_.\s-]+", re.IGNORECASE),
+    re.compile(r"[\\/]\.ssh(?:[\\/][^\s'\"]*)?", re.IGNORECASE),
+    re.compile(r"[\\/]\.aws(?:[\\/][^\s'\"]*)?", re.IGNORECASE),
+    re.compile(r"[\\/]\.env[^\s'\"]*", re.IGNORECASE),
+    re.compile(r"[\\/]id_[a-zA-Z0-9_]+", re.IGNORECASE),
+]
+
+
+def sanitize_error_message(err: Any) -> str:
+    """Sanitizes an exception or error string to scrub credentials and sensitive local paths."""
+    text = str(err)
+    for pat in _SECRET_PATTERNS:
+        text = pat.sub("[REDACTED_SECRET]", text)
+    for pat in _PATH_PATTERNS:
+        text = pat.sub("[REDACTED_PATH]", text)
+    return text
+
+
+def is_complete_json_object(text: str) -> bool:
+    """Checks whether the text represents a fully closed and valid JSON object."""
+    if not text:
+        return False
+    s = text.strip()
+    if not (s.startswith("{") and s.endswith("}")):
+        return False
+    try:
+        val = json.loads(s)
+        return isinstance(val, dict)
+    except Exception:
+        return False
+
 
 class AgentWorker(QThread):
     """Background worker executing async LLM turns and voice pipeline."""
 
-    def __init__(self, gateway: ModelGateway, bridge: UIBridge, parent=None):
+    def __init__(
+        self,
+        gateway: ModelGateway,
+        bridge: UIBridge,
+        firewall: Optional[ExecutionFirewall] = None,
+        parent=None,
+    ):
         super().__init__(parent)
         self.gateway = gateway
         self.bridge = bridge
+        self.firewall = firewall or ExecutionFirewall()
         self.history: List[ChatMessage] = []
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._queue = asyncio.Queue()
@@ -50,20 +101,175 @@ class AgentWorker(QThread):
         self.history.append(ChatMessage(role=Role.USER, content=user_text))
         self.bridge.status_updated.emit("Thinking...")
 
-        full_reply = []
+        session_id = getattr(self, "session_id", "desktop-session")
+        turn_counter = 0
+        max_tool_turns = 5
+        executed_id_cache: Dict[str, str] = {}
+
         try:
-            async for chunk in self.gateway.stream_chat(self.history):
-                if chunk.text_delta:
-                    self.bridge.chunk_received.emit(chunk.text_delta)
-                    full_reply.append(chunk.text_delta)
+            while turn_counter < max_tool_turns:
+                turn_counter += 1
+                turn_id = f"turn-{len(self.history)}-{turn_counter}"
+                tools = self.firewall.get_tool_definitions()
+
+                full_reply = []
+                completed_tool_calls: List[ToolCall] = []
+                current_streaming_call: Optional[ToolCall] = None
+                response_call_cache: Dict[str, str] = {}
+
+                async for chunk in self.gateway.stream_chat(self.history, tools=tools):
+                    if chunk.text_delta:
+                        self.bridge.chunk_received.emit(chunk.text_delta)
+                        full_reply.append(chunk.text_delta)
+
+                    if chunk.is_tool_call and chunk.tool_call_delta:
+                        tc = chunk.tool_call_delta
+                        if current_streaming_call is not None:
+                            is_prev_complete = is_complete_json_object(current_streaming_call.arguments)
+                            is_diff_id = bool(tc.id and current_streaming_call.id and tc.id != current_streaming_call.id)
+                            is_diff_name = bool(tc.name and current_streaming_call.name and tc.name != current_streaming_call.name)
+                            is_diff_distinct = is_prev_complete and not tc.arguments.startswith(current_streaming_call.arguments)
+
+                            if is_diff_id or is_diff_name or is_diff_distinct or (is_prev_complete and tc.arguments == current_streaming_call.arguments):
+                                completed_tool_calls.append(current_streaming_call)
+                                current_streaming_call = tc.model_copy()
+                            else:
+                                if tc.id and not current_streaming_call.id:
+                                    current_streaming_call.id = tc.id
+                                if tc.name and not current_streaming_call.name:
+                                    current_streaming_call.name = tc.name
+                                current_streaming_call.arguments = tc.arguments
+                        else:
+                            current_streaming_call = tc.model_copy()
+
+                if current_streaming_call is not None:
+                    completed_tool_calls.append(current_streaming_call)
+                    current_streaming_call = None
+
+                reply_text = "".join(full_reply)
+
+                if not completed_tool_calls:
+                    if reply_text:
+                        self.history.append(ChatMessage(role=Role.ASSISTANT, content=reply_text))
+                    break
+
+                # Record assistant message containing tool calls
+                self.history.append(
+                    ChatMessage(
+                        role=Role.ASSISTANT,
+                        content=reply_text or None,
+                        tool_calls=completed_tool_calls,
+                    )
+                )
+
+                # Process all completed tool calls strictly via ExecutionFirewall
+                for idx, tc in enumerate(completed_tool_calls):
+                    if isinstance(tc.arguments, str):
+                        raw_args = tc.arguments.strip()
+                        try:
+                            args_dict = json.loads(raw_args) if raw_args else {}
+                        except Exception:
+                            args_dict = raw_args
+                    elif isinstance(tc.arguments, dict):
+                        args_dict = tc.arguments
+                    else:
+                        args_dict = {}
+
+                    # Deduplication key combines ID (if available) or tool name + arguments
+                    if tc.id:
+                        dedup_key = tc.id
+                    else:
+                        try:
+                            dedup_key = f"{tc.name}:{json.dumps(args_dict, sort_keys=True)}"
+                        except Exception:
+                            dedup_key = f"{tc.name}:{tc.arguments}"
+
+                    # Finding B: Duplicate calls within the SAME assistant response do not execute twice.
+                    # Explicit tool IDs repeated across turns (hallucinated duplicate IDs) are also reused.
+                    cached_result: Optional[str] = None
+                    if dedup_key in response_call_cache:
+                        cached_result = response_call_cache[dedup_key]
+                    elif tc.id and tc.id in executed_id_cache:
+                        cached_result = executed_id_cache[tc.id]
+
+                    if cached_result is not None:
+                        self.history.append(
+                            ChatMessage(
+                                role=Role.TOOL,
+                                content=cached_result,
+                                name=tc.name,
+                                tool_call_id=tc.id or None,
+                            )
+                        )
+                        continue
+
+                    self.bridge.status_updated.emit(f"Executing {tc.name}...")
+
+                    res_str = ""
+                    try:
+                        if not isinstance(args_dict, dict):
+                            raise ValueError(f"Arguments for tool '{tc.name}' must be a JSON object.")
+
+                        tool_result = await self.firewall.execute_tool(
+                            tool_name=tc.name,
+                            arguments=args_dict,
+                            session_id=session_id,
+                            turn_id=turn_id,
+                        )
+
+                        if hasattr(tool_result, "stdout") and hasattr(tool_result, "stderr"):
+                            res_str = tool_result.stdout
+                            if tool_result.stderr:
+                                res_str += f"\n[stderr]: {tool_result.stderr}"
+                        else:
+                            res_str = str(tool_result)
+
+                    except PermissionDeniedError as pde:
+                        safe_err = sanitize_error_message(pde)
+                        res_str = f"Permission denied for tool '{tc.name}': {safe_err}"
+                    except Exception as err:
+                        safe_err = sanitize_error_message(err)
+                        res_str = f"Error executing tool '{tc.name}': {safe_err}"
+
+                    # Cache result for within-response deduplication and across-turn duplicate IDs
+                    response_call_cache[dedup_key] = res_str
+                    if tc.id:
+                        executed_id_cache[tc.id] = res_str
+
+                    self.history.append(
+                        ChatMessage(
+                            role=Role.TOOL,
+                            content=res_str,
+                            name=tc.name,
+                            tool_call_id=tc.id or None,
+                        )
+                    )
+
+                self.bridge.status_updated.emit("Thinking...")
+
+                # SEC-01-C: If tool-turn limit reached, request one final assistant response with tools disabled
+                if turn_counter >= max_tool_turns:
+                    self.bridge.status_updated.emit("Finalizing response...")
+                    final_reply = []
+                    try:
+                        async for chunk in self.gateway.stream_chat(self.history, tools=None):
+                            if chunk.text_delta:
+                                self.bridge.chunk_received.emit(chunk.text_delta)
+                                final_reply.append(chunk.text_delta)
+                        final_text = "".join(final_reply)
+                        if final_text:
+                            self.history.append(ChatMessage(role=Role.ASSISTANT, content=final_text))
+                    except Exception as exc:
+                        safe_exc = sanitize_error_message(exc)
+                        self.bridge.chunk_received.emit(f"\n[Error: {safe_exc}]")
+                    break
+
             self.bridge.stream_finished.emit()
             self.bridge.status_updated.emit("Ready")
 
-            reply_text = "".join(full_reply)
-            if reply_text:
-                self.history.append(ChatMessage(role=Role.ASSISTANT, content=reply_text))
         except Exception as e:
-            self.bridge.chunk_received.emit(f"\n[Error: {e}]")
+            safe_err = sanitize_error_message(e)
+            self.bridge.chunk_received.emit(f"\n[Error: {safe_err}]")
             self.bridge.stream_finished.emit()
             self.bridge.status_updated.emit("Error")
 
@@ -89,12 +295,14 @@ class ShamuApp:
 
         self.cfg = get_config()
         self.gateway = ModelGateway()
-        self.firewall = SecurityFirewall()
-        self.audit = AuditLogger()
+        self.firewall = ExecutionFirewall()
+        self.audit = self.firewall.audit_ledger
 
         self.bridge = UIBridge()
         self.window = MainWindow(self.bridge)
-        self.worker = AgentWorker(self.gateway, self.bridge)
+        self.worker = AgentWorker(self.gateway, self.bridge, firewall=self.firewall)
+
+        self._setup_approval_handler()
 
         self.tray = ShamuTrayIcon(
             on_toggle_window=self.toggle_window,
@@ -105,6 +313,48 @@ class ShamuApp:
         self.hotkey = GlobalHotkeyListener()
 
         self._connect_signals()
+
+    def _setup_approval_handler(self):
+        async def ui_approval_handler(req: ApprovalRequest) -> ApprovalResponse:
+            loop = asyncio.get_running_loop()
+            future = loop.create_future()
+
+            def show_modal():
+                try:
+                    now = time.time()
+                    timeout_left = max(1.0, req.expires_at - now) if req.expires_at > 0 else 30.0
+                    modal = ApprovalModal(
+                        tool_name=req.tool_name,
+                        arguments=req.arguments,
+                        reason=req.reason,
+                        timeout_seconds=int(timeout_left),
+                        requires_double_confirmation=req.requires_double_confirmation,
+                        parent=self.window,
+                    )
+                    modal.exec()
+                    loop.call_soon_threadsafe(
+                        future.set_result,
+                        ApprovalResponse(
+                            request_id=req.request_id,
+                            approved=modal.approved,
+                            double_confirmed=modal.double_confirmed if req.requires_double_confirmation else modal.approved,
+                            reason="Approved by user in security dialog" if modal.approved else "Rejected by user",
+                        ),
+                    )
+                except Exception as ex:
+                    loop.call_soon_threadsafe(
+                        future.set_result,
+                        ApprovalResponse(
+                            request_id=req.request_id,
+                            approved=False,
+                            reason=f"Modal display error: {ex}",
+                        ),
+                    )
+
+            QTimer.singleShot(0, show_modal)
+            return await future
+
+        self.firewall.approval_manager.register_handler(ui_approval_handler)
 
     def _set_dpi_awareness(self):
         try:

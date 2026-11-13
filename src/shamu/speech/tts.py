@@ -1,9 +1,28 @@
 """Text-to-Speech Engine supporting Piper neural synthesis and Windows SAPI5 fallback."""
 
 import asyncio
+import os
+import shutil
 from pathlib import Path
-from typing import AsyncIterator, Optional
+from typing import AsyncIterator, Dict, Optional
 from shamu.protocols import TextToSpeechEngine, SpeechProcessingError
+
+
+def _get_safe_subprocess_env() -> Dict[str, str]:
+    """Returns a scrubbed environment map omitting ambient secrets and API keys."""
+    safe_keys = {
+        "SYSTEMROOT",
+        "SYSTEMDRIVE",
+        "WINDIR",
+        "TEMP",
+        "TMP",
+        "PATH",
+        "USERPROFILE",
+        "LOCALAPPDATA",
+        "COMSPEC",
+        "PATHEXT",
+    }
+    return {k: v for k, v in os.environ.items() if k.upper() in safe_keys}
 
 
 class TextToSpeech(TextToSpeechEngine):
@@ -19,7 +38,7 @@ class TextToSpeech(TextToSpeechEngine):
         self._active_process: Optional[asyncio.subprocess.Process] = None
         self._stopped = False
 
-    async def _synthesize_piper(self, text: str) -> bytes:
+    async def _synthesize_piper(self, text: str, timeout: float = 15.0) -> bytes:
         """Executes Piper as a clean OS subprocess over standard I/O pipes."""
         cmd = [self.piper_path]
         if self.model_path:
@@ -32,36 +51,77 @@ class TextToSpeech(TextToSpeechEngine):
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.DEVNULL,
+                env=_get_safe_subprocess_env(),
             )
             self._active_process = process
-            stdout, _ = await process.communicate(input=text.encode("utf-8"))
-            self._active_process = None
-            return stdout
+            try:
+                stdout, _ = await asyncio.wait_for(
+                    process.communicate(input=text.encode("utf-8")),
+                    timeout=timeout,
+                )
+                return stdout
+            except asyncio.TimeoutError:
+                try:
+                    process.terminate()
+                except Exception:
+                    pass
+                raise SpeechProcessingError("Piper TTS synthesis timed out")
+            finally:
+                self._active_process = None
         except Exception as e:
             self._active_process = None
+            if isinstance(e, SpeechProcessingError):
+                raise
             raise SpeechProcessingError(f"Piper TTS synthesis failed: {e}") from e
 
-    async def _speak_windows_sapi(self, text: str) -> bytes:
-        """Fallback synthesis using native Windows System.Speech synthesizer."""
-        # Sanitize single quotes for powershell execution
-        clean_text = text.replace("'", "''")
+    async def _speak_windows_sapi(self, text: str, timeout: float = 15.0) -> bytes:
+        """Fallback synthesis using native Windows System.Speech synthesizer via stdin."""
+        if not text.strip():
+            return b""
+
+        # Pass a fixed script that reads text from stdin to prevent PowerShell injection
         ps_cmd = (
-            f"Add-Type -AssemblyName System.Speech; "
-            f"$synth = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
-            f"$synth.Speak('{clean_text}')"
+            "$ErrorActionPreference = 'Stop'; "
+            "[Console]::InputEncoding = [System.Text.Encoding]::UTF8; "
+            "Add-Type -AssemblyName System.Speech; "
+            "$synth = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+            "$synthText = [Console]::In.ReadToEnd(); "
+            "if ($synthText) { $synth.Speak($synthText) }"
         )
         try:
             process = await asyncio.create_subprocess_exec(
                 "powershell.exe",
                 "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
                 "-Command",
                 ps_cmd,
+                stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.DEVNULL,
                 stderr=asyncio.subprocess.DEVNULL,
+                env=_get_safe_subprocess_env(),
             )
             self._active_process = process
-            await process.wait()
-            self._active_process = None
+            try:
+                await asyncio.wait_for(
+                    process.communicate(input=text.encode("utf-8")),
+                    timeout=timeout,
+                )
+            except asyncio.TimeoutError:
+                try:
+                    process.terminate()
+                except Exception:
+                    pass
+                try:
+                    await asyncio.wait_for(process.wait(), timeout=2.0)
+                except Exception:
+                    try:
+                        process.kill()
+                    except Exception:
+                        pass
+            finally:
+                self._active_process = None
             return b""
         except Exception:
             self._active_process = None
@@ -74,7 +134,8 @@ class TextToSpeech(TextToSpeechEngine):
 
         self._stopped = False
         # If piper binary is available, synthesize raw PCM/WAV
-        if Path(self.piper_path).exists() or self.piper_path.endswith(".exe"):
+        piper_exists = Path(self.piper_path).is_file() or bool(shutil.which(self.piper_path)) or self.piper_path.endswith(".exe")
+        if piper_exists:
             try:
                 audio_bytes = await self._synthesize_piper(text)
                 if not self._stopped and audio_bytes:
@@ -95,3 +156,4 @@ class TextToSpeech(TextToSpeechEngine):
             except Exception:
                 pass
             self._active_process = None
+

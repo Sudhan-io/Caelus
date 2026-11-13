@@ -1,7 +1,7 @@
 """Interactive Tier 3 Security Approval Modal for dangerous tool confirmations."""
 
 import json
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QDialog,
@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QTextEdit,
     QPushButton,
+    QCheckBox,
 )
 from shamu.ui.theme import FLUENT_DARK_THEME
 
@@ -23,16 +24,20 @@ class ApprovalModal(QDialog):
         arguments: Dict[str, Any],
         reason: str,
         timeout_seconds: int = 30,
+        requires_double_confirmation: bool = False,
         parent=None,
     ):
         super().__init__(parent)
         self.setWindowTitle("Security Confirmation Required — SHAMU")
         self.setWindowFlags(self.windowFlags() | Qt.WindowStaysOnTopHint)
-        self.resize(460, 360)
+        self.resize(460, 380)
         self.setStyleSheet(FLUENT_DARK_THEME)
 
         self.timeout_remaining = timeout_seconds
+        self.requires_double_confirmation = requires_double_confirmation
         self.approved = False
+        self.double_confirmed = False
+        self.confirm_checkbox: Optional[QCheckBox] = None
 
         self._init_ui(tool_name, arguments, reason)
         self._init_timer()
@@ -75,6 +80,33 @@ class ApprovalModal(QDialog):
         self.code_view.setPlainText(formatted_args)
         layout.addWidget(self.code_view, stretch=1)
 
+        # Explicit Double-Confirmation Checkbox for Tier 3 High-Impact Actions
+        if self.requires_double_confirmation:
+            self.confirm_checkbox = QCheckBox(
+                "I acknowledge this is a high-risk action and explicitly confirm execution",
+                self,
+            )
+            self.confirm_checkbox.setStyleSheet("""
+                QCheckBox {
+                    color: #ffb703;
+                    font-size: 12px;
+                    font-weight: bold;
+                    spacing: 8px;
+                }
+                QCheckBox::indicator {
+                    width: 18px;
+                    height: 18px;
+                    border: 1px solid #ffb703;
+                    border-radius: 4px;
+                    background-color: #1a1a24;
+                }
+                QCheckBox::indicator:checked {
+                    background-color: #ffb703;
+                }
+            """)
+            self.confirm_checkbox.toggled.connect(self._on_confirm_toggled)
+            layout.addWidget(self.confirm_checkbox)
+
         # Countdown & Action Buttons
         button_row = QHBoxLayout()
         self.timer_label = QLabel(f"Auto-deny in {self.timeout_remaining}s", self)
@@ -106,11 +138,19 @@ class ApprovalModal(QDialog):
                 padding: 8px 18px;
             }
             QPushButton:hover { background-color: #ef233c; }
+            QPushButton:disabled {
+                background-color: #3a3a46;
+                color: #6c757d;
+            }
         """)
+        self.approve_btn.setEnabled(not self.requires_double_confirmation)
         self.approve_btn.clicked.connect(self._on_approve)
         button_row.addWidget(self.approve_btn)
 
         layout.addLayout(button_row)
+
+    def _on_confirm_toggled(self, checked: bool):
+        self.approve_btn.setEnabled(checked)
 
     def _init_timer(self):
         self.timer = QTimer(self)
@@ -125,6 +165,10 @@ class ApprovalModal(QDialog):
             self._on_deny()
 
     def _on_approve(self):
+        if self.requires_double_confirmation:
+            if not (self.confirm_checkbox and self.confirm_checkbox.isChecked()):
+                return
+            self.double_confirmed = True
         self.timer.stop()
         self.approved = True
         self.accept()
@@ -132,5 +176,6 @@ class ApprovalModal(QDialog):
     def _on_deny(self):
         self.timer.stop()
         self.approved = False
+        self.double_confirmed = False
         self.reject()
 
