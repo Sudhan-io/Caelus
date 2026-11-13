@@ -21,6 +21,7 @@ from shamu.speech.pipeline import VoicePipeline
 from shamu.security.firewall import ExecutionFirewall
 from shamu.security.approval_manager import ApprovalManager, ApprovalRequest, ApprovalResponse
 from shamu.security.audit import AuditLogger
+from shamu.memory.context_compactor import ContextCompactor
 
 
 def is_complete_json_object(s: str) -> bool:
@@ -66,12 +67,14 @@ class ShamuREPL:
         console: Console,
         voice_mode: bool = False,
         firewall: Optional[ExecutionFirewall] = None,
+        compactor: Optional[ContextCompactor] = None,
     ):
         self.gateway = gateway
         self.console = console
         self.voice_mode = voice_mode
         self.voice_pipeline = VoicePipeline(gateway=self.gateway) if voice_mode else None
         self.firewall = firewall or ExecutionFirewall(audit_logger=AuditLogger(), approval_manager=ApprovalManager())
+        self.compactor = compactor
         self.history: List[ChatMessage] = []
         self._setup_approval_handler()
 
@@ -126,6 +129,12 @@ class ShamuREPL:
                     self.console.print(chunk_text, end="", highlight=False)
             else:
                 self.history.append(ChatMessage(role=Role.USER, content=user_input))
+                if self.compactor:
+                    try:
+                        compacted, _ = await self.compactor.compact(self.history)
+                        self.history = list(compacted)
+                    except Exception:
+                        pass
                 tools = self.firewall.get_tool_definitions() if self.firewall else None
                 max_turns = 5
                 turns = 0

@@ -8,6 +8,16 @@ from shamu.memory.context_compactor import (
     estimate_message_tokens,
     estimate_history_tokens,
 )
+from PySide6.QtWidgets import QApplication
+
+
+@pytest.fixture
+def qapp():
+    app = QApplication.instance()
+    if app is None:
+        app = QApplication([])
+    yield app
+
 
 
 def test_token_estimator_basic():
@@ -103,3 +113,62 @@ async def test_archiving_pruned_messages_to_sqlite(tmp_path: Path):
     assert "quantum gravity" in archived[0].content
     assert archived[0].category == "conversation_history"
     store.close()
+
+
+@pytest.mark.asyncio
+async def test_agent_worker_history_compaction_integration(qapp, tmp_path: Path):
+    """ARCH-04: AgentWorker must auto-compact history to list type and archive pruned turns to SQLite."""
+    from shamu.app import AgentWorker, UIBridge
+    from shamu.types import ChatChunk
+
+    class MockStreamingGateway:
+        def __init__(self, turns_chunks):
+            self.turns_chunks = turns_chunks
+            self.call_count = 0
+
+        async def stream_chat(self, history, tools=None):
+            chunks = self.turns_chunks[self.call_count % len(self.turns_chunks)]
+            self.call_count += 1
+            for c in chunks:
+                yield c
+
+    db_path = tmp_path / "agent_memory.db"
+    cfg = MemoryConfig(db_path=str(db_path), context_token_budget=100)
+    store = SQLiteMemoryStore(cfg)
+    compactor = ContextCompactor(store, cfg)
+    bridge = UIBridge()
+
+    # Create dummy gateway returning short replies
+    chunks = [ChatChunk(text_delta="Reply turn"), ChatChunk(finish_reason="stop")]
+    gateway = MockStreamingGateway([chunks for _ in range(10)])
+
+    worker = AgentWorker(
+        gateway=gateway,
+        bridge=bridge,
+        compactor=compactor,
+    )
+
+    # Populate worker with long conversation turns
+    worker.history.append(ChatMessage(role=Role.SYSTEM, content="System Prompt Instructions"))
+    for i in range(1, 10):
+        worker.history.append(ChatMessage(role=Role.USER, content=f"Historical User Turn {i} with extensive detail"))
+        worker.history.append(ChatMessage(role=Role.ASSISTANT, content=f"Historical Assistant Turn {i} with extensive detail"))
+
+    # Now trigger _process_chat
+    await worker._process_chat("Final trigger message")
+
+    # Verify history is still a valid Python list of ChatMessage, NOT a tuple
+    assert isinstance(worker.history, list)
+    for m in worker.history:
+        assert isinstance(m, ChatMessage)
+
+    # System prompt preserved at index 0
+    assert worker.history[0].role == Role.SYSTEM
+
+    # Pruned messages must be present in SQLite archive
+    archived = await store.search_lexical("Historical User Turn 1")
+    assert len(archived) >= 1
+    assert "Historical User Turn 1" in archived[0].content
+
+    store.close()
+

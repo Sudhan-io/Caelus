@@ -146,7 +146,8 @@ class AgentWorker(QThread):
         # 2. Compact history with ContextCompactor if context budget exceeded
         if self.compactor:
             try:
-                self.history = await self.compactor.compact(self.history)
+                compacted, _ = await self.compactor.compact(self.history)
+                self.history = list(compacted)
             except Exception:
                 pass
 
