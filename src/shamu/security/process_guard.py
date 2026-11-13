@@ -614,11 +614,11 @@ class WindowsProcessGuard:
                     f"PowerShell command contains prohibited construct ({reason}): {command.strip()}"
                 )
 
-        # 2. Check for absolute paths and relative directory traversal outside the workspace
-        # Matches drive-letter paths (e.g. C:\... or C:/...), UNC paths (\\...), or parent traversal (../ or ..\)
+        # 2. Check for absolute paths, root-relative paths, and relative directory traversal outside the workspace
+        # Matches drive-letter paths (e.g. C:\... or C:/...), UNC paths (\\...), root-relative paths (\Windows\System32... or /Windows/...), or parent traversal (../ or ..\)
         base_dir = (cwd or self.workspace_root).resolve()
         path_matches = re.finditer(
-            r"(?:[A-Za-z]:[\\/][^\s'\";|&]+|\\\\[^\s'\";|&]+|\.\.[\\/][^\s'\";|&]*)",
+            r"(?:[A-Za-z]:[\\/][^\s'\";|&]+|[\\/][A-Za-z0-9_.\-]+[\\/][^\s'\";|&]*|\\\\[^\s'\";|&]+|\.\.[\\/][^\s'\";|&]*|\\[A-Za-z0-9_.\-]+)",
             command,
         )
         for m in path_matches:

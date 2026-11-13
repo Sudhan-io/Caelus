@@ -116,6 +116,8 @@ class ApprovalModal(QDialog):
         button_row.addStretch()
 
         self.deny_btn = QPushButton("Deny Action", self)
+        self.deny_btn.setAutoDefault(False)
+        self.deny_btn.setDefault(False)
         self.deny_btn.setStyleSheet("""
             QPushButton {
                 background-color: #495057;
@@ -129,6 +131,8 @@ class ApprovalModal(QDialog):
         button_row.addWidget(self.deny_btn)
 
         self.approve_btn = QPushButton("Approve & Execute", self)
+        self.approve_btn.setAutoDefault(False)
+        self.approve_btn.setDefault(False)
         self.approve_btn.setStyleSheet("""
             QPushButton {
                 background-color: #d90429;
@@ -169,13 +173,47 @@ class ApprovalModal(QDialog):
             if not (self.confirm_checkbox and self.confirm_checkbox.isChecked()):
                 return
             self.double_confirmed = True
-        self.timer.stop()
         self.approved = True
         self.accept()
 
     def _on_deny(self):
-        self.timer.stop()
+        self.reject()
+
+    def reject(self):
+        """Halt countdown timer and safely reject approval on Esc or explicit cancel."""
+        if hasattr(self, "timer") and self.timer.isActive():
+            self.timer.stop()
         self.approved = False
         self.double_confirmed = False
-        self.reject()
+        super().reject()
+
+    def accept(self):
+        """Halt countdown timer on acceptance."""
+        if hasattr(self, "timer") and self.timer.isActive():
+            self.timer.stop()
+        super().accept()
+
+    def closeEvent(self, event):
+        """Ensure timer is stopped when user closes the modal window."""
+        if hasattr(self, "timer") and self.timer.isActive():
+            self.timer.stop()
+        self.approved = False
+        self.double_confirmed = False
+        super().closeEvent(event)
+
+    def keyPressEvent(self, event):
+        """Prevent accidental approval via Return/Enter without user intent."""
+        if event.key() in (Qt.Key_Return, Qt.Key_Enter):
+            if self.approve_btn.hasFocus() and self.approve_btn.isEnabled():
+                self._on_approve()
+            elif self.deny_btn.hasFocus():
+                self._on_deny()
+            else:
+                event.ignore()
+            return
+        if event.key() == Qt.Key_Escape:
+            self.reject()
+            return
+        super().keyPressEvent(event)
+
 

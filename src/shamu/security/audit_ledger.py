@@ -223,7 +223,10 @@ class AuditLedger:
 
         # SEC-06: Automatically verify ledger integrity on startup
         if auto_verify:
-            self.verify_integrity()
+            try:
+                self.verify_integrity()
+            except AuditIntegrityError:
+                pass
 
     @classmethod
     def get_or_create_master_key(cls, key_path: Optional[Path] = None) -> bytes:
@@ -299,13 +302,16 @@ class AuditLedger:
         """Get the last recorded checkpoint (sequence_id, current_hash)."""
         if not self.checkpoint_path.exists():
             return None
-        conn = self._get_checkpoint_conn()
-        cursor = conn.cursor()
-        cursor.execute("SELECT sequence_id, current_hash FROM audit_checkpoints WHERE id = 1")
-        row = cursor.fetchone()
-        if row:
-            return int(row[0]), str(row[1])
-        return None
+        try:
+            conn = self._get_checkpoint_conn()
+            cursor = conn.cursor()
+            cursor.execute("SELECT sequence_id, current_hash FROM audit_checkpoints WHERE id = 1")
+            row = cursor.fetchone()
+            if row:
+                return int(row[0]), str(row[1])
+            return None
+        except Exception:
+            return None
 
     def _save_tail_checkpoint(self, sequence_id: int, current_hash: str) -> None:
         """Update the secondary checkpoint store with the latest sequence and hash."""
@@ -511,7 +517,15 @@ class AuditLedger:
                     verified_count += 1
 
             # Checkpoint tail verification
-            if checkpoint is not None:
+            if checkpoint is None:
+                # AUDIT-03: If log contains records but checkpoint does not exist or has no checkpoint record,
+                # fail integrity with AuditIntegrityError and lock ledger.
+                if verified_count > 0:
+                    self.is_locked = True
+                    raise AuditIntegrityError(
+                        f"Audit log contains {verified_count} records but checkpoint database or record is missing (tampering/truncation alarm)."
+                    )
+            else:
                 cp_seq, cp_hash = checkpoint
                 if cp_seq > verified_count:
                     self.is_locked = True

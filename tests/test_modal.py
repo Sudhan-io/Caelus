@@ -76,3 +76,74 @@ def test_approval_modal_double_confirmation_success(qapp):
     assert modal.double_confirmed is True
 
 
+def test_approval_modal_esc_stops_timer(qapp):
+    """UI-05: Pressing Esc or rejecting modal halts countdown timer and denies action."""
+    from PySide6.QtCore import Qt, QEvent
+    from PySide6.QtGui import QKeyEvent
+
+    modal = ApprovalModal(
+        tool_name="powershell_exec",
+        arguments={"command": "dir"},
+        reason="Check files.",
+    )
+    assert modal.timer.isActive() is True
+
+    # Simulate Escape key press
+    esc_event = QKeyEvent(QEvent.Type.KeyPress, Qt.Key_Escape, Qt.NoModifier)
+    modal.keyPressEvent(esc_event)
+
+    assert modal.timer.isActive() is False
+    assert modal.approved is False
+
+
+def test_approval_modal_close_stops_timer(qapp):
+    """UI-05: Closing modal window stops the countdown timer."""
+    from PySide6.QtGui import QCloseEvent
+
+    modal = ApprovalModal(
+        tool_name="delete_file",
+        arguments={"path": "temp.txt"},
+        reason="Delete temp.",
+    )
+    assert modal.timer.isActive() is True
+
+    close_event = QCloseEvent()
+    modal.closeEvent(close_event)
+
+    assert modal.timer.isActive() is False
+    assert modal.approved is False
+
+
+def test_approval_modal_return_does_not_accidental_approve(qapp):
+    """UI-06: Accidental Return or Enter does not trigger approve button without user intent."""
+    from PySide6.QtCore import Qt, QEvent
+    from PySide6.QtGui import QKeyEvent
+
+    modal = ApprovalModal(
+        tool_name="powershell_exec",
+        arguments={"command": "format C:"},
+        reason="Dangerous format.",
+    )
+
+    # Approve button must not be default or autoDefault
+    assert modal.approve_btn.isDefault() is False
+    assert modal.approve_btn.autoDefault() is False
+
+    # Simulate pressing Return without focus on approve button
+    return_event = QKeyEvent(QEvent.Type.KeyPress, Qt.Key_Return, Qt.NoModifier)
+    modal.keyPressEvent(return_event)
+    assert modal.approved is False
+    assert modal.timer.isActive() is True
+
+    # Simulate pressing Enter (numpad)
+    enter_event = QKeyEvent(QEvent.Type.KeyPress, Qt.Key_Enter, Qt.NoModifier)
+    modal.keyPressEvent(enter_event)
+    assert modal.approved is False
+    assert modal.timer.isActive() is True
+
+    # Clean up
+    modal.reject()
+    assert modal.timer.isActive() is False
+
+
+

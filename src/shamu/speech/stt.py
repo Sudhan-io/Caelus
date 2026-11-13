@@ -40,18 +40,12 @@ class FasterWhisperSTT(SpeechToTextEngine):
         self._model = None
 
     def _apply_cpu_affinity(self) -> None:
-        """Pins worker thread to designated Intel Performance-cores if supported."""
-        if not self.p_cores or psutil is None:
-            return
-        try:
-            proc = psutil.Process()
-            # Verify requested cores are within system logical core count
-            available_cores = psutil.cpu_count(logical=True) or 12
-            valid_cores = [c for c in self.p_cores if 0 <= c < available_cores]
-            if valid_cores:
-                proc.cpu_affinity(valid_cores)
-        except Exception as e:
-            logger.debug("Could not set CPU affinity to %s: %s", self.p_cores, e)
+        """Deprecated/No-op: Whole-process CPU affinity was removed (ST-01) to avoid
+        pinning the entire Python process (Qt GUI thread and asyncio event loop) to a subset
+        of cores, which starved GUI responsiveness during Whisper inference.
+        CTranslate2's cpu_threads parameter is used instead to control CPU parallelism.
+        """
+        pass
 
     def _get_model(self):
         """Lazy-loads WhisperModel into CPU memory."""
@@ -60,7 +54,6 @@ class FasterWhisperSTT(SpeechToTextEngine):
                 raise SpeechProcessingError(
                     "faster-whisper is not installed. Install via 'pip install faster-whisper'."
                 )
-            self._apply_cpu_affinity()
             self._model = WhisperModel(
                 self.model_size,
                 device=self.device,
@@ -75,8 +68,7 @@ class FasterWhisperSTT(SpeechToTextEngine):
         initial_prompt: Optional[str] = None,
         beam_size: Optional[int] = None,
     ) -> str:
-        """Runs blocking inference in thread pool with P-core affinity and dynamic prompt."""
-        self._apply_cpu_affinity()
+        """Runs blocking inference in thread pool with dynamic prompt."""
         model = self._get_model()
 
         kwargs = {

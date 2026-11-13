@@ -66,3 +66,50 @@ def test_stt_affinity_safe_fallback(monkeypatch):
     # Should not raise exception
     stt._apply_cpu_affinity()
 
+
+@pytest.mark.asyncio
+async def test_stt_no_process_cpu_affinity_called(monkeypatch):
+    """ST-01: Verify psutil.Process().cpu_affinity is NEVER called during STT inference.
+    Process-wide affinity pins the whole python process including Qt GUI thread and asyncio loop."""
+    affinity_called = False
+
+    class MockProcess:
+        def cpu_affinity(self, *args, **kwargs):
+            nonlocal affinity_called
+            affinity_called = True
+            raise AssertionError("psutil.Process().cpu_affinity should never be called!")
+
+    import shamu.speech.stt as stt_module
+    if stt_module.psutil is not None:
+        monkeypatch.setattr(stt_module.psutil, "Process", lambda: MockProcess())
+
+    monkeypatch.setattr("shamu.speech.stt.WhisperModel", MockWhisperModel)
+
+    stt = FasterWhisperSTT(model_size="base.en", p_cores=[0, 1, 2, 3], cpu_threads=4)
+    # Explicitly test _apply_cpu_affinity
+    stt._apply_cpu_affinity()
+    assert not affinity_called
+
+    # Test transcribe
+    dummy_audio = np.zeros(16000, dtype=np.int16).tobytes()
+    res = await stt.transcribe(dummy_audio)
+    assert res == "Hello from Faster Whisper"
+    assert not affinity_called
+
+
+def test_stt_ctranslate2_cpu_threads_configuration(monkeypatch):
+    """ST-01: Verify CTranslate2 cpu_threads is passed to WhisperModel without whole-process affinity."""
+    captured_init_kwargs = {}
+
+    class CapturingModel:
+        def __init__(self, model_size, **kwargs):
+            captured_init_kwargs.update(kwargs)
+
+    monkeypatch.setattr("shamu.speech.stt.WhisperModel", CapturingModel)
+
+    stt = FasterWhisperSTT(cpu_threads=6)
+    model = stt._get_model()
+    assert model is not None
+    assert captured_init_kwargs.get("cpu_threads") == 6
+
+

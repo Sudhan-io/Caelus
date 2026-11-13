@@ -235,3 +235,59 @@ async def test_sqlite_vectorized_cosine_similarity(memory_config: MemoryConfig):
     store.close()
 
 
+@pytest.mark.asyncio
+async def test_sqlite_bm25_weights_and_no_k1_b_sql_injection(tmp_path: Path):
+    """MEM-01: Verify bm25(memories_fts, 0.0, 1.0) is called without formatting k1/b into SQL."""
+    # Custom config with extreme bm25 parameters to ensure they are not string-formatted into SQL
+    cfg = MemoryConfig(db_path=str(tmp_path / "bm25_weights.db"), bm25_k1=999.9, bm25_b=888.8)
+    store = SQLiteMemoryStore(cfg)
+
+    await store.store(MemoryRecord(id="bm25-1", content="Quantum computing using superconducting qubits"))
+    await store.store(MemoryRecord(id="bm25-2", content="Classical algorithms for graph traversal"))
+
+    results = await store.search_lexical("superconducting qubits")
+    assert len(results) >= 1
+    assert results[0].id == "bm25-1"
+    assert results[0].score > 0.0
+
+    store.close()
+
+
+@pytest.mark.asyncio
+async def test_sqlite_wal_checkpoint_explicit_and_on_close(tmp_path: Path):
+    """MEM-02: SQLite store must support explicit and on-close PRAGMA wal_checkpoint(PASSIVE)."""
+    cfg = MemoryConfig(db_path=str(tmp_path / "checkpoint.db"))
+    store = SQLiteMemoryStore(cfg)
+
+    for i in range(10):
+        await store.store(MemoryRecord(id=f"chk-{i}", content=f"Checkpoint record {i}"))
+
+    # Explicit checkpoint call should succeed without raising
+    store.checkpoint()
+
+    # Verify records remain intact after checkpoint
+    rec = await store.get("chk-0")
+    assert rec is not None
+
+    # Closing runs checkpoint and closes connection safely
+    store.close()
+    assert store._conn is None
+
+
+@pytest.mark.asyncio
+async def test_sqlite_periodic_wal_checkpoint(tmp_path: Path):
+    """MEM-02: Store must trigger periodic checkpoint when write count exceeds threshold."""
+    cfg = MemoryConfig(db_path=str(tmp_path / "periodic_chk.db"))
+    store = SQLiteMemoryStore(cfg)
+    store._checkpoint_interval = 5  # Set small interval for test
+
+    # Write 6 items to trigger periodic checkpoint
+    for i in range(6):
+        await store.store(MemoryRecord(id=f"per-{i}", content=f"Periodic record {i}"))
+
+    # Write count should have reset after passing interval 5
+    assert store._write_count < 5
+
+    store.close()
+
+

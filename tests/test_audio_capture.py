@@ -96,3 +96,79 @@ def test_audio_capture_thread_safety():
     assert not capture.is_recording()
 
 
+class ControllableMockStream:
+    def __init__(self, callback, *args, **kwargs):
+        self.callback = callback
+        self.active = False
+        self.closed = False
+
+    def start(self):
+        self.active = True
+
+    def stop(self):
+        self.active = False
+
+    def close(self):
+        self.closed = True
+        self.active = False
+
+    def emit_chunk(self, val=0):
+        data = np.full((512, 1), fill_value=val, dtype=np.int16)
+        self.callback(data, 512, None, None)
+
+
+def test_audio_capture_persistent_stream_preserves_pre_speech(monkeypatch):
+    """SP-01: Verify stream is persistently active and pre-speech ring buffer is populated
+    while idle, preventing speech clipping upon start()."""
+    import sounddevice
+
+    created_streams = []
+
+    def mock_stream_factory(*args, **kwargs):
+        stream = ControllableMockStream(kwargs.get("callback"))
+        created_streams.append(stream)
+        return stream
+
+    monkeypatch.setattr(sounddevice, "InputStream", mock_stream_factory)
+
+    capture = PushToTalkCapture(sample_rate=16000, block_size=512, pre_buffer_ms=200)
+    assert len(created_streams) == 1
+    stream = created_streams[0]
+    assert stream.active  # Started during init for background pre-speech buffering
+
+    # Emit 5 chunks while idle (pre-speech)
+    for i in range(5):
+        stream.emit_chunk(val=100 + i)
+
+    assert len(capture._ring_buffer) == 5
+
+    # Activate Push-to-Talk
+    capture.start()
+    assert capture.is_recording()
+    # No new stream should have been created (no 150-350ms OS re-init latency)
+    assert len(created_streams) == 1
+
+    # Emit speech chunk while recording
+    stream.emit_chunk(val=999)
+
+    # Pre-speech chunks + speech chunk should be present
+    assert len(capture._chunks) == 6
+
+    # Stop Push-to-Talk
+    audio = capture.stop()
+    assert not capture.is_recording()
+    # Stream must remain active in background for next utterance
+    assert stream.active
+    assert not stream.closed
+    assert len(audio) == 6 * 512 * 2
+
+    # Subsequent idle chunk should populate ring buffer again
+    stream.emit_chunk(val=200)
+    assert len(capture._ring_buffer) == 1
+
+    # Cleanup
+    capture.close()
+    assert stream.closed
+
+
+

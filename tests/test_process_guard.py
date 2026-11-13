@@ -423,4 +423,24 @@ async def test_process_guard_resume_failure_fails_closed(process_guard, monkeypa
         )
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cmd", [
+    r"Write-Output \Windows\System32\notepad.exe",
+    r"Write-Output \Windows\System32\drivers\etc\hosts",
+    "Write-Output /Windows/System32/config",
+    r"Write-Output \Windows",
+    r"Write-Output \Users\victim\.ssh\id_rsa",
+    r"Get-Process | Where-Object { \Windows\System32 }",
+])
+async def test_powershell_root_relative_path_traversal_blocked(process_guard, cmd):
+    """AUDIT-06: Root-relative paths without drive letter pointing outside workspace must be rejected."""
+    with pytest.raises(PermissionDeniedError, match="outside workspace|unresolvable path"):
+        process_guard.validate_powershell_command(cmd)
+
+    # Pre-execution check must fail before subprocess invocation
+    with pytest.raises(PermissionDeniedError, match="outside workspace|unresolvable path"):
+        await process_guard.run_powershell(cmd)
+
+
+
 

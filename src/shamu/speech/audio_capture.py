@@ -2,11 +2,14 @@
 
 import asyncio
 import collections
+import logging
 import math
 import threading
 from typing import List, Optional
 import numpy as np
 from shamu.protocols import AudioCapture, AudioDeviceError
+
+logger = logging.getLogger(__name__)
 
 
 class PushToTalkCapture(AudioCapture):
@@ -17,6 +20,7 @@ class PushToTalkCapture(AudioCapture):
         sample_rate: int = 16000,
         block_size: int = 512,
         pre_buffer_ms: int = 200,
+        auto_start_stream: bool = True,
     ):
         self.sample_rate = sample_rate
         self.block_size = block_size
@@ -28,24 +32,16 @@ class PushToTalkCapture(AudioCapture):
         self._chunks: List[bytes] = []
         self._lock = threading.Lock()
 
-    def _audio_callback(self, indata, frames, time_info, status):
-        """Low-level sounddevice C callback; buffers audio chunks and maintains pre-buffer."""
-        data_bytes = indata.tobytes() if hasattr(indata, "tobytes") else bytes(indata)
-        with self._lock:
-            if self._recording:
-                self._chunks.append(data_bytes)
-            else:
-                self._ring_buffer.append(data_bytes)
+        if auto_start_stream:
+            try:
+                self._start_stream()
+            except Exception as e:
+                logger.debug("Initial background audio stream deferred: %s", e)
 
-    def start(self) -> None:
-        """Opens microphone stream and begins buffering, prepending pre-speech frames."""
-        with self._lock:
-            if self._recording:
-                return
-            # Prepend the pre-speech ring buffer so initial consonants are preserved
-            self._chunks = list(self._ring_buffer)
-            self._recording = True
-
+    def _start_stream(self) -> None:
+        """Starts persistent audio stream for continuous pre-speech buffering."""
+        if self._stream is not None:
+            return
         try:
             import sounddevice as sd
             self._stream = sd.InputStream(
@@ -57,33 +53,57 @@ class PushToTalkCapture(AudioCapture):
             )
             self._stream.start()
         except Exception as e:
-            with self._lock:
-                self._recording = False
             self._stream = None
             raise AudioDeviceError(f"Failed to start audio recording: {e}") from e
 
+    def _audio_callback(self, indata, frames, time_info, status):
+        """Low-level sounddevice C callback; buffers audio chunks and maintains pre-buffer."""
+        data_bytes = indata.tobytes() if hasattr(indata, "tobytes") else bytes(indata)
+        with self._lock:
+            if self._recording:
+                self._chunks.append(data_bytes)
+            else:
+                self._ring_buffer.append(data_bytes)
+
+    def start(self) -> None:
+        """Opens microphone stream if needed and begins buffering, prepending pre-speech frames."""
+        with self._lock:
+            if self._recording:
+                return
+            # Prepend the pre-speech ring buffer so initial consonants are preserved
+            self._chunks = list(self._ring_buffer)
+            self._recording = True
+
+        if self._stream is None:
+            try:
+                self._start_stream()
+            except Exception:
+                with self._lock:
+                    self._recording = False
+                raise
+
     def stop(self) -> bytes:
-        """Stops microphone stream and returns complete audio bytes."""
+        """Stops recording mode and returns complete audio bytes while keeping stream open for pre-buffering."""
         with self._lock:
             self._recording = False
-        if self._stream is not None:
-            try:
-                self._stream.stop()
-                self._stream.close()
-            except Exception:
-                pass
-            self._stream = None
-
-        with self._lock:
             result = b"".join(self._chunks)
             self._chunks.clear()
             self._ring_buffer.clear()
         return result
 
     def cancel(self) -> None:
-        """Aborts recording and discards audio buffers."""
+        """Aborts recording and discards audio buffers without closing stream."""
         with self._lock:
             self._recording = False
+            self._chunks.clear()
+            self._ring_buffer.clear()
+
+    def close(self) -> None:
+        """Stops and closes the persistent microphone stream."""
+        with self._lock:
+            self._recording = False
+            self._chunks.clear()
+            self._ring_buffer.clear()
         if self._stream is not None:
             try:
                 self._stream.stop()
@@ -91,9 +111,12 @@ class PushToTalkCapture(AudioCapture):
             except Exception:
                 pass
             self._stream = None
-        with self._lock:
-            self._chunks.clear()
-            self._ring_buffer.clear()
+
+    def __del__(self):
+        try:
+            self.close()
+        except Exception:
+            pass
 
     def is_recording(self) -> bool:
         """Returns True if audio capture is active."""

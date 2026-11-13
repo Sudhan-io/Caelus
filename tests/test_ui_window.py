@@ -130,6 +130,55 @@ def test_main_window_on_send(qapp):
     assert window.input_field.text() == ""
 
 
+def test_chat_card_debouncing_and_progressive_update(qapp):
+    """UI-11: ChatCard debounces markdown re-parsing while progressively updating text."""
+    card = ChatCard("", debounce_ms=100)
+    assert card._raw_text == ""
+    assert not card._render_timer.isActive()
+
+    # Append fast tokens simulating streaming
+    for token in ["Hello", " **world**", ", welcome", " to", " SHAMU!"]:
+        card.append_text(token)
+
+    # Progressive plain text is updated immediately
+    assert "Hello **world**, welcome to SHAMU!" in card.label.text()
+    # Timer is scheduled (debouncing markdown parsing)
+    assert card._render_timer.isActive() is True
+    assert card._pending_markdown is True
+
+    # Immediate flush executes markdown rendering
+    card.flush()
+    assert card._render_timer.isActive() is False
+    assert card._pending_markdown is False
+    assert "SHAMU!" in card._raw_text
+
+
+def test_window_stream_finished_finalizes_assistant_card(qapp):
+    """UI-11: MainWindow stream finished finalizes current assistant card."""
+    window = MainWindow()
+    window._on_chunk("Final token")
+    card = window.current_assistant_card
+    assert card is not None
+    assert card._render_timer.isActive() is True
+
+    window._on_stream_finished()
+    assert card._render_timer.isActive() is False
+    assert window.current_assistant_card is None
+
+
+def test_window_connect_hotkey_failure_notification(qapp):
+    """UI-09: MainWindow.connect_hotkey connects registration failure signal."""
+    from shamu.ui.hotkey import GlobalHotkeyListener
+    window = MainWindow()
+    listener = GlobalHotkeyListener()
+    window.connect_hotkey(listener)
+
+    assert window.status_pill.text() == "● Ready"
+    listener.registration_failed.emit("Conflict error")
+    assert "Hotkey Conflict" in window.status_pill.text()
+
+
+
 
 
 

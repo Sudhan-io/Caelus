@@ -32,6 +32,8 @@ class SQLiteMemoryStore:
         self._conn.row_factory = sqlite3.Row
 
         self._fts_available = False
+        self._write_count = 0
+        self._checkpoint_interval = 50
         self._init_db()
 
     def _init_db(self) -> None:
@@ -149,6 +151,9 @@ class SQLiteMemoryStore:
                         (record.id, blob, len(embedding)),
                     )
                 cur.execute("COMMIT;")
+                self._write_count += 1
+                if self._write_count >= self._checkpoint_interval:
+                    self._sync_checkpoint()
             except Exception:
                 cur.execute("ROLLBACK;")
                 raise
@@ -206,6 +211,9 @@ class SQLiteMemoryStore:
                             (record.id, blob, len(embedding)),
                         )
                 cur.execute("COMMIT;")
+                self._write_count += 1
+                if self._write_count >= self._checkpoint_interval:
+                    self._sync_checkpoint()
             except Exception:
                 cur.execute("ROLLBACK;")
                 raise
@@ -248,6 +256,10 @@ class SQLiteMemoryStore:
                     cur.execute("DELETE FROM memories_fts WHERE id = ?;", (record_id,))
                 cur.execute("DELETE FROM embeddings WHERE memory_id = ?;", (record_id,))
                 cur.execute("COMMIT;")
+                if changes > 0:
+                    self._write_count += 1
+                    if self._write_count >= self._checkpoint_interval:
+                        self._sync_checkpoint()
                 return changes > 0
             except Exception:
                 cur.execute("ROLLBACK;")
@@ -272,10 +284,11 @@ class SQLiteMemoryStore:
             cur = self._conn.cursor()
             # SQLite bm25() returns negative values where lower is better match.
             # We negate it so higher positive score is better match.
-            query_sql = f"""
+            # Column weights: 0.0 for unindexed id, 1.0 for content.
+            query_sql = """
                 SELECT
                     m.id, m.content, m.source, m.category, m.metadata, m.created_at,
-                    -bm25(memories_fts, {self.config.bm25_k1}, {self.config.bm25_b}) AS score
+                    -bm25(memories_fts, 0.0, 1.0) AS score
                 FROM memories_fts f
                 JOIN memories m ON f.id = m.id
                 WHERE memories_fts MATCH ?
@@ -419,11 +432,30 @@ class SQLiteMemoryStore:
                 for row in rows
             ]
 
-    def close(self) -> None:
-        """Closes the underlying SQLite connection."""
+    def checkpoint(self) -> None:
+        """Executes a passive WAL checkpoint (PRAGMA wal_checkpoint(PASSIVE))."""
+        self._sync_checkpoint()
+
+    def _sync_checkpoint(self) -> None:
         with self._lock:
             if self._conn:
+                try:
+                    cur = self._conn.cursor()
+                    cur.execute("PRAGMA wal_checkpoint(PASSIVE);")
+                    self._write_count = 0
+                except Exception:
+                    pass
+
+    def close(self) -> None:
+        """Closes the underlying SQLite connection after running a WAL checkpoint."""
+        with self._lock:
+            if self._conn:
+                try:
+                    self._sync_checkpoint()
+                except Exception:
+                    pass
                 try:
                     self._conn.close()
                 except Exception:
                     pass
+                self._conn = None

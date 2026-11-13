@@ -454,5 +454,85 @@ def test_dpapi_master_key_file_fallback_on_keyring_failure(tmp_path: Path, monke
         ledger2.close()
 
 
+def test_missing_checkpoint_with_active_log_raises_integrity_error(tmp_path: Path):
+    """AUDIT-03: If audit.jsonl has records but checkpoints.db is deleted, trigger lock and raise AuditIntegrityError."""
+    import sqlite3
+
+    log_file = tmp_path / "audit" / "audit.jsonl"
+    cp_file = tmp_path / "checkpoints" / "checkpoints.db"
+    key = b"M" * 32
+
+    # Step 1: Initialize ledger and log legitimate events
+    ledger1 = AuditLedger(log_path=log_file, checkpoint_path=cp_file, master_key=key)
+    for i in range(1, 4):
+        ledger1.append_event(
+            session_id="sess-1",
+            turn_id=f"turn-{i}",
+            tool_name="read_file",
+            arguments={"path": f"doc_{i}.txt"},
+            tier=PermissionTier.TIER_1_READ_ONLY,
+            decision="ALLOW",
+        )
+    ledger1.close()
+
+    # Step 2: Delete checkpoint database entirely (simulating attacker wiping checkpoint store)
+    cp_file.unlink()
+    assert not cp_file.exists()
+
+    # Step 3: Verify that verify_integrity() triggers is_locked=True and raises AuditIntegrityError
+    ledger2 = AuditLedger(log_path=log_file, checkpoint_path=cp_file, master_key=key, auto_verify=False)
+    try:
+        assert ledger2.is_locked is False
+        with pytest.raises(AuditIntegrityError, match="tampering/truncation alarm"):
+            ledger2.verify_integrity()
+        assert ledger2.is_locked is True
+
+        # Ensure ledger is locked and blocks subsequent appends
+        with pytest.raises(AuditIntegrityError, match="locked"):
+            ledger2.append_event(
+                session_id="sess-1",
+                turn_id="turn-4",
+                tool_name="read_file",
+                arguments={"path": "doc_4.txt"},
+                tier=PermissionTier.TIER_1_READ_ONLY,
+                decision="ALLOW",
+            )
+    finally:
+        ledger2.close()
+
+    # Step 4: Verify that checkpoint database with no checkpoint record also triggers lock and raises
+    conn = sqlite3.connect(cp_file)
+    conn.execute("DELETE FROM audit_checkpoints")
+    conn.commit()
+    conn.close()
+
+    ledger3 = AuditLedger(log_path=log_file, checkpoint_path=cp_file, master_key=key, auto_verify=False)
+    try:
+        with pytest.raises(AuditIntegrityError, match="tampering/truncation alarm"):
+            ledger3.verify_integrity()
+        assert ledger3.is_locked is True
+    finally:
+        ledger3.close()
+
+    # Step 5: Verify that startup with auto_verify=True locks the ledger immediately
+    ledger4 = AuditLedger(log_path=log_file, checkpoint_path=cp_file, master_key=key, auto_verify=True)
+    try:
+        assert ledger4.is_locked is True
+        with pytest.raises(AuditIntegrityError, match="locked"):
+            ledger4.append_event(
+                session_id="sess-1",
+                turn_id="turn-5",
+                tool_name="read_file",
+                arguments={"path": "doc_5.txt"},
+                tier=PermissionTier.TIER_1_READ_ONLY,
+                decision="ALLOW",
+            )
+        with pytest.raises(AuditIntegrityError, match="tampering/truncation alarm"):
+            ledger4.verify_integrity()
+    finally:
+        ledger4.close()
+
+
+
 
 

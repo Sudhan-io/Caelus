@@ -9,15 +9,26 @@ from shamu.types import MemoryRecord
 from shamu.memory.embedding import EmbeddingEngine
 
 
-def reciprocal_rank_fusion(ranked_lists: List[List[str]], k: int = 60) -> Dict[str, float]:
+def reciprocal_rank_fusion(
+    ranked_lists: List[List[str]],
+    k: int = 60,
+    normalize: bool = False,
+) -> Dict[str, float]:
     """Calculates Reciprocal Rank Fusion (RRF) scores across multiple ranked document lists.
 
     Score formula: RRF_score(d) = sum(1 / (k + rank(d)))
+    If normalize is True, scores are divided by (len(ranked_lists) / (k + 1.0)) to normalize to [0.0, 1.0].
     """
     scores: Dict[str, float] = defaultdict(float)
     for doc_list in ranked_lists:
         for rank, doc_id in enumerate(doc_list, start=1):
             scores[doc_id] += 1.0 / (k + rank)
+
+    if normalize and ranked_lists:
+        max_possible = len(ranked_lists) / (k + 1.0)
+        if max_possible > 0:
+            return {doc_id: min(1.0, max(0.0, s / max_possible)) for doc_id, s in scores.items()}
+
     return dict(scores)
 
 
@@ -78,10 +89,19 @@ class HybridRetriever:
         lexical_ids = [m.id for m in lexical_candidates]
         vector_ids = [m.id for m in vector_candidates]
 
+        k = self.config.hybrid_rrf_k
         fused_scores = reciprocal_rank_fusion(
             [lexical_ids, vector_ids],
-            k=self.config.hybrid_rrf_k,
+            k=k,
         )
+
+        # Normalize RRF scores to [0.0, 1.0] by dividing by (2.0 / (k + 1.0))
+        # so results are not incorrectly dropped by standard min_relevance_score thresholds
+        max_score = 2.0 / (k + 1.0)
+        normalized_scores = {
+            doc_id: min(1.0, max(0.0, raw_score / max_score))
+            for doc_id, raw_score in fused_scores.items()
+        }
 
         # Map ID back to MemoryRecord
         id_to_record: Dict[str, MemoryRecord] = {m.id: m for m in lexical_candidates}
@@ -90,7 +110,7 @@ class HybridRetriever:
                 id_to_record[m.id] = m
 
         fused_records: List[MemoryRecord] = []
-        for doc_id, score in fused_scores.items():
+        for doc_id, score in normalized_scores.items():
             if score >= self.config.min_relevance_score and doc_id in id_to_record:
                 record = id_to_record[doc_id]
                 record.score = score

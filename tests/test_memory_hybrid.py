@@ -157,3 +157,49 @@ def test_format_retrieved_context_empty_and_populated():
     assert "[preference] User prefers concise answers" in formatted
     assert "[project] Project uses uv and Python 3.12" in formatted
 
+
+def test_reciprocal_rank_fusion_normalized():
+    """MEM-04: reciprocal_rank_fusion with normalize=True bounds scores in [0.0, 1.0]."""
+    list1 = ["doc_top", "doc_mid"]
+    list2 = ["doc_top", "doc_other"]
+    k = 60
+
+    scores = reciprocal_rank_fusion([list1, list2], k=k, normalize=True)
+
+    # doc_top is rank 1 in both lists -> score must be 1.0
+    assert pytest.approx(scores["doc_top"], 1e-5) == 1.0
+    # doc_mid is rank 2 in list 1 only -> score < 0.5
+    assert 0.0 < scores["doc_mid"] < 0.5
+    # doc_other is rank 2 in list 2 only
+    assert pytest.approx(scores["doc_other"], 1e-5) == scores["doc_mid"]
+
+
+@pytest.mark.asyncio
+async def test_hybrid_retriever_not_dropped_by_standard_threshold(tmp_path: Path):
+    """MEM-04: Standard min_relevance_score thresholds (e.g. 0.3-0.5) must not drop relevant hybrid results."""
+    cfg = MemoryConfig(
+        db_path=str(tmp_path / "threshold_test.db"),
+        fts_enabled=True,
+        hybrid_rrf_k=60,
+        min_relevance_score=0.4,  # Standard threshold; unnormalized RRF max score is ~0.033
+        max_retrieved_memories=5,
+    )
+    store = SQLiteMemoryStore(cfg)
+    mock_backend = MockEmbeddingBackend(dim=4)
+    embedding_engine = EmbeddingEngine(cfg, backend=mock_backend)
+
+    rec = MemoryRecord(id="rec-hit", content="Postgres connection pooling and query optimization", category="db")
+    v = embedding_engine.embed_text(rec.content)
+    await store.store(rec, embedding=v)
+
+    retriever = HybridRetriever(store, embedding_engine, cfg)
+    results = await retriever.retrieve("Postgres connection", limit=3)
+
+    # Must NOT be dropped by min_relevance_score=0.4
+    assert len(results) == 1
+    assert results[0].id == "rec-hit"
+    assert 0.4 <= results[0].score <= 1.0
+
+    store.close()
+
+

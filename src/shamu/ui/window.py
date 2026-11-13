@@ -1,7 +1,7 @@
 """PySide6 Floating Companion Desktop Window for SHAMU."""
 
-from typing import Optional
-from PySide6.QtCore import Qt, Signal, QObject
+from typing import Optional, Any
+from PySide6.QtCore import Qt, Signal, QObject, QTimer
 from PySide6.QtWidgets import (
     QMainWindow,
     QWidget,
@@ -29,28 +29,57 @@ class UIBridge(QObject):
 class ChatCard(QFrame):
     """Visual speech card for user or assistant messages."""
 
-    def __init__(self, text: str, is_user: bool = False, parent=None):
+    def __init__(self, text: str, is_user: bool = False, debounce_ms: int = 50, parent=None):
         super().__init__(parent)
         self.setObjectName("UserCard" if is_user else "AssistantCard")
         self._raw_text = text
+        self.debounce_ms = debounce_ms
+        self._pending_markdown = False
+
+        self._render_timer = QTimer(self)
+        self._render_timer.setSingleShot(True)
+        self._render_timer.timeout.connect(self._render_markdown)
+
         layout = QVBoxLayout(self)
         layout.setContentsMargins(12, 10, 12, 10)
 
         self.label = QLabel(self)
         self.label.setWordWrap(True)
         self.label.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        if hasattr(self.label, "setMarkdown"):
-            self.label.setMarkdown(text)
-        else:
-            self.label.setText(text)
         layout.addWidget(self.label)
 
-    def append_text(self, new_text: str):
-        self._raw_text += new_text
+        self._render_markdown()
+
+    def _render_markdown(self):
+        self._pending_markdown = False
         if hasattr(self.label, "setMarkdown"):
             self.label.setMarkdown(self._raw_text)
         else:
             self.label.setText(self._raw_text)
+
+    def append_text(self, new_text: str):
+        self._raw_text += new_text
+        if self.debounce_ms <= 0:
+            self._render_markdown()
+            return
+
+        # Progressive text update immediately without expensive markdown document re-parsing
+        self.label.setText(self._raw_text)
+        self._pending_markdown = True
+
+        # Debounce full markdown parsing
+        if not self._render_timer.isActive():
+            self._render_timer.start(self.debounce_ms)
+
+    def flush(self):
+        """Immediately flush and render pending markdown formatting."""
+        if hasattr(self, "_render_timer") and self._render_timer.isActive():
+            self._render_timer.stop()
+        self._render_markdown()
+
+    def finalize(self):
+        """Finalize card display when streaming finishes."""
+        self.flush()
 
 
 class MainWindow(QMainWindow):
@@ -176,7 +205,17 @@ class MainWindow(QMainWindow):
         self.status_pill.setText(f"● {status_text}")
 
     def _on_stream_finished(self):
+        if self.current_assistant_card is not None:
+            self.current_assistant_card.finalize()
         self.current_assistant_card = None
+
+    def connect_hotkey(self, hotkey_listener: Any):
+        """Connect hotkey listener to notify the user of registration errors."""
+        if hasattr(hotkey_listener, "registration_failed"):
+            hotkey_listener.registration_failed.connect(self._on_hotkey_registration_failed)
+
+    def _on_hotkey_registration_failed(self, error_msg: str):
+        self._on_status("Hotkey Conflict")
 
     def _scroll_to_bottom(self):
         if self._auto_scroll_enabled:
