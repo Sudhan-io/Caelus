@@ -102,3 +102,17 @@ class ModelGateway(ModelProvider):
                 self.on_fallback("Local Ollama failed; failing over to OpenRouter.", exc)
             return await self.openrouter.complete_chat(messages, tools, temperature, max_tokens)
 
+    async def aclose(self) -> None:
+        """Closes both primary and fallback provider connection pools."""
+        if hasattr(self.ollama, "aclose"):
+            await self.ollama.aclose()
+        if hasattr(self.openrouter, "aclose"):
+            await self.openrouter.aclose()
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc_val, exc_tb):
+        await self.aclose()
+
+

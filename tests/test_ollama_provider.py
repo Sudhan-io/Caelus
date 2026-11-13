@@ -254,5 +254,21 @@ async def test_ollama_http_500_raises_provider_unavailable(monkeypatch):
     assert exc_info.value.provider == "ollama"
 
 
+@pytest.mark.asyncio
+async def test_ollama_connection_pool_reuse():
+    """ARCH-06 / PERF-06: Consecutive calls to OllamaProvider reuse the same persistent HTTP client."""
+    client_instance = httpx.AsyncClient()
+    provider = OllamaProvider(client=client_instance)
+
+    assert provider._get_client() is client_instance
+    assert provider._get_client() is client_instance
+
+    # Test clean close
+    await provider.aclose()
+    assert provider._client is None
+    assert client_instance.is_closed is True
+
+
+
 
 

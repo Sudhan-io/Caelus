@@ -21,11 +21,31 @@ class OpenRouterProvider(ModelProvider):
         api_key: Optional[str] = None,
         model: str = "google/gemini-2.5-flash",
         timeout: float = 30.0,
+        client: Optional[httpx.AsyncClient] = None,
     ):
         self.api_key = api_key or get_api_key("openrouter")
         self.model = model
         self.timeout = timeout
         self.base_url = "https://openrouter.ai/api/v1"
+        self._client = client
+
+    def _get_client(self) -> httpx.AsyncClient:
+        if self._client is None or getattr(self._client, "is_closed", False):
+            self._client = httpx.AsyncClient(timeout=self.timeout)
+        return self._client
+
+    async def aclose(self) -> None:
+        """Closes the persistent HTTP client connection pool."""
+        if self._client is not None:
+            if hasattr(self._client, "aclose"):
+                await self._client.aclose()
+            self._client = None
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc_val, exc_tb):
+        await self.aclose()
 
     def _get_headers(self) -> dict:
         if not self.api_key:
@@ -61,9 +81,9 @@ class OpenRouterProvider(ModelProvider):
         if tools:
             payload["tools"] = [t.to_openai_dict() for t in tools]
 
+        client = self._get_client()
         try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
-                async with client.stream("POST", url, json=payload, headers=headers) as response:
+            async with client.stream("POST", url, json=payload, headers=headers) as response:
                     if response.status_code == 401:
                         raise ProviderAuthError("OpenRouter authentication failed (HTTP 401). Invalid API key.", provider="openrouter")
                     if response.status_code == 429:
@@ -157,39 +177,39 @@ class OpenRouterProvider(ModelProvider):
         if tools:
             payload["tools"] = [t.to_openai_dict() for t in tools]
 
+        client = self._get_client()
         try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
-                res = await client.post(url, json=payload, headers=headers)
-                if res.status_code == 401:
-                    raise ProviderAuthError("OpenRouter authentication failed (HTTP 401).", provider="openrouter")
-                if res.status_code == 429:
-                    raise ProviderUnavailableError("OpenRouter rate limit reached (HTTP 429).", provider="openrouter")
-                if res.status_code != 200:
-                    raise ShamuError(f"OpenRouter error {res.status_code}: {res.text}")
+            res = await client.post(url, json=payload, headers=headers)
+            if res.status_code == 401:
+                raise ProviderAuthError("OpenRouter authentication failed (HTTP 401).", provider="openrouter")
+            if res.status_code == 429:
+                raise ProviderUnavailableError("OpenRouter rate limit reached (HTTP 429).", provider="openrouter")
+            if res.status_code != 200:
+                raise ShamuError(f"OpenRouter error {res.status_code}: {res.text}")
 
-                data = res.json()
-                choice = data.get("choices", [{}])[0]
-                msg = choice.get("message", {})
-                content = msg.get("content")
-                finish_reason = choice.get("finish_reason")
+            data = res.json()
+            choice = data.get("choices", [{}])[0]
+            msg = choice.get("message", {})
+            content = msg.get("content")
+            finish_reason = choice.get("finish_reason")
 
-                tool_calls = None
-                if "tool_calls" in msg and msg["tool_calls"]:
-                    tool_calls = [
-                        ToolCall(
-                            id=tc.get("id", ""),
-                            name=tc.get("function", {}).get("name", ""),
-                            arguments=tc.get("function", {}).get("arguments", "{}"),
-                        )
-                        for tc in msg["tool_calls"]
-                    ]
+            tool_calls = None
+            if "tool_calls" in msg and msg["tool_calls"]:
+                tool_calls = [
+                    ToolCall(
+                        id=tc.get("id", ""),
+                        name=tc.get("function", {}).get("name", ""),
+                        arguments=tc.get("function", {}).get("arguments", "{}"),
+                    )
+                    for tc in msg["tool_calls"]
+                ]
 
-                return ChatResponse(
-                    content=content,
-                    tool_calls=tool_calls,
-                    finish_reason=finish_reason,
-                    usage=data.get("usage"),
-                )
+            return ChatResponse(
+                content=content,
+                tool_calls=tool_calls,
+                finish_reason=finish_reason,
+                usage=data.get("usage"),
+            )
         except httpx.ConnectError as e:
             raise ProviderUnavailableError("OpenRouter service unreachable.", provider="openrouter") from e
         except httpx.TimeoutException as e:

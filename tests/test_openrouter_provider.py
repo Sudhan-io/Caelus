@@ -111,3 +111,19 @@ async def test_openrouter_multi_tool_streaming_separated_indices(monkeypatch):
     assert call_2_chunks[-1].name == "write_file"
 
 
+@pytest.mark.asyncio
+async def test_openrouter_connection_pool_reuse():
+    """ARCH-06 / PERF-06: Consecutive calls to OpenRouterProvider reuse the same persistent HTTP client."""
+    client_instance = httpx.AsyncClient()
+    provider = OpenRouterProvider(api_key="mock-key", client=client_instance)
+
+    assert provider._get_client() is client_instance
+    assert provider._get_client() is client_instance
+
+    # Test clean close
+    await provider.aclose()
+    assert provider._client is None
+    assert client_instance.is_closed is True
+
+
+

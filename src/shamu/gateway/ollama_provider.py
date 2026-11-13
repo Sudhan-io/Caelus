@@ -22,11 +22,31 @@ class OllamaProvider(ModelProvider):
         model: str = "qwen2.5:7b-instruct-q4_K_M",
         timeout: float = 30.0,
         inference_config: Optional[InferenceConfig] = None,
+        client: Optional[httpx.AsyncClient] = None,
     ):
         self.base_url = base_url.rstrip("/")
         self.model = model
         self.timeout = timeout
         self.inference_config = inference_config or InferenceConfig()
+        self._client = client
+
+    def _get_client(self) -> httpx.AsyncClient:
+        if self._client is None or getattr(self._client, "is_closed", False):
+            self._client = httpx.AsyncClient(timeout=self.timeout)
+        return self._client
+
+    async def aclose(self) -> None:
+        """Closes the persistent HTTP client connection pool."""
+        if self._client is not None:
+            if hasattr(self._client, "aclose"):
+                await self._client.aclose()
+            self._client = None
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc_val, exc_tb):
+        await self.aclose()
 
     def _build_options(self, temperature: float, include_advanced: bool = True) -> dict:
         opts: dict = {
@@ -64,9 +84,9 @@ class OllamaProvider(ModelProvider):
         if tools:
             payload["tools"] = [t.to_openai_dict() for t in tools]
 
+        client = self._get_client()
         try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
-                async with client.stream("POST", url, json=payload) as response:
+            async with client.stream("POST", url, json=payload) as response:
                     if response.status_code != 200:
                         error_text = await response.aread()
                         decoded_error = error_text.decode("utf-8", errors="replace")
@@ -168,40 +188,40 @@ class OllamaProvider(ModelProvider):
         if tools:
             payload["tools"] = [t.to_openai_dict() for t in tools]
 
+        client = self._get_client()
         try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
-                res = await client.post(url, json=payload)
-                if res.status_code != 200:
-                    text = res.text
-                    if "out of memory" in text.lower() or "cuda" in text.lower():
-                        raise ContextWindowExceededError(f"Ollama GPU Out of Memory: {text}")
-                    if res.status_code >= 500:
-                        raise ProviderUnavailableError(f"Ollama server error (HTTP {res.status_code}): {text}", provider="ollama")
-                    raise ShamuError(f"Ollama error {res.status_code}: {text}")
+            res = await client.post(url, json=payload)
+            if res.status_code != 200:
+                text = res.text
+                if "out of memory" in text.lower() or "cuda" in text.lower():
+                    raise ContextWindowExceededError(f"Ollama GPU Out of Memory: {text}")
+                if res.status_code >= 500:
+                    raise ProviderUnavailableError(f"Ollama server error (HTTP {res.status_code}): {text}", provider="ollama")
+                raise ShamuError(f"Ollama error {res.status_code}: {text}")
 
-                data = res.json()
-                choice = data.get("choices", [{}])[0]
-                msg = choice.get("message", {})
-                content = msg.get("content")
-                finish_reason = choice.get("finish_reason")
+            data = res.json()
+            choice = data.get("choices", [{}])[0]
+            msg = choice.get("message", {})
+            content = msg.get("content")
+            finish_reason = choice.get("finish_reason")
 
-                tool_calls = None
-                if "tool_calls" in msg and msg["tool_calls"]:
-                    tool_calls = [
-                        ToolCall(
-                            id=tc.get("id", ""),
-                            name=tc.get("function", {}).get("name", ""),
-                            arguments=tc.get("function", {}).get("arguments", "{}"),
-                        )
-                        for tc in msg["tool_calls"]
-                    ]
+            tool_calls = None
+            if "tool_calls" in msg and msg["tool_calls"]:
+                tool_calls = [
+                    ToolCall(
+                        id=tc.get("id", ""),
+                        name=tc.get("function", {}).get("name", ""),
+                        arguments=tc.get("function", {}).get("arguments", "{}"),
+                    )
+                    for tc in msg["tool_calls"]
+                ]
 
-                return ChatResponse(
-                    content=content,
-                    tool_calls=tool_calls,
-                    finish_reason=finish_reason,
-                    usage=data.get("usage"),
-                )
+            return ChatResponse(
+                content=content,
+                tool_calls=tool_calls,
+                finish_reason=finish_reason,
+                usage=data.get("usage"),
+            )
         except httpx.ConnectError as e:
             raise ProviderUnavailableError(
                 f"Ollama server unreachable at {self.base_url}",
