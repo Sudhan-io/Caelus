@@ -460,5 +460,75 @@ async def test_record_utterance_preserves_pre_speech(monkeypatch):
         capture.close()
 
 
+def test_audio_capture_zero_ambient_listening_when_auto_start_disabled(monkeypatch):
+    """SEC-P0-01 Verification: Zero ambient audio capture when auto_start_stream is False."""
+    import sounddevice
+    stream_created = False
+
+    def mock_stream_factory(*args, **kwargs):
+        nonlocal stream_created
+        stream_created = True
+        return ControllableMockStream(kwargs.get("callback"))
+
+    monkeypatch.setattr(sounddevice, "InputStream", mock_stream_factory)
+
+    # Instantiate capture with explicit auto_start_stream=False
+    capture = PushToTalkCapture(sample_rate=16000, auto_start_stream=False)
+    try:
+        # Stream must not be created or running
+        assert not capture.is_recording()
+        assert capture._stream is None
+        assert not stream_created
+        assert len(capture._ring_buffer) == 0
+    finally:
+        capture.close()
+
+
+def test_audio_capture_on_demand_stream_lifecycle(monkeypatch):
+    """SEC-P0-01 Verification: Stream opens strictly on demand and closes/stops cleanly."""
+    import sounddevice
+    mock_stream = None
+
+    def mock_stream_factory(*args, **kwargs):
+        nonlocal mock_stream
+        mock_stream = ControllableMockStream(kwargs.get("callback"))
+        return mock_stream
+
+    monkeypatch.setattr(sounddevice, "InputStream", mock_stream_factory)
+
+    capture = PushToTalkCapture(sample_rate=16000, auto_start_stream=False)
+    try:
+        assert capture._stream is None
+
+        # Start recording (support both start() and start_recording() alias)
+        if hasattr(capture, "start_recording"):
+            capture.start_recording()
+        else:
+            capture.start()
+
+        assert capture.is_recording()
+        assert capture._stream is not None
+        assert mock_stream.active
+
+        # Feed some audio chunks
+        mock_stream.emit_chunk(val=100)
+        mock_stream.emit_chunk(val=200)
+
+        # Stop recording
+        if hasattr(capture, "stop_recording"):
+            audio = capture.stop_recording()
+        else:
+            audio = capture.stop()
+
+        assert not capture.is_recording()
+        assert len(audio) > 0
+
+        # Ring buffer and internal chunks must be purged
+        assert len(capture._chunks) == 0
+        assert len(capture._ring_buffer) == 0
+    finally:
+        capture.close()
+
+
 
 
