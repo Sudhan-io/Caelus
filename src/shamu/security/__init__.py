@@ -27,6 +27,13 @@ from shamu.security.firewall import (
     TIER_3_TOOLS,
     ToolExecutor,
 )
+from shamu.security.log_scrubber import (
+    LogSecretScrubber,
+    attach_scrubber_to_logger,
+    configure_centralized_logging,
+    scrub_secrets_from_string,
+    scrub_secrets_recursive,
+)
 from shamu.security.path_guard import (
     PathSecurityViolationError,
     WindowsPathGuard,
@@ -70,4 +77,8 @@ __all__ = [
     "TIER_1_TOOLS",
     "TIER_2_TOOLS",
     "TIER_3_TOOLS",
+    "LogSecretScrubber",
+    "configure_centralized_logging",
+    "attach_scrubber_to_logger",
+    "scrub_secrets_from_string",
 ]

@@ -32,6 +32,7 @@ from shamu.memory.context_compactor import ContextCompactor
 from shamu.security.firewall import ExecutionFirewall, SecurityFirewall
 from shamu.security.approval_manager import ApprovalRequest, ApprovalResponse
 from shamu.security.audit import AuditLogger
+from shamu.security.log_scrubber import configure_centralized_logging
 from shamu.ui.window import MainWindow, UIBridge
 from shamu.ui.tray import ShamuTrayIcon
 from shamu.ui.hotkey import GlobalHotkeyListener
@@ -635,6 +636,10 @@ class ShamuApp:
 
 
 def main():
+    try:
+        configure_centralized_logging()
+    except Exception:
+        pass
     app = ShamuApp()
     sys.exit(app.run())
 
