@@ -450,5 +450,47 @@ async def test_powershell_root_relative_path_traversal_blocked(process_guard, cm
         await process_guard.run_powershell(cmd)
 
 
+def test_process_guard_job_object_constants_and_memory_ceiling(process_guard):
+    """M0 Safety: Asserts that Job Object limits are configured with KILL_ON_JOB_CLOSE and 2 GB memory ceiling."""
+    import ctypes
+    from ctypes import wintypes
+    from shamu.security.process_guard import (
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOB_OBJECT_LIMIT_JOB_MEMORY,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JobObjectExtendedLimitInformation,
+    )
+
+    # Assert WinAPI constants
+    assert JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE == 0x2000
+    assert JOB_OBJECT_LIMIT_JOB_MEMORY == 0x200
+
+    # 2 GB limit must equal exactly 2,147,483,648 bytes
+    expected_limit_bytes = 2 * 1024 * 1024 * 1024
+    assert expected_limit_bytes == 2147483648
+
+    if sys.platform == "win32":
+        job = process_guard._create_job_object()
+        assert job is not None
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        try:
+            info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
+            return_len = wintypes.DWORD()
+            success = kernel32.QueryInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                ctypes.byref(info),
+                ctypes.sizeof(info),
+                ctypes.byref(return_len),
+            )
+            assert success != 0
+            assert bool(info.BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)
+            assert bool(info.BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_JOB_MEMORY)
+            assert info.JobMemoryLimit == 2147483648
+        finally:
+            kernel32.CloseHandle(job)
+
+
+
 
 

@@ -174,6 +174,7 @@ def _create_test_firewall(ws: Path, memory_store=None):
 
 @pytest.mark.asyncio
 async def test_kill_process_protection_and_execution(tmp_path: Path):
+    import asyncio
     import os
     import sys
     import subprocess
@@ -192,27 +193,43 @@ async def test_kill_process_protection_and_execution(tmp_path: Path):
         await firewall.execute_tool("kill_process", {"pid": 0})
     assert isinstance(exc_info.value, ProcessProtectionError)
 
-    # 2. Protection validation: current process pid must be blocked
+    # 2. Protection validation: current process and parent process must be blocked
     with pytest.raises((PermissionDeniedError, ToolExecutionError)) as exc_info:
         await firewall.execute_tool("kill_process", {"pid": os.getpid()})
     assert isinstance(exc_info.value, ProcessProtectionError)
+
+    if hasattr(os, "getppid"):
+        with pytest.raises((PermissionDeniedError, ToolExecutionError)) as exc_info:
+            await firewall.execute_tool("kill_process", {"pid": os.getppid()})
+        assert isinstance(exc_info.value, ProcessProtectionError)
 
     # 3. Graceful handling of non-existent PID
     result_nonexistent = await firewall.execute_tool("kill_process", {"pid": 9999999})
     assert "not found" in result_nonexistent
 
-    # 4. Successful termination of real process
-    sub = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    # 4. Successful termination of real disposable child process
+    sub = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(10)"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
     try:
         pid = sub.pid
-        result_kill = await firewall.execute_tool("kill_process", {"pid": pid})
+        result_kill = await asyncio.wait_for(
+            firewall.execute_tool("kill_process", {"pid": pid}),
+            timeout=5.0,
+        )
         assert "terminated successfully" in result_kill
         # Confirm process is actually terminated
-        time.sleep(0.2)
+        sub.wait(timeout=3.0)
         assert sub.poll() is not None
     finally:
         if sub.poll() is None:
-            sub.kill()
+            try:
+                sub.kill()
+                sub.wait(timeout=2.0)
+            except Exception:
+                pass
 
 
 @pytest.mark.asyncio

@@ -1,5 +1,6 @@
 """Tests for ExecutionFirewall process protection and Windows critical system binary guard (CANON-P1-01)."""
 
+import asyncio
 import os
 import sys
 import time
@@ -90,6 +91,15 @@ async def test_system_and_self_pid_protection(tmp_path: Path):
     with pytest.raises(ProcessProtectionError):
         await fw.execute_tool("kill_process", {"pid": os.getpid()})
 
+    # Parent terminal PID
+    if hasattr(os, "getppid"):
+        parent_pid = os.getppid()
+        with pytest.raises(ProcessProtectionError):
+            await fw.execute_tool("kill_process", {"pid": parent_pid})
+        dec_parent = fw.evaluate_tool_call("kill_process", {"pid": parent_pid})
+        assert dec_parent.tier == PermissionTier.PROHIBITED
+        assert not dec_parent.allowed
+
     # Legacy evaluate_tool_call also marks these PROHIBITED
     dec_4 = fw.evaluate_tool_call("kill_process", {"pid": 4})
     assert dec_4.tier == PermissionTier.PROHIBITED
@@ -112,6 +122,8 @@ async def test_system_and_self_pid_protection(tmp_path: Path):
     "svchost.exe",
     "CSRSS.EXE",
     "lsass",
+    "explorer.exe",
+    "explorer",
 ])
 async def test_critical_windows_processes_blocked(tmp_path: Path, binary_name: str):
     """Mocks critical Windows system processes to verify kill_process strictly blocks them."""
@@ -219,19 +231,30 @@ async def test_nonexistent_pid_graceful_handling(tmp_path: Path):
 
 @pytest.mark.asyncio
 async def test_legitimate_user_process_termination(tmp_path: Path):
-    """Legitimate disposable child process is successfully validated and terminated."""
+    """Legitimate disposable child process is successfully validated and terminated with safe cleanup."""
     fw = _create_test_firewall(tmp_path)
 
-    sub = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    sub = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(10)"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
     try:
         pid = sub.pid
-        result = await fw.execute_tool("kill_process", {"pid": pid})
+        result = await asyncio.wait_for(
+            fw.execute_tool("kill_process", {"pid": pid}),
+            timeout=5.0,
+        )
         assert "terminated successfully" in result
-        time.sleep(0.2)
+        sub.wait(timeout=3.0)
         assert sub.poll() is not None
     finally:
         if sub.poll() is None:
-            sub.kill()
+            try:
+                sub.kill()
+                sub.wait(timeout=2.0)
+            except Exception:
+                pass
 
 
 @pytest.mark.asyncio

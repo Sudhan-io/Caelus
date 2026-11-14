@@ -73,6 +73,8 @@ CRITICAL_SYSTEM_PROCESSES: Set[str] = {
     "sihost.exe",
     "lsaiso.exe",
     "securityhealthservice.exe",
+    "explorer.exe",
+    "explorer",
     # Memory Compression
     "memory compression",
 }
@@ -95,15 +97,16 @@ def is_critical_process_name(name: Optional[str]) -> bool:
 
 
 def validate_process_target(pid: int) -> None:
-    """Validates that a PID does not correspond to a protected system process or the current process.
+    """Validates that a PID does not correspond to a protected system process,
+    the current process, or the parent terminal process.
 
     Enforces fail-closed semantics: if process identity cannot be verified
     or access is denied, ProcessProtectionError is raised.
     """
-    if pid <= 4 or pid == os.getpid():
+    if pid <= 4 or pid == os.getpid() or (hasattr(os, "getppid") and pid == os.getppid()):
         raise ProcessProtectionError(
             pid,
-            reason="Cannot terminate core system (PID <= 4) or current process.",
+            reason="Cannot terminate core system (PID <= 4), current process, or parent terminal.",
         )
 
     import psutil
@@ -648,10 +651,10 @@ class ToolExecutor:
 
         if tool_name == "kill_process":
             pid = int(arguments["pid"])
-            if pid <= 4 or pid == os.getpid():
+            if pid <= 4 or pid == os.getpid() or (hasattr(os, "getppid") and pid == os.getppid()):
                 raise ProcessProtectionError(
                     pid,
-                    reason="Cannot terminate core system (PID <= 4) or current process.",
+                    reason="Cannot terminate core system (PID <= 4), current process, or parent terminal.",
                 )
 
             def _kill():
