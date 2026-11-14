@@ -145,27 +145,14 @@ class AgentWorker(QThread):
     def _set_companion_state(self, state: Any):
         """Helper to record companion state and emit companion_state_changed signal."""
         val = state.value if hasattr(state, "value") else str(state)
+        if getattr(self, "current_companion_state", None) == val:
+            return
         self.current_companion_state = val
         if hasattr(self.bridge, "companion_state_changed"):
             try:
                 self.bridge.companion_state_changed.emit(val)
             except Exception as e:
                 logger.debug("Failed to emit companion_state_changed: %s", e)
-
-    def start_push_to_talk(self):
-        """Signals start of push-to-talk voice capture."""
-        self._set_companion_state(CompanionState.LISTENING)
-        self.submit_listen()
-
-    def stop_push_to_talk(self):
-        """Signals release of push-to-talk key."""
-        if self.voice_pipeline and hasattr(self.voice_pipeline, "capture"):
-            cap = getattr(self.voice_pipeline, "capture", None)
-            if cap and hasattr(cap, "stop_recording"):
-                try:
-                    cap.stop_recording()
-                except Exception as e:
-                    logger.debug("Error stopping audio capture: %s", e)
 
     def run(self):
         """Dedicated event loop for async network and speech processing."""
@@ -354,8 +341,6 @@ class AgentWorker(QThread):
 
         self._set_companion_state(CompanionState.THINKING)
         self.bridge.status_updated.emit("Thinking...")
-        if hasattr(self.bridge, "companion_state_changed"):
-            self.bridge.companion_state_changed.emit(CompanionState.THINKING.value)
 
         self.orchestrator.gateway = self.gateway
         self.orchestrator.firewall = self.firewall
@@ -384,8 +369,6 @@ class AgentWorker(QThread):
                                 await self.voice_pipeline.tts.stop()
                         except Exception:
                             pass
-                    if hasattr(self.bridge, "companion_state_changed"):
-                        self.bridge.companion_state_changed.emit(CompanionState.THINKING.value)
                     if splitter:
                         splitter = SentenceSplitter(min_clause_words=4)
                     speaking_emitted = False
@@ -416,8 +399,6 @@ class AgentWorker(QThread):
                     if not had_turn_error:
                         self._set_companion_state(CompanionState.THINKING)
                     self.bridge.status_updated.emit(f"Executing {event.tool_call.name}...")
-                    if hasattr(self.bridge, "companion_state_changed"):
-                        self.bridge.companion_state_changed.emit(CompanionState.THINKING.value)
                 elif isinstance(event, StatusUpdate):
                     self.bridge.status_updated.emit(event.status)
 
@@ -490,8 +471,11 @@ class AgentWorker(QThread):
 
     def start_push_to_talk(self):
         """Called when PTT keydown is detected (hold-to-talk)."""
+        self._set_companion_state(CompanionState.LISTENING)
         if self._loop and self._loop.is_running():
             asyncio.run_coroutine_threadsafe(self._async_start_ptt(), self._loop)
+        else:
+            self.submit_listen()
 
     async def _async_start_ptt(self):
         """Handles PTT KeyDown: interrupts active speech output (barge-in), clears bubbles, starts capture."""
@@ -507,8 +491,7 @@ class AgentWorker(QThread):
             self.bridge.clear_partial.emit()
 
         # 3. Transition companion state to LISTENING
-        if hasattr(self.bridge, "companion_state_changed"):
-            self.bridge.companion_state_changed.emit(CompanionState.LISTENING.value)
+        self._set_companion_state(CompanionState.LISTENING)
         self.bridge.status_updated.emit("Listening (PTT)...")
 
         # 4. Start audio recording on demand
@@ -524,6 +507,14 @@ class AgentWorker(QThread):
         """Called when PTT keyup is detected (hold-to-talk)."""
         if self._loop and self._loop.is_running():
             asyncio.run_coroutine_threadsafe(self._async_stop_ptt(), self._loop)
+        else:
+            if self.voice_pipeline and hasattr(self.voice_pipeline, "capture"):
+                cap = getattr(self.voice_pipeline, "capture", None)
+                if cap and hasattr(cap, "stop_recording"):
+                    try:
+                        cap.stop_recording()
+                    except Exception as e:
+                        logger.debug("Error stopping audio capture: %s", e)
 
     async def _async_stop_ptt(self):
         """Handles PTT KeyUp: stops recording, transcribes audio, emits speech bubble & message."""

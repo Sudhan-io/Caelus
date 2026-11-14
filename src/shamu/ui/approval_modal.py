@@ -304,8 +304,6 @@ class ApprovalModal(QDialog):
             focus_w = self.focusWidget()
             if (self.approve_btn.hasFocus() or focus_w is self.approve_btn) and self.approve_btn.isEnabled():
                 self._on_approve()
-            elif self.deny_btn.hasFocus() or focus_w is self.deny_btn:
-                self._on_deny()
             else:
                 event.ignore()
             return
