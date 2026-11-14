@@ -307,6 +307,82 @@ def parse_plan(data_or_text: Union[str, Dict[str, Any]], default_objective: str 
     return parse_plan_dict(data, default_objective=default_objective)
 
 
+_QUESTION_PREFIXES = (
+    "what is",
+    "what are",
+    "what's",
+    "how do",
+    "how to",
+    "how can",
+    "why",
+    "is there",
+    "are there",
+    "do you have",
+    "explain",
+    "tell me about",
+    "describe",
+)
+
+_PLAN_INTENT_PATTERNS = [
+    # Explicit command / slash command
+    re.compile(r"^/plan(?:\s+(.+))?$", re.IGNORECASE),
+    # Direct command: "Please plan ...", "Plan to ...", "Plan out ..."
+    re.compile(r"^(?:please\s+)?plan(?:\s+out)?(?:\s+to|\s+for|\s+a|\s+how\s+to)?\s+(.+)$", re.IGNORECASE),
+    # Create / make / build / generate / devise a plan
+    re.compile(r"^(?:please\s+)?(?:create|make|build|generate|set\s+up|draft|prepare|formulate|write|devise)\s+(?:a\s+)?(?:task\s+)?plan(?:\s+out)?(?:\s+to|\s+for|\s+on)?\s+(.+)$", re.IGNORECASE),
+    # Polite request: "Can you plan...", "Could you create a plan to..."
+    re.compile(r"^(?:can|could|would)\s+you\s+(?:please\s+)?(?:plan(?:\s+out)?|(?:create|make|build|generate|devise|set\s+up)\s+(?:a\s+)?(?:task\s+)?plan)(?:\s+to|\s+for|\s+on)?\s+(.+)$", re.IGNORECASE),
+    # Intent statement: "I/we want to plan...", "I/we need a plan to...", "I/we need to plan..."
+    re.compile(r"^(?:(?:i|we)\s+(?:want|need)\s+(?:you\s+)?to\s+(?:plan(?:\s+out)?|(?:create|make|build|generate|devise)\s+(?:a\s+)?(?:task\s+)?plan)|(?:i|we)\s+need\s+a\s+plan)\s+(?:to|for)?\s*(.+)$", re.IGNORECASE),
+    # Collaborative: "Let's plan to...", "Let's make a plan for..."
+    re.compile(r"^(?:let'?s\s+(?:plan(?:\s+out)?|(?:create|make|build|devise)\s+(?:a\s+)?(?:task\s+)?plan))\s+(?:to|for)?\s*(.+)$", re.IGNORECASE),
+    # Compound: "task plan for ...", "plan task to ..."
+    re.compile(r"^(?:task\s+plan(?:\s+for)?|plan\s+task(?:\s+to)?)\s+(.+)$", re.IGNORECASE),
+]
+
+
+def detect_planning_intent(text: Optional[str]) -> Tuple[bool, Optional[str]]:
+    """Detects whether a user prompt expresses an intent to create/execute a multi-step task plan.
+
+    Supports:
+    - Explicit slash commands: `/plan <objective>`
+    - Natural voice commands: "Create a plan to refactor auth", "Plan out database migration",
+      "Let's make a plan for the new API", "Can you please plan the backup script?", etc.
+
+    Returns:
+        (True, extracted_objective) if planning intent detected with a valid objective.
+        (False, None) otherwise.
+    """
+    if not text:
+        return False, None
+
+    cleaned = text.strip()
+    if not cleaned:
+        return False, None
+
+    # Filter out pure informational questions like "What is your plan?" or "Explain the plan"
+    lower_text = cleaned.lower()
+    for q_prefix in _QUESTION_PREFIXES:
+        if lower_text.startswith(q_prefix):
+            return False, None
+
+    # Handle exact `/plan` without arguments
+    if lower_text == "/plan":
+        return True, None
+
+    for pattern in _PLAN_INTENT_PATTERNS:
+        match = pattern.match(cleaned)
+        if match:
+            objective = match.group(1).strip() if match.lastindex and match.group(1) else ""
+            # Strip trailing punctuation
+            objective = re.sub(r"[.?!]+$", "", objective).strip()
+            if objective:
+                return True, objective
+            return True, None
+
+    return False, None
+
+
 class TaskPlanner:
     """Generates and validates structured, multi-step task execution plans."""
 
@@ -343,9 +419,11 @@ class TaskPlanner:
         self,
         gateway: ModelGateway,
         firewall: Optional[ExecutionFirewall] = None,
+        retriever: Optional[Any] = None,
     ) -> None:
         self.gateway = gateway
         self.firewall = firewall
+        self.retriever = retriever or getattr(firewall, "retriever", None)
 
     def _extract_json_from_response(self, text: str) -> Dict[str, Any]:
         """Extracts JSON object from Markdown code fence or raw string."""
@@ -385,9 +463,22 @@ class TaskPlanner:
             if formatted_tools:
                 tools_desc = "\n\nAvailable tools:\n" + "\n".join(formatted_tools)
 
+        # Retrieve relevant episodic task memory and contextual constraints if not explicitly provided
+        effective_context = context
+        if not effective_context and self.retriever is not None:
+            try:
+                if hasattr(self.retriever, "retrieve_task_context"):
+                    effective_context = await self.retriever.retrieve_task_context(objective, limit=3)
+                elif hasattr(self.retriever, "retrieve"):
+                    recs = await self.retriever.retrieve(objective, limit=3)
+                    if recs:
+                        effective_context = "\n".join(f"- [{getattr(r, 'category', 'general')}] {r.content}" for r in recs)
+            except Exception as e:
+                logger.debug("Failed retrieving task context for planner: %s", e)
+
         user_content = f"Objective: {objective}"
-        if context:
-            user_content += f"\n\nContext / Constraints:\n{context}"
+        if effective_context:
+            user_content += f"\n\nContext / Constraints:\n{effective_context}"
 
         messages = [
             ChatMessage(role=Role.SYSTEM, content=self.PLANNING_SYSTEM_PROMPT + tools_desc),

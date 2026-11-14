@@ -48,6 +48,7 @@ from shamu.tasks import (
     TaskUIBridge,
     TaskStatus,
     TaskExecutionReport,
+    detect_planning_intent,
 )
 
 logger = logging.getLogger(__name__)
@@ -342,7 +343,11 @@ class ShamuREPL:
                 self.console.print("[dim][No speech detected][/dim]")
                 return
             self.console.print(f"[bold cyan]You (Spoken):[/bold cyan] {transcribed}")
-            await self.execute_turn(transcribed)
+            is_plan, detected_objective = detect_planning_intent(transcribed)
+            if is_plan and detected_objective:
+                await self.execute_plan(detected_objective)
+            else:
+                await self.execute_turn(transcribed)
         except Exception as e:
             self.console.print(f"[red]Audio capture failed: {e}[/red]")
 
@@ -432,15 +437,23 @@ class ShamuREPL:
 
     async def execute_plan_command(self, cmd: str) -> Optional[TaskExecutionReport]:
         """Decomposes an objective into a structured TaskPlan, prompts for approval, and executes sequentially."""
-        parts = cmd.strip().split(maxsplit=1)
-        if len(parts) < 2 or not parts[1].strip():
+        if cmd.strip().startswith("/plan"):
+            parts = cmd.strip().split(maxsplit=1)
+            if len(parts) < 2 or not parts[1].strip():
+                self.console.print("[yellow]Usage: /plan <objective>[/yellow]")
+                return None
+            objective = parts[1].strip()
+        else:
+            is_plan, detected = detect_planning_intent(cmd)
+            objective = detected if (is_plan and detected) else cmd.strip()
+
+        if not objective:
             self.console.print("[yellow]Usage: /plan <objective>[/yellow]")
             return None
 
-        objective = parts[1].strip()
         self.console.print(f"\n[dim cyan]🧠 Planning objective: '{objective}'...[/dim cyan]")
 
-        planner = TaskPlanner(gateway=self.gateway, firewall=self.firewall)
+        planner = TaskPlanner(gateway=self.gateway, firewall=self.firewall, retriever=self.retriever)
         ui_bridge = TaskUIBridge(console=self.console)
         task_storage = self.task_storage or TaskStorage()
         own_storage = self.task_storage is None
@@ -476,6 +489,8 @@ class ShamuREPL:
                 firewall=self.firewall,
                 approval_manager=self.firewall.approval_manager if self.firewall else None,
                 workspace_root=getattr(self.firewall, "workspace_root", None),
+                memory_store=self.memory_store,
+                embedding_engine=getattr(self, "embedding_engine", None) or (getattr(self.retriever, "embedding_engine", None) if self.retriever else None),
             )
             async for event in executor.run_plan(plan, on_event=ui_bridge.handle_event):
                 pass
@@ -533,6 +548,12 @@ class ShamuREPL:
                     break
                 continue
 
+            # Check for natural language planning intent
+            is_plan, detected_objective = detect_planning_intent(user_input)
+            if is_plan and detected_objective:
+                await self.execute_plan(detected_objective)
+                continue
+
             await self.execute_turn(user_input)
 
 
@@ -585,7 +606,8 @@ async def async_main(args: Optional[argparse.Namespace] = None):
 
     if args.prompt:
         prompt_trimmed = args.prompt.strip()
-        if prompt_trimmed.startswith("/plan"):
+        is_plan, detected_obj = detect_planning_intent(prompt_trimmed)
+        if is_plan and detected_obj:
             repl = ShamuREPL(
                 gateway,
                 console,

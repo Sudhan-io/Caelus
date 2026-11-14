@@ -21,6 +21,8 @@ from shamu.agent.orchestrator import (
     sanitize_error_message,
 )
 
+from shamu.tasks.planner import detect_planning_intent
+
 __all__ = [
     "AgentLoop",
     "AgentOrchestrator",
@@ -40,4 +42,5 @@ __all__ = [
     "TurnStateReport",
     "is_complete_json_object",
     "sanitize_error_message",
+    "detect_planning_intent",
 ]

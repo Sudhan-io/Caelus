@@ -15,7 +15,7 @@ import logging
 import re
 import time
 from dataclasses import dataclass, field
-from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List, Optional, Union
+from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List, Optional, Tuple, Union
 
 from shamu.gateway.router import ModelGateway
 from shamu.memory.context_compactor import ContextCompactor
@@ -609,3 +609,10 @@ class AgentOrchestrator:
 
 # Alias for AgentOrchestrator
 AgentLoop = AgentOrchestrator
+
+
+def detect_planning_intent(text: Optional[str]) -> Tuple[bool, Optional[str]]:
+    """Compatibility re-export of detect_planning_intent from shamu.tasks.planner."""
+    from shamu.tasks.planner import detect_planning_intent as _detect
+    return _detect(text)
+

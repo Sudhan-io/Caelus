@@ -192,25 +192,30 @@ class AgentWorker(QThread):
             self.bridge.status_updated.emit("Ready")
             return
 
-        # Handle /plan command in desktop application
-        if user_text.strip().startswith("/plan"):
-            parts = user_text.strip().split(maxsplit=1)
-            if len(parts) < 2 or not parts[1].strip():
-                self.bridge.chunk_received.emit("Usage: /plan <objective>")
+        # Handle /plan command and natural planning intent in desktop application
+        from shamu.tasks.planner import TaskPlanner, detect_planning_intent
+
+        is_plan, detected_objective = detect_planning_intent(user_text)
+        if is_plan:
+            if not detected_objective:
+                self.bridge.chunk_received.emit("Usage: /plan <objective> (or say 'Create a plan to <objective>')")
                 self.bridge.stream_finished.emit()
                 self.bridge.status_updated.emit("Ready")
                 return
 
-            objective = parts[1].strip()
+            objective = detected_objective
             self.bridge.status_updated.emit("Planning task...")
 
-            from shamu.tasks.planner import TaskPlanner
             from shamu.tasks.executor import TaskExecutor
             from shamu.tasks.storage import TaskStorage
             from shamu.tasks.ui_bridge import TaskUIBridge
             from shamu.tasks.models import TaskStatus
 
-            planner = TaskPlanner(gateway=self.gateway, firewall=self.firewall)
+            planner = TaskPlanner(
+                gateway=self.gateway,
+                firewall=self.firewall,
+                retriever=getattr(self, "retriever", None),
+            )
             task_ui = TaskUIBridge(gui_bridge=self.bridge)
             task_storage = TaskStorage()
 

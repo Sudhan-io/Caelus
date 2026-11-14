@@ -2,7 +2,8 @@
 
 from collections import defaultdict
 import re
-from typing import Dict, List, Optional
+import time
+from typing import Dict, List, Optional, Sequence
 
 from shamu.config import MemoryConfig
 from shamu.protocols import MemoryStore
@@ -119,7 +120,13 @@ class HybridRetriever:
         self.config = config
         self._is_canonical_retriever = True
 
-    async def retrieve(self, query: str, limit: Optional[int] = None) -> List[MemoryRecord]:
+    async def retrieve(
+        self,
+        query: str,
+        limit: Optional[int] = None,
+        categories: Optional[Sequence[str]] = None,
+        boost_recent: bool = True,
+    ) -> List[MemoryRecord]:
         """Retrieves top relevant memories for the query using hybrid ranking or lexical fallback."""
         effective_limit = limit if limit is not None else self.config.max_retrieved_memories
 
@@ -139,12 +146,21 @@ class HybridRetriever:
             if query_vec:
                 vector_candidates = await self.store.search_vector(query_vec, limit=candidate_pool_size)
 
+        # Filter candidates by category if requested
+        if categories:
+            allowed_cats = {c.strip().lower() for c in categories}
+            lexical_candidates = [m for m in lexical_candidates if str(m.category).strip().lower() in allowed_cats]
+            vector_candidates = [m for m in vector_candidates if str(m.category).strip().lower() in allowed_cats]
+
         # If vector search produced no candidates or is unavailable, use pure lexical
         if not vector_candidates:
             filtered = [
                 m for m in lexical_candidates
                 if m.score >= self.config.min_relevance_score
             ]
+            if boost_recent:
+                self._apply_recency_boost(filtered, query)
+            filtered.sort(key=lambda r: r.score, reverse=True)
             return filtered[:effective_limit]
 
         # 3. Reciprocal Rank Fusion
@@ -177,14 +193,16 @@ class HybridRetriever:
             if score >= self.config.min_relevance_score and doc_id not in id_to_record
         ]
         if missing_ids:
+            allowed_cats = {c.strip().lower() for c in categories} if categories else set()
             if hasattr(self.store, "get_records_by_ids"):
                 fetched = await self.store.get_records_by_ids(missing_ids)
                 for rec in fetched:
-                    id_to_record[rec.id] = rec
+                    if not categories or str(rec.category).strip().lower() in allowed_cats:
+                        id_to_record[rec.id] = rec
             elif hasattr(self.store, "get"):
                 for mid in missing_ids:
                     rec = await self.store.get(mid)
-                    if rec:
+                    if rec and (not categories or str(rec.category).strip().lower() in allowed_cats):
                         id_to_record[rec.id] = rec
 
         fused_records: List[MemoryRecord] = []
@@ -194,9 +212,50 @@ class HybridRetriever:
                 record.score = score
                 fused_records.append(record)
 
+        if boost_recent:
+            self._apply_recency_boost(fused_records, query)
+
         # Sort descending by fused RRF score
         fused_records.sort(key=lambda r: r.score, reverse=True)
         return fused_records[:effective_limit]
+
+    def _apply_recency_boost(self, records: List[MemoryRecord], query: str) -> None:
+        """Applies recency weighting and task intent boosting to retrieved candidate records."""
+        now = time.time()
+        q_lower = query.lower()
+        is_task_query = any(w in q_lower for w in ("task", "plan", "changed", "change", "modified", "execution", "last"))
+
+        for r in records:
+            age_hours = max(0.0, (now - r.created_at) / 3600.0) if hasattr(r, "created_at") and r.created_at else 1000.0
+            recency_mult = 1.0 + 0.15 * max(0.0, (48.0 - age_hours) / 48.0)
+
+            category_mult = 1.0
+            if is_task_query and getattr(r, "category", "") in ("task_execution", "task_history"):
+                category_mult = 1.20
+
+            r.score = min(1.0, r.score * recency_mult * category_mult)
+
+    async def retrieve_task_context(
+        self,
+        objective: str,
+        limit: int = 3,
+    ) -> str:
+        """Retrieves and formats relevant task execution and historical context for DAG planning."""
+        records = await self.retrieve(
+            query=objective,
+            limit=limit,
+            categories=["task_execution", "task_history", "facts", "preference"],
+            boost_recent=True,
+        )
+        if not records:
+            return ""
+
+        lines = ["### Relevant Prior Task & Execution Context:"]
+        for r in records:
+            cat = getattr(r, "category", "general")
+            content = getattr(r, "content", "").strip()
+            lines.append(f"- [{cat}] {content}")
+        return "\n".join(lines)
 
     async def get_records_by_ids(self, record_ids: List[str]) -> List[MemoryRecord]:
         """Batch fetches memory records by their IDs from the underlying store without N+1 queries."""

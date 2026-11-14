@@ -25,6 +25,7 @@ from shamu.tasks.models import (
 from shamu.tasks.planner import (
     PlanValidationError,
     TaskPlanner,
+    detect_planning_intent,
     get_execution_order,
     validate_plan_dag,
 )
@@ -46,6 +47,7 @@ __all__ = [
     "PlanCompletedEvent",
     "TaskExecutionReport",
     "TaskPlanner",
+    "detect_planning_intent",
     "PlanValidationError",
     "validate_plan_dag",
     "get_execution_order",
