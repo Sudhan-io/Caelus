@@ -191,6 +191,89 @@ class AgentWorker(QThread):
             self.bridge.status_updated.emit("Ready")
             return
 
+        # Handle /plan command in desktop application
+        if user_text.strip().startswith("/plan"):
+            parts = user_text.strip().split(maxsplit=1)
+            if len(parts) < 2 or not parts[1].strip():
+                self.bridge.chunk_received.emit("Usage: /plan <objective>")
+                self.bridge.stream_finished.emit()
+                self.bridge.status_updated.emit("Ready")
+                return
+
+            objective = parts[1].strip()
+            self.bridge.status_updated.emit("Planning task...")
+
+            from shamu.tasks.planner import TaskPlanner
+            from shamu.tasks.executor import TaskExecutor
+            from shamu.tasks.storage import TaskStorage
+            from shamu.tasks.ui_bridge import TaskUIBridge
+            from shamu.tasks.models import TaskStatus
+
+            planner = TaskPlanner(gateway=self.gateway, firewall=self.firewall)
+            task_ui = TaskUIBridge(gui_bridge=self.bridge)
+            task_storage = TaskStorage()
+
+            try:
+                plan = await planner.create_plan(objective)
+                task_storage.save_plan(plan)
+                task_ui.render_plan(plan)
+
+                # Approval flow
+                loop = asyncio.get_running_loop()
+                if getattr(self, "_auto_approve_plan", False):
+                    approved = True
+                else:
+                    future = loop.create_future()
+                    if hasattr(self.bridge, "task_plan_approval_requested"):
+                        self.bridge.task_plan_approval_requested.emit(plan, future)
+                    else:
+                        future.set_result(True)
+                    approved = await future
+
+                if not approved:
+                    plan.status = TaskStatus.CANCELLED
+                    task_storage.save_plan(plan)
+                    if hasattr(self.bridge, "task_plan_rejected"):
+                        try:
+                            self.bridge.task_plan_rejected.emit(plan.id)
+                        except Exception:
+                            pass
+                    self.bridge.status_updated.emit("Plan cancelled")
+                    self.bridge.stream_finished.emit()
+                    return
+
+                plan.approved = True
+                task_storage.save_plan(plan)
+                if hasattr(self.bridge, "task_plan_approved"):
+                    try:
+                        self.bridge.task_plan_approved.emit(plan.id)
+                    except Exception:
+                        pass
+
+                executor = TaskExecutor(
+                    firewall=self.firewall,
+                    approval_manager=self.firewall.approval_manager if self.firewall else None,
+                )
+                async for event in executor.run_plan(plan, on_event=task_ui.handle_event):
+                    pass
+
+                task_storage.save_plan(plan)
+                report = executor.generate_report(plan)
+                task_ui.render_report(report)
+                if hasattr(self.bridge, "task_plan_report"):
+                    try:
+                        self.bridge.task_plan_report.emit(report)
+                    except Exception:
+                        pass
+
+            except Exception as e:
+                safe_err = sanitize_error_message(e)
+                self.bridge.chunk_received.emit(f"\n[Task Error: {safe_err}]")
+                self.bridge.status_updated.emit("Error")
+            finally:
+                self.bridge.stream_finished.emit()
+            return
+
         # 1. Retrieve relevant memories via HybridRetriever
         self.last_retrieval_error = None
         memories = []

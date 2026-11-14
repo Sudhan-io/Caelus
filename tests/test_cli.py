@@ -304,3 +304,76 @@ async def test_async_main_wires_compactor(monkeypatch):
     assert kwargs["compactor"] is not None
 
 
+def test_cli_repl_welcome_banner_includes_plan_command():
+    """Ensure welcome banner lists /plan <objective> command."""
+    from rich.console import Console
+    from shamu.cli import ShamuREPL
+    from unittest.mock import MagicMock
+
+    console = Console(record=True)
+    gateway = MagicMock()
+    gateway.ollama.model = "test-ollama"
+    gateway.openrouter.model = "test-openrouter"
+    gateway.policy.value = "auto_fallback"
+
+    repl = ShamuREPL(gateway=gateway, console=console)
+    repl.print_welcome()
+
+    output = console.export_text()
+    assert "/plan <objective>" in output
+
+
+@pytest.mark.asyncio
+async def test_cli_async_main_prompt_with_plan_command(monkeypatch, tmp_path):
+    """Ensure async_main with --prompt '/plan ...' executes plan workflow directly."""
+    import shamu.cli
+    from unittest.mock import MagicMock, AsyncMock
+
+    mock_repl = MagicMock()
+    mock_repl.execute_plan_command = AsyncMock()
+    mock_repl_cls = MagicMock(return_value=mock_repl)
+
+    monkeypatch.setattr(shamu.cli, "ShamuREPL", mock_repl_cls)
+    monkeypatch.setattr(shamu.cli, "ModelGateway", MagicMock())
+    monkeypatch.setattr(shamu.cli, "ExecutionFirewall", MagicMock())
+
+    parser = shamu.cli.create_parser()
+    args = parser.parse_args(["--prompt", "/plan Build test pipeline"])
+
+    await shamu.cli.async_main(args)
+
+    mock_repl.execute_plan_command.assert_called_once_with("/plan Build test pipeline")
+
+
+@pytest.mark.asyncio
+async def test_cli_repl_plan_approval_handler_auto_approve():
+    """Ensure cli_approval_handler auto-approves when _auto_approve is set."""
+    from rich.console import Console
+    from shamu.cli import ShamuREPL
+    from shamu.security.approval_manager import ApprovalManager, ApprovalRequest
+    from shamu.security.tool_registry import PermissionTier
+    from unittest.mock import MagicMock
+
+    gateway = MagicMock()
+    appr_mgr = ApprovalManager()
+    firewall = MagicMock()
+    firewall.approval_manager = appr_mgr
+    console = Console(record=True)
+
+    repl = ShamuREPL(gateway=gateway, console=console, firewall=firewall)
+    repl._auto_approve = True
+
+    req = ApprovalRequest(
+        request_id="req-auto",
+        tool_name="write_file",
+        arguments={"path": "test.txt"},
+        canonical_argument_hash="",
+        tier=PermissionTier.TIER_2_MUTATION,
+        reason="Writing file in automated mode",
+    )
+
+    resp = await appr_mgr.handler(req)
+    assert resp.approved is True
+    assert "Auto-approved" in resp.reason
+
+

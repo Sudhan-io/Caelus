@@ -34,6 +34,12 @@ class SpeechConfig(BaseModel):
     vad_trailing_silence_ms: int = Field(default=400, description="Milliseconds of trailing silence to finalize recording")
     pre_speech_buffer_ms: int = Field(default=200, description="Milliseconds of audio pre-buffering to prevent clipped starts")
     custom_lexicon_path: str = Field(default="data/lexicon.json", description="Path to custom vocabulary and domain terminology file")
+    tts_engine: str = Field(default="kokoro", description="Primary TTS engine: kokoro, piper, or sapi5")
+    tts_model_path: Optional[str] = Field(default=None, description="Path to Kokoro ONNX model file or Piper onnx file")
+    tts_voices_path: Optional[str] = Field(default=None, description="Path to Kokoro voices.bin file or voices directory")
+    tts_voice: str = Field(default="af_heart", description="Default voice identifier for Kokoro TTS (e.g. af_heart, am_adam)")
+    tts_speed: float = Field(default=1.0, description="Speech playback speed multiplier")
+    tts_sample_rate: int = Field(default=24000, description="Audio sample rate (24000 Hz for Kokoro, 22050 Hz for Piper)")
 
     @property
     def resolved_lexicon_path(self) -> Path:
@@ -42,6 +48,49 @@ class SpeechConfig(BaseModel):
         if not p.is_absolute():
             return Path.home() / ".shamu" / p
         return p
+
+    @property
+    def resolved_tts_model_path(self) -> Optional[Path]:
+        """Resolves Kokoro ONNX model path from config or standard locations."""
+        if self.tts_model_path:
+            p = Path(self.tts_model_path)
+            if p.is_absolute() and p.exists():
+                return p
+            candidate = Path.home() / ".shamu" / p
+            if candidate.exists():
+                return candidate
+        candidates = [
+            Path.home() / ".shamu" / "models" / "kokoro-v1.0.onnx",
+            Path.home() / ".shamu" / "models" / "kokoro-v1.0.int8.onnx",
+            Path.home() / ".shamu" / "models" / "kokoro.onnx",
+            Path("models/kokoro-v1.0.onnx"),
+            Path("models/kokoro.onnx"),
+        ]
+        for c in candidates:
+            if c.exists():
+                return c.resolve()
+        return None
+
+    @property
+    def resolved_tts_voices_path(self) -> Optional[Path]:
+        """Resolves Kokoro voices.bin path from config or standard locations."""
+        if self.tts_voices_path:
+            p = Path(self.tts_voices_path)
+            if p.is_absolute() and p.exists():
+                return p
+            candidate = Path.home() / ".shamu" / p
+            if candidate.exists():
+                return candidate
+        candidates = [
+            Path.home() / ".shamu" / "models" / "voices-v1.0.bin",
+            Path.home() / ".shamu" / "models" / "voices.bin",
+            Path("models/voices-v1.0.bin"),
+            Path("models/voices.bin"),
+        ]
+        for c in candidates:
+            if c.exists():
+                return c.resolve()
+        return None
 
 
 class MemoryConfig(BaseModel):

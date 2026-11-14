@@ -438,3 +438,135 @@ async def test_real_windows_sapi_job_object_attachment():
     assert len(in_job_observed) >= 1
     assert all(in_job_observed)
     tts.close()
+
+
+@pytest.mark.asyncio
+async def test_tts_kokoro_default_selection_and_diagnostics():
+    """Verify Kokoro 82M ONNX is selected as the primary default engine when present."""
+    tts = TextToSpeech()
+    diag = tts.get_diagnostics()
+
+    assert diag["active_engine"] in ("kokoro", "sapi5")
+    if diag["kokoro_available"]:
+        assert diag["active_engine"] == "kokoro"
+        assert tts.sample_rate == 24000
+        assert diag["kokoro_model_path"] is not None
+        assert diag["kokoro_voices_path"] is not None
+    tts.close()
+
+
+@pytest.mark.asyncio
+async def test_tts_kokoro_streaming_synthesis_mock(monkeypatch):
+    """Verify Kokoro synthesis streams 16-bit PCM chunks properly."""
+    import numpy as np
+
+    class MockKokoroInstance:
+        async def create_stream(self, text, voice="af_heart", speed=1.0):
+            # Yield two chunks of dummy float32 audio
+            yield np.array([0.1, -0.1, 0.2, -0.2], dtype=np.float32), 24000
+            yield np.array([0.3, -0.3, 0.4, -0.4], dtype=np.float32), 24000
+
+    tts = TextToSpeech(engine="kokoro")
+    monkeypatch.setattr(tts, "_get_kokoro", lambda: MockKokoroInstance())
+
+    chunks = []
+    async for chunk in tts.synthesize_stream("Hello Kokoro."):
+        chunks.append(chunk)
+
+    assert len(chunks) == 2
+    # Verify each chunk is raw int16 PCM
+    arr1 = np.frombuffer(chunks[0], dtype=np.int16)
+    assert len(arr1) == 4
+    assert tts.sample_rate == 24000
+    tts.close()
+
+
+@pytest.mark.asyncio
+async def test_tts_kokoro_fallback_to_sapi_with_logged_reason(monkeypatch):
+    """Verify Kokoro synthesis failures log reasons and explicitly fall back to SAPI5."""
+    sapi_called = False
+    sapi_text = ""
+
+    async def mock_sapi(text, timeout=15.0):
+        nonlocal sapi_called, sapi_text
+        sapi_called = True
+        sapi_text = text
+        return b""
+
+    tts = TextToSpeech(engine="kokoro")
+    # Simulate Kokoro engine missing / initialization failure
+    monkeypatch.setattr(tts, "_get_kokoro", lambda: None)
+    monkeypatch.setattr(tts, "_speak_windows_sapi", mock_sapi)
+
+    chunks = []
+    async for chunk in tts.synthesize_stream("Fallback test sentence."):
+        chunks.append(chunk)
+
+    assert len(chunks) == 0
+    assert sapi_called is True
+    assert sapi_text == "Fallback test sentence."
+    assert tts.last_fallback_reason is not None
+    assert "Kokoro" in tts.last_fallback_reason
+    tts.close()
+
+
+@pytest.mark.asyncio
+async def test_tts_kokoro_stop_barge_in(monkeypatch):
+    """Verify barge-in stop halts Kokoro streaming generator immediately."""
+    import numpy as np
+    import asyncio
+
+    class SlowMockKokoro:
+        async def create_stream(self, text, voice="af_heart", speed=1.0):
+            for i in range(10):
+                yield np.array([0.1 * i], dtype=np.float32), 24000
+                await asyncio.sleep(0.01)
+
+    tts = TextToSpeech(engine="kokoro")
+    monkeypatch.setattr(tts, "_get_kokoro", lambda: SlowMockKokoro())
+
+    chunks = []
+    async for chunk in tts.synthesize_stream("Long stream sentence"):
+        chunks.append(chunk)
+        if len(chunks) == 2:
+            await tts.stop()
+
+    assert len(chunks) == 2
+    assert tts._stopped is True
+    tts.close()
+
+
+@pytest.mark.asyncio
+async def test_tts_explicit_engine_override():
+    """Verify explicit engine configuration overrides automatic detection."""
+    tts_piper = TextToSpeech(engine="piper")
+    assert tts_piper.active_engine == "piper"
+    assert tts_piper.sample_rate == 22050
+    tts_piper.close()
+
+    tts_sapi = TextToSpeech(engine="sapi5")
+    assert tts_sapi.active_engine == "sapi5"
+    tts_sapi.close()
+
+    tts_kokoro = TextToSpeech(engine="kokoro")
+    assert tts_kokoro.active_engine == "kokoro"
+    assert tts_kokoro.sample_rate == 24000
+    tts_kokoro.close()
+
+
+@pytest.mark.asyncio
+async def test_tts_real_kokoro_synthesis_if_models_present():
+    """Verify real on-disk Kokoro 82M ONNX model synthesis works end-to-end."""
+    tts = TextToSpeech()
+    if not tts.is_kokoro_available:
+        pytest.skip("Kokoro ONNX model files not found on disk")
+
+    assert tts.active_engine == "kokoro"
+    chunks = []
+    async for chunk in tts.synthesize_stream("SHAMU voice synthesis active."):
+        chunks.append(chunk)
+
+    assert len(chunks) >= 1
+    total_bytes = sum(len(c) for c in chunks)
+    assert total_bytes > 1000
+    tts.close()

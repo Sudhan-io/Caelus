@@ -1,15 +1,20 @@
-"""Text-to-Speech Engine supporting Piper neural synthesis and Windows SAPI5 fallback."""
+"""Text-to-Speech Engine supporting Kokoro 82M ONNX (primary), Piper neural synthesis, and Windows SAPI5 fallback."""
 
 import asyncio
 import ctypes
 from ctypes import wintypes
+import logging
 import os
 from pathlib import Path
 import shutil
 import sys
 from typing import Any, AsyncIterator, Dict, Optional
 
+import numpy as np
+
 from shamu.protocols import TextToSpeechEngine, SpeechProcessingError
+
+logger = logging.getLogger(__name__)
 
 try:
     from shamu.security.process_guard import WindowsProcessGuard
@@ -105,8 +110,71 @@ def _get_safe_subprocess_env(extra_env: Optional[Dict[str, str]] = None) -> Dict
     return clean_env
 
 
+def _find_kokoro_model_path(custom_path: Optional[str] = None) -> Optional[Path]:
+    """Finds Kokoro ONNX model file from explicit argument, config, or standard locations."""
+    if custom_path:
+        p = Path(custom_path)
+        if p.is_file():
+            return p.resolve()
+        candidate = Path.home() / ".shamu" / p
+        if candidate.is_file():
+            return candidate.resolve()
+        return None
+
+    try:
+        from shamu.config import get_config
+        cfg_path = get_config().speech.resolved_tts_model_path
+        if cfg_path and cfg_path.is_file():
+            return cfg_path.resolve()
+    except Exception:
+        pass
+
+    candidates = [
+        Path.home() / ".shamu" / "models" / "kokoro-v1.0.onnx",
+        Path.home() / ".shamu" / "models" / "kokoro-v1.0.int8.onnx",
+        Path.home() / ".shamu" / "models" / "kokoro.onnx",
+        Path("models/kokoro-v1.0.onnx"),
+        Path("models/kokoro.onnx"),
+    ]
+    for c in candidates:
+        if c.is_file():
+            return c.resolve()
+    return None
+
+
+def _find_kokoro_voices_path(custom_path: Optional[str] = None) -> Optional[Path]:
+    """Finds Kokoro voices bin file from explicit argument, config, or standard locations."""
+    if custom_path:
+        p = Path(custom_path)
+        if p.is_file():
+            return p.resolve()
+        candidate = Path.home() / ".shamu" / p
+        if candidate.is_file():
+            return candidate.resolve()
+        return None
+
+    try:
+        from shamu.config import get_config
+        cfg_path = get_config().speech.resolved_tts_voices_path
+        if cfg_path and cfg_path.is_file():
+            return cfg_path.resolve()
+    except Exception:
+        pass
+
+    candidates = [
+        Path.home() / ".shamu" / "models" / "voices-v1.0.bin",
+        Path.home() / ".shamu" / "models" / "voices.bin",
+        Path("models/voices-v1.0.bin"),
+        Path("models/voices.bin"),
+    ]
+    for c in candidates:
+        if c.is_file():
+            return c.resolve()
+    return None
+
+
 class TextToSpeech(TextToSpeechEngine):
-    """Synthesizes text to speech using Piper (primary) or Windows SAPI5 (fallback).
+    """Synthesizes text to speech using Kokoro 82M ONNX (primary), Piper, or Windows SAPI5 (fallback).
 
     Enforces Win32 Job Object lifecycle limits (KILL_ON_JOB_CLOSE, 1 GB memory ceiling)
     and deterministic pipe transport cleanup to eliminate process leaks.
@@ -116,11 +184,57 @@ class TextToSpeech(TextToSpeechEngine):
         self,
         piper_binary_path: Optional[str] = None,
         model_path: Optional[str] = None,
+        voices_path: Optional[str] = None,
+        voice: Optional[str] = None,
+        speed: Optional[float] = None,
+        sample_rate: Optional[int] = None,
+        engine: Optional[str] = None,
         process_guard: Optional[Any] = None,
         job_handle: Optional[Any] = None,
     ):
+        try:
+            from shamu.config import get_config
+            cfg = get_config().speech
+        except Exception:
+            cfg = None
+
         self.piper_path = piper_binary_path or "piper.exe"
-        self.model_path = model_path
+        self.model_path = model_path or (str(cfg.resolved_tts_model_path) if cfg and cfg.resolved_tts_model_path else None)
+        self.voices_path = voices_path or (str(cfg.resolved_tts_voices_path) if cfg and cfg.resolved_tts_voices_path else None)
+        self.voice = voice or (cfg.tts_voice if cfg else "af_heart")
+        self.speed = speed if speed is not None else (cfg.tts_speed if cfg else 1.0)
+        self.last_fallback_reason: Optional[str] = None
+        self._kokoro_instance: Optional[Any] = None
+
+        # Resolve primary active engine
+        if engine is not None:
+            self.active_engine = engine.lower()
+        elif piper_binary_path is not None:
+            # Caller explicitly configured Piper (preserves unit test compatibility)
+            self.active_engine = "piper"
+        else:
+            # Auto-selection: Kokoro 82M ONNX primary default if present
+            kokoro_m = _find_kokoro_model_path(self.model_path)
+            kokoro_v = _find_kokoro_voices_path(self.voices_path)
+            if kokoro_m and kokoro_v:
+                self.active_engine = "kokoro"
+                self.model_path = str(kokoro_m)
+                self.voices_path = str(kokoro_v)
+            elif Path(self.piper_path).is_file() or bool(shutil.which(self.piper_path)):
+                self.active_engine = "piper"
+            else:
+                self.active_engine = "sapi5"
+                self.last_fallback_reason = "Kokoro 82M ONNX model files and Piper binary not found"
+                logger.info("TextToSpeech: Kokoro ONNX model files not found; defaulting to SAPI5 (%s)", self.last_fallback_reason)
+
+        # Configure sample rate (24000 for Kokoro, 22050 for Piper, or user override)
+        if sample_rate is not None:
+            self.sample_rate = sample_rate
+        elif self.active_engine == "kokoro":
+            self.sample_rate = 24000
+        else:
+            self.sample_rate = 22050
+
         if process_guard is not None:
             self.process_guard = process_guard
         else:
@@ -132,6 +246,53 @@ class TextToSpeech(TextToSpeechEngine):
         self._active_process: Optional[asyncio.subprocess.Process] = None
         self._stopped = False
         self._job_handle: Optional[Any] = job_handle
+
+    @property
+    def is_kokoro_available(self) -> bool:
+        """Checks if Kokoro ONNX dependencies and model files are present."""
+        try:
+            import kokoro_onnx  # noqa: F401
+            m = _find_kokoro_model_path(self.model_path)
+            v = _find_kokoro_voices_path(self.voices_path)
+            return bool(m and v)
+        except Exception:
+            return False
+
+    @property
+    def is_piper_available(self) -> bool:
+        """Checks if Piper executable is present on disk or in PATH."""
+        if not self.piper_path:
+            return False
+        return Path(self.piper_path).is_file() or bool(shutil.which(self.piper_path))
+
+    @property
+    def is_sapi5_available(self) -> bool:
+        """Checks if Windows SAPI5 PowerShell synthesis is supported."""
+        return sys.platform == "win32"
+
+    def _get_kokoro(self) -> Optional[Any]:
+        """Lazy-loads and caches Kokoro ONNX inference engine."""
+        if self._kokoro_instance is not None:
+            return self._kokoro_instance
+        try:
+            import kokoro_onnx
+            m_path = _find_kokoro_model_path(self.model_path)
+            v_path = _find_kokoro_voices_path(self.voices_path)
+            if not m_path or not v_path:
+                reason = f"Kokoro ONNX model files missing (model={m_path}, voices={v_path})"
+                logger.warning("TextToSpeech: %s", reason)
+                self.last_fallback_reason = reason
+                return None
+            self._kokoro_instance = kokoro_onnx.Kokoro(str(m_path), str(v_path))
+            self.model_path = str(m_path)
+            self.voices_path = str(v_path)
+            logger.info("TextToSpeech: Kokoro 82M ONNX initialized successfully (model=%s, voices=%s)", m_path, v_path)
+            return self._kokoro_instance
+        except Exception as e:
+            reason = f"Kokoro ONNX initialization error: {e}"
+            logger.warning("TextToSpeech: %s", reason)
+            self.last_fallback_reason = reason
+            return None
 
     def _ensure_job_object(self) -> Optional[Any]:
         """Creates and configures a Windows Job Object with KILL_ON_JOB_CLOSE and memory limit."""
@@ -430,25 +591,73 @@ class TextToSpeech(TextToSpeechEngine):
             return b""
 
     async def synthesize_stream(self, text: str) -> AsyncIterator[bytes]:
-        """Synthesizes text and yields audio bytes."""
+        """Synthesizes text and yields audio bytes.
+
+        Hierarchy:
+        1. Kokoro 82M ONNX (primary neural engine when present/configured).
+        2. Piper neural synthesis (secondary engine if binary is present).
+        3. Windows SAPI5 (explicit native fallback with logged diagnostic reason).
+        """
         if not text.strip():
             return
 
         self._stopped = False
-        # If piper binary is available, synthesize raw PCM/WAV
-        piper_exists = Path(self.piper_path).is_file() or bool(shutil.which(self.piper_path)) or self.piper_path.endswith(".exe")
-        if piper_exists:
+
+        # 1. Kokoro 82M ONNX Primary Synthesis
+        if self.active_engine == "kokoro" or (self.active_engine is None and self.is_kokoro_available):
+            kokoro = self._get_kokoro()
+            if kokoro is not None:
+                try:
+                    chunks_yielded = 0
+                    stream = kokoro.create_stream(text, voice=self.voice, speed=self.speed)
+                    async for samples, sr in stream:
+                        if self._stopped:
+                            return
+                        if samples is not None and len(samples) > 0:
+                            int16_data = np.clip(samples * 32767.0, -32768, 32767).astype(np.int16)
+                            chunks_yielded += 1
+                            yield int16_data.tobytes()
+                    if chunks_yielded > 0:
+                        return
+                except Exception as e:
+                    self.last_fallback_reason = f"Kokoro ONNX synthesis failed: {e}"
+                    logger.warning("TextToSpeech: %s", self.last_fallback_reason)
+
+        # 2. Piper Secondary Synthesis
+        if self.active_engine == "piper" or self.is_piper_available:
             try:
                 audio_bytes = await self._synthesize_piper(text)
                 if not self._stopped and audio_bytes:
                     yield audio_bytes
-                return
-            except Exception:
-                pass
+                    return
+            except Exception as e:
+                self.last_fallback_reason = f"Piper synthesis failed: {e}"
+                logger.warning("TextToSpeech: %s", self.last_fallback_reason)
 
-        # Fallback to Windows SAPI5
+        # 3. Explicit Fallback: Windows SAPI5
         if not self._stopped:
+            if not self.last_fallback_reason:
+                self.last_fallback_reason = f"Neither Kokoro 82M ONNX nor Piper is available (active={self.active_engine})"
+            logger.warning("TextToSpeech: Falling back to Windows SAPI5 TTS: %s", self.last_fallback_reason)
             await self._speak_windows_sapi(text)
+
+    def get_diagnostics(self) -> Dict[str, Any]:
+        """Provides full diagnostic visibility into TTS engine status, models, and fallback history."""
+        m_path = _find_kokoro_model_path(self.model_path)
+        v_path = _find_kokoro_voices_path(self.voices_path)
+        return {
+            "active_engine": self.active_engine,
+            "sample_rate": self.sample_rate,
+            "voice": self.voice,
+            "speed": self.speed,
+            "kokoro_available": bool(m_path and v_path),
+            "kokoro_model_path": str(m_path) if m_path else None,
+            "kokoro_voices_path": str(v_path) if v_path else None,
+            "piper_available": self.is_piper_available,
+            "piper_path": self.piper_path,
+            "sapi5_available": self.is_sapi5_available,
+            "last_fallback_reason": self.last_fallback_reason,
+        }
 
     async def stop(self) -> None:
         """Cancels active speech output immediately (Barge-In) and deterministic cleanup."""

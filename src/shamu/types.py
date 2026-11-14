@@ -35,12 +35,13 @@ class PermissionTier(str, Enum):
         return mapping.get(self, self)
 
     def __eq__(self, other: object) -> bool:
-        if super().__eq__(other):
+        res = super().__eq__(other)
+        if res is True:
             return True
         val1 = self.value if isinstance(self, Enum) else str(self)
         val2 = other.value if isinstance(other, Enum) else str(other) if isinstance(other, str) else None
         if val2 is None:
-            return False
+            return NotImplemented
         aliases = {
             "TIER_1_AUTO": "TIER_1_READ_ONLY",
             "TIER_2_AUDITED": "TIER_2_MUTATION",

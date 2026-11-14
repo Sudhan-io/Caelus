@@ -101,5 +101,30 @@ QFrame#AssistantCard {
     padding: 10px;
     margin: 4px;
 }
+
+QFrame#TaskPlanCard {
+    background-color: #1a1a24;
+    border: 1px solid #00b4d8;
+    border-radius: 10px;
+    padding: 12px;
+    margin: 4px;
+}
+
+QFrame#TaskStepItem {
+    background-color: #242430;
+    border: 1px solid #323242;
+    border-radius: 6px;
+    padding: 8px;
+    margin-top: 3px;
+    margin-bottom: 3px;
+}
+
+QFrame#TaskReportCard {
+    background-color: #1a1a24;
+    border: 1px solid #2a9d8f;
+    border-radius: 10px;
+    padding: 12px;
+    margin: 4px;
+}
 """
 

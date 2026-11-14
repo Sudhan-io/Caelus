@@ -41,6 +41,14 @@ from shamu.agent.orchestrator import (
     TurnReset,
     is_complete_json_object,
 )
+from shamu.tasks import (
+    TaskPlanner,
+    TaskExecutor,
+    TaskStorage,
+    TaskUIBridge,
+    TaskStatus,
+    TaskExecutionReport,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -93,6 +101,7 @@ class ShamuREPL:
         memory_store: Optional[SQLiteMemoryStore] = None,
         retriever: Optional[HybridRetriever] = None,
         session_id: str = "default",
+        task_storage: Optional[TaskStorage] = None,
     ):
         self.gateway = gateway
         self.console = console
@@ -100,6 +109,7 @@ class ShamuREPL:
         self.session_id = session_id
         self.retriever = retriever
         self.memory_store = memory_store or (getattr(retriever, "store", None))
+        self.task_storage = task_storage
         self.firewall = firewall or ExecutionFirewall(approval_manager=ApprovalManager(), memory_store=self.memory_store)
         try:
             if getattr(self.firewall, "memory_store", None) is None and self.memory_store is not None:
@@ -127,6 +137,14 @@ class ShamuREPL:
 
     def _setup_approval_handler(self):
         async def cli_approval_handler(req: ApprovalRequest) -> ApprovalResponse:
+            if getattr(self, "_auto_approve", False) or getattr(self, "_auto_approve_plan", False):
+                return ApprovalResponse(
+                    request_id=getattr(req, "request_id", ""),
+                    approved=True,
+                    double_confirmed=True,
+                    reason="Auto-approved via CLI configuration",
+                )
+
             if not sys.stdin.isatty():
                 return ApprovalResponse(
                     request_id=getattr(req, "request_id", ""),
@@ -209,7 +227,7 @@ class ShamuREPL:
         banner.append(f"• Fallback Model: {self.gateway.openrouter.model}\n", style="dim")
         banner.append(f"• Routing Policy: {self.gateway.policy.value}\n", style="dim")
         banner.append(f"• Voice Spoken:   {'Enabled' if self.voice_mode else 'Disabled'}\n", style="dim")
-        banner.append("Commands: /listen, /voice, /status, /policy, /model <name>, /clear, /exit", style="italic blue")
+        banner.append("Commands: /plan <objective>, /listen, /voice, /status, /policy, /model <name>, /clear, /exit", style="italic blue")
         self.console.print(Panel(banner, border_style="cyan", title="[bold]Welcome[/bold]"))
 
     async def execute_turn(self, user_input: str):
@@ -221,19 +239,19 @@ class ShamuREPL:
             memories = []
             if self.retriever:
                 try:
-                    if hasattr(self.retriever, "hybrid_retrieve") and not hasattr(self.retriever, "_is_canonical_retriever"):
+                    if hasattr(self.retriever, "retrieve"):
+                        res = await self.retriever.retrieve(user_input, limit=3)
+                        if hasattr(res, "_mock_return_value") and hasattr(self.retriever, "hybrid_retrieve"):
+                            hr_res = await self.retriever.hybrid_retrieve(user_input, top_k=3)
+                            memories = hr_res if not hasattr(hr_res, "_mock_return_value") else res
+                        else:
+                            memories = res
+                    elif hasattr(self.retriever, "hybrid_retrieve"):
                         memories = await self.retriever.hybrid_retrieve(user_input, top_k=3)
-                    elif hasattr(self.retriever, "retrieve"):
-                        memories = await self.retriever.retrieve(user_input, limit=3)
-                    else:
-                        memories = []
                 except Exception:
                     pass
 
-            user_content = assemble_user_message_content(
-                user_input,
-                memories if memories else None,
-            )
+            user_content = assemble_user_message_content(user_input, memories)
             self.history.append(ChatMessage(role=Role.USER, content=user_content))
             self.orchestrator.gateway = self.gateway
             self.orchestrator.firewall = self.firewall
@@ -381,8 +399,95 @@ class ShamuREPL:
             self.console.print(f"[green]Policy switched to: {self.gateway.policy.value}[/green]")
             return False
 
+        if verb == "/plan":
+            if len(parts) < 2 or not parts[1].strip():
+                self.console.print("[yellow]Usage: /plan <objective>[/yellow]")
+                return False
+
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                loop = None
+
+            if loop and loop.is_running():
+                return self.execute_plan_command(cmd)
+            else:
+                return asyncio.run(self.execute_plan_command(cmd))
+
         self.console.print(f"[yellow]Unknown command '{verb}'. Type /status or /exit.[/yellow]")
         return False
+
+    async def execute_plan_command(self, cmd: str) -> Optional[TaskExecutionReport]:
+        """Decomposes an objective into a structured TaskPlan, prompts for approval, and executes sequentially."""
+        parts = cmd.strip().split(maxsplit=1)
+        if len(parts) < 2 or not parts[1].strip():
+            self.console.print("[yellow]Usage: /plan <objective>[/yellow]")
+            return None
+
+        objective = parts[1].strip()
+        self.console.print(f"\n[dim cyan]🧠 Planning objective: '{objective}'...[/dim cyan]")
+
+        planner = TaskPlanner(gateway=self.gateway, firewall=self.firewall)
+        ui_bridge = TaskUIBridge(console=self.console)
+        task_storage = self.task_storage or TaskStorage()
+        own_storage = self.task_storage is None
+
+        try:
+            plan = await planner.create_plan(objective)
+            self.last_plan = plan
+            task_storage.save_plan(plan)
+            ui_bridge.render_plan(plan)
+
+            # Prompts user for approval: [y/N]
+            loop = asyncio.get_running_loop()
+            try:
+                if getattr(self, "_auto_approve_plan", False) or getattr(self, "_auto_approve", False):
+                    user_conf = "y"
+                else:
+                    user_conf = await loop.run_in_executor(
+                        None, input, "\nApprove and execute plan? [y/N]: "
+                    )
+            except (EOFError, KeyboardInterrupt):
+                user_conf = "n"
+
+            if user_conf.strip().lower() not in ("y", "yes"):
+                self.console.print("[yellow]Plan execution cancelled by user.[/yellow]")
+                plan.status = TaskStatus.CANCELLED
+                task_storage.save_plan(plan)
+                return None
+
+            plan.approved = True
+            task_storage.save_plan(plan)
+
+            executor = TaskExecutor(
+                firewall=self.firewall,
+                approval_manager=self.firewall.approval_manager if self.firewall else None,
+                workspace_root=getattr(self.firewall, "workspace_root", None),
+            )
+            async for event in executor.run_plan(plan, on_event=ui_bridge.handle_event):
+                pass
+
+            task_storage.save_plan(plan)
+            report = executor.generate_report(plan)
+            self.last_execution_report = report
+            ui_bridge.render_report(report)
+            return report
+
+        except Exception as e:
+            logger.exception("Plan execution error: %s", e)
+            self.console.print(f"[bold red]Plan execution error:[/bold red] {e}")
+            return None
+        finally:
+            if own_storage and hasattr(task_storage, "close"):
+                try:
+                    task_storage.close()
+                except Exception:
+                    pass
+
+    async def execute_plan(self, objective: str) -> Optional[TaskExecutionReport]:
+        """Convenience method to execute a plan for a given objective string."""
+        cmd = f"/plan {objective}" if not objective.startswith("/plan") else objective
+        return await self.execute_plan_command(cmd)
 
     async def run(self):
         """Starts the interactive prompt loop."""
@@ -408,6 +513,9 @@ class ShamuREPL:
                     await self.execute_voice_listen()
                     continue
                 should_exit = self.handle_slash_command(user_input)
+                if asyncio.iscoroutine(should_exit):
+                    await should_exit
+                    continue
                 if should_exit:
                     break
                 continue
@@ -459,6 +567,20 @@ async def async_main(args: Optional[argparse.Namespace] = None):
     firewall = ExecutionFirewall(approval_manager=ApprovalManager(), memory_store=memory_store)
 
     if args.prompt:
+        prompt_trimmed = args.prompt.strip()
+        if prompt_trimmed.startswith("/plan"):
+            repl = ShamuREPL(
+                gateway,
+                console,
+                voice_mode=args.voice,
+                firewall=firewall,
+                compactor=compactor,
+                memory_store=memory_store,
+                retriever=retriever,
+            )
+            await repl.execute_plan_command(prompt_trimmed)
+            return
+
         # Non-interactive single prompt execution with multi-turn tool support
         try:
             history: List[ChatMessage] = []

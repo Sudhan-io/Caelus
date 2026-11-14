@@ -124,12 +124,27 @@ class VoicePipeline:
 
             def _play():
                 data = audio_data
+                if not data:
+                    return
+                # Check for RIFF WAV header
+                if data.startswith(b"RIFF") and len(data) > 44:
+                    try:
+                        import io
+                        import soundfile as sf
+                        arr, sr = sf.read(io.BytesIO(data), dtype="int16")
+                        sd.play(arr, samplerate=sr)
+                        sd.wait()
+                        return
+                    except Exception:
+                        pass
+
                 if len(data) % 2 != 0:
                     data = data[:len(data) - (len(data) % 2)]
                 if not data:
                     return
                 arr = np.frombuffer(data, dtype=np.int16)
-                sd.play(arr, samplerate=22050)
+                sr = getattr(self.tts, "sample_rate", 24000)
+                sd.play(arr, samplerate=sr)
                 sd.wait()
 
             await loop.run_in_executor(None, _play)
