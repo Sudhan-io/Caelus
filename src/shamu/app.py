@@ -47,6 +47,7 @@ from shamu.agent.orchestrator import (
     TokenChunk,
     ToolExecuted,
     ToolRequested,
+    TurnError,
     TurnReset,
     is_complete_json_object,
     sanitize_error_message,
@@ -139,6 +140,32 @@ class AgentWorker(QThread):
         self.history: List[ChatMessage] = []
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._queue = asyncio.Queue()
+        self.current_companion_state: str = CompanionState.IDLE.value
+
+    def _set_companion_state(self, state: Any):
+        """Helper to record companion state and emit companion_state_changed signal."""
+        val = state.value if hasattr(state, "value") else str(state)
+        self.current_companion_state = val
+        if hasattr(self.bridge, "companion_state_changed"):
+            try:
+                self.bridge.companion_state_changed.emit(val)
+            except Exception as e:
+                logger.debug("Failed to emit companion_state_changed: %s", e)
+
+    def start_push_to_talk(self):
+        """Signals start of push-to-talk voice capture."""
+        self._set_companion_state(CompanionState.LISTENING)
+        self.submit_listen()
+
+    def stop_push_to_talk(self):
+        """Signals release of push-to-talk key."""
+        if self.voice_pipeline and hasattr(self.voice_pipeline, "capture"):
+            cap = getattr(self.voice_pipeline, "capture", None)
+            if cap and hasattr(cap, "stop_recording"):
+                try:
+                    cap.stop_recording()
+                except Exception as e:
+                    logger.debug("Error stopping audio capture: %s", e)
 
     def run(self):
         """Dedicated event loop for async network and speech processing."""
@@ -158,6 +185,7 @@ class AgentWorker(QThread):
                 elif action == "listen":
                     await self._process_listen()
             except Exception as e:
+                self._set_companion_state(CompanionState.ERROR)
                 safe_err = sanitize_error_message(e)
                 self.bridge.chunk_received.emit(f"\n[Unexpected Error: {safe_err}]")
                 self.bridge.stream_finished.emit()
@@ -168,28 +196,24 @@ class AgentWorker(QThread):
             self.bridge.status_updated.emit("Voice disabled")
             return
 
-        if hasattr(self.bridge, "companion_state_changed"):
-            self.bridge.companion_state_changed.emit(CompanionState.LISTENING.value)
+        self._set_companion_state(CompanionState.LISTENING)
         self.bridge.status_updated.emit("Listening...")
         try:
             transcribed = await self.voice_pipeline.listen_and_transcribe()
             if transcribed and transcribed.strip():
                 if hasattr(self.bridge, "live_transcription"):
                     self.bridge.live_transcription.emit(transcribed)
-                if hasattr(self.bridge, "companion_state_changed"):
-                    self.bridge.companion_state_changed.emit(CompanionState.THINKING.value)
+                self._set_companion_state(CompanionState.THINKING)
                 self.bridge.user_message_sent.emit(transcribed)
             else:
                 self.bridge.status_updated.emit("No speech detected")
-                if hasattr(self.bridge, "companion_state_changed"):
-                    self.bridge.companion_state_changed.emit(CompanionState.IDLE.value)
+                self._set_companion_state(CompanionState.IDLE)
                 await asyncio.sleep(1.0)
                 self.bridge.status_updated.emit("Ready")
         except Exception as e:
+            self._set_companion_state(CompanionState.ERROR)
             safe_err = sanitize_error_message(e)
             self.bridge.status_updated.emit(f"Voice error: {safe_err}")
-            if hasattr(self.bridge, "companion_state_changed"):
-                self.bridge.companion_state_changed.emit(CompanionState.ERROR.value)
 
     async def _process_chat(self, user_text: str):
         session_id = getattr(self, "session_id", "default")
@@ -204,6 +228,7 @@ class AgentWorker(QThread):
                     logger.warning("Error clearing session from memory store: %s", e)
             if hasattr(self.bridge, "clear_partial"):
                 self.bridge.clear_partial.emit()
+            self._set_companion_state(CompanionState.IDLE)
             self.bridge.status_updated.emit("Conversation cleared")
             await asyncio.sleep(0.5)
             self.bridge.status_updated.emit("Ready")
@@ -215,12 +240,14 @@ class AgentWorker(QThread):
         is_plan, detected_objective = detect_planning_intent(user_text)
         if is_plan:
             if not detected_objective:
+                self._set_companion_state(CompanionState.IDLE)
                 self.bridge.chunk_received.emit("Usage: /plan <objective> (or say 'Create a plan to <objective>')")
                 self.bridge.stream_finished.emit()
                 self.bridge.status_updated.emit("Ready")
                 return
 
             objective = detected_objective
+            self._set_companion_state(CompanionState.THINKING)
             self.bridge.status_updated.emit("Planning task...")
 
             from shamu.tasks.executor import TaskExecutor
@@ -246,6 +273,7 @@ class AgentWorker(QThread):
                 if getattr(self, "_auto_approve_plan", False):
                     approved = True
                 else:
+                    self._set_companion_state(CompanionState.WAITING_APPROVAL)
                     future = loop.create_future()
                     if hasattr(self.bridge, "task_plan_approval_requested"):
                         self.bridge.task_plan_approval_requested.emit(plan, future)
@@ -261,11 +289,13 @@ class AgentWorker(QThread):
                             self.bridge.task_plan_rejected.emit(plan.id)
                         except Exception:
                             pass
+                    self._set_companion_state(CompanionState.IDLE)
                     self.bridge.status_updated.emit("Plan cancelled")
                     self.bridge.stream_finished.emit()
                     return
 
                 plan.approved = True
+                self._set_companion_state(CompanionState.THINKING)
                 task_storage.save_plan(plan)
                 if hasattr(self.bridge, "task_plan_approved"):
                     try:
@@ -290,8 +320,10 @@ class AgentWorker(QThread):
                         self.bridge.task_plan_report.emit(report)
                     except Exception:
                         pass
+                self._set_companion_state(CompanionState.IDLE if plan.status == TaskStatus.COMPLETED else CompanionState.ERROR)
 
             except Exception as e:
+                self._set_companion_state(CompanionState.ERROR)
                 safe_err = sanitize_error_message(e)
                 self.bridge.chunk_received.emit(f"\n[Task Error: {safe_err}]")
                 self.bridge.status_updated.emit("Error")
@@ -320,6 +352,7 @@ class AgentWorker(QThread):
         user_content = assemble_user_message_content(user_text, memories)
         self.history.append(ChatMessage(role=Role.USER, content=user_content))
 
+        self._set_companion_state(CompanionState.THINKING)
         self.bridge.status_updated.emit("Thinking...")
         if hasattr(self.bridge, "companion_state_changed"):
             self.bridge.companion_state_changed.emit(CompanionState.THINKING.value)
@@ -331,9 +364,15 @@ class AgentWorker(QThread):
         splitter = SentenceSplitter(min_clause_words=4) if self.voice_pipeline else None
         speaking_emitted = False
 
+        had_turn_error = False
         try:
             async for event in self.orchestrator.run_turn(self.history, session_id=session_id):
-                if isinstance(event, TurnReset):
+                if isinstance(event, TurnError):
+                    had_turn_error = True
+                    self._set_companion_state(CompanionState.ERROR)
+                    self.bridge.status_updated.emit("Error")
+                elif isinstance(event, TurnReset):
+                    self._set_companion_state(CompanionState.IDLE)
                     if hasattr(self.bridge, "turn_reset"):
                         self.bridge.turn_reset.emit()
                     if hasattr(self.bridge, "clear_partial"):
@@ -351,10 +390,15 @@ class AgentWorker(QThread):
                         splitter = SentenceSplitter(min_clause_words=4)
                     speaking_emitted = False
                 elif isinstance(event, TokenChunk):
+                    if not had_turn_error and self.current_companion_state != CompanionState.SPEAKING.value:
+                        self._set_companion_state(CompanionState.SPEAKING)
                     self.bridge.chunk_received.emit(event.text)
                     if hasattr(self.bridge, "token_chunk"):
-                        self.bridge.token_chunk.emit(event.text)
-                    if self.voice_pipeline and splitter and hasattr(self.voice_pipeline, "tts"):
+                        try:
+                            self.bridge.token_chunk.emit(event.text)
+                        except Exception:
+                            pass
+                    if not had_turn_error and self.voice_pipeline and splitter and hasattr(self.voice_pipeline, "tts"):
                         sentences = splitter.feed(event.text)
                         for sentence in sentences:
                             try:
@@ -369,6 +413,8 @@ class AgentWorker(QThread):
                             except Exception as tts_err:
                                 logger.warning("GUI TTS streaming error: %s", tts_err)
                 elif isinstance(event, ToolRequested):
+                    if not had_turn_error:
+                        self._set_companion_state(CompanionState.THINKING)
                     self.bridge.status_updated.emit(f"Executing {event.tool_call.name}...")
                     if hasattr(self.bridge, "companion_state_changed"):
                         self.bridge.companion_state_changed.emit(CompanionState.THINKING.value)
@@ -376,7 +422,7 @@ class AgentWorker(QThread):
                     self.bridge.status_updated.emit(event.status)
 
             # Flush remaining audio buffer to TTS
-            if self.voice_pipeline and splitter and hasattr(self.voice_pipeline, "tts"):
+            if not had_turn_error and self.voice_pipeline and splitter and hasattr(self.voice_pipeline, "tts"):
                 flushed = splitter.flush()
                 for sentence in flushed:
                     try:
@@ -399,21 +445,22 @@ class AgentWorker(QThread):
                     logger.debug("Playback wait error: %s", pb_err)
 
             # Persist active conversation session
-            if self.memory_store:
+            if not had_turn_error and self.memory_store:
                 try:
                     await self.memory_store.save_session(session_id, self.history)
                 except Exception as sess_err:
                     logger.warning("Failed to persist active session: %s", sess_err)
 
             self.last_compaction_error = self.orchestrator.last_compaction_error
+            if not had_turn_error:
+                self._set_companion_state(CompanionState.IDLE)
+                self.bridge.status_updated.emit("Ready")
             self.bridge.stream_finished.emit()
             if hasattr(self.bridge, "turn_finished"):
                 self.bridge.turn_finished.emit()
-            if hasattr(self.bridge, "companion_state_changed"):
-                self.bridge.companion_state_changed.emit(CompanionState.IDLE.value)
-            self.bridge.status_updated.emit("Ready")
 
         except Exception as e:
+            self._set_companion_state(CompanionState.ERROR)
             if self.voice_pipeline:
                 try:
                     await self.voice_pipeline.stop_playback()
@@ -695,6 +742,11 @@ class ShamuApp:
         async def ui_approval_handler(req: ApprovalRequest) -> ApprovalResponse:
             loop = asyncio.get_running_loop()
             future = loop.create_future()
+            if hasattr(self.bridge, "companion_state_changed"):
+                try:
+                    self.bridge.companion_state_changed.emit(CompanionState.WAITING_APPROVAL.value)
+                except Exception:
+                    pass
             self.bridge.approval_requested.emit(req, future)
             return await future
 
@@ -702,6 +754,11 @@ class ShamuApp:
 
     @Slot(object, object)
     def _on_approval_requested(self, req: ApprovalRequest, future: Any):
+        if hasattr(self.bridge, "companion_state_changed"):
+            try:
+                self.bridge.companion_state_changed.emit(CompanionState.WAITING_APPROVAL.value)
+            except Exception:
+                pass
         if hasattr(self.bridge, "modal_opened"):
             try:
                 self.bridge.modal_opened.emit()

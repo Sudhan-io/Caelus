@@ -11,6 +11,17 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
+try:
+    from shamu.ui.bridge import CompanionState
+except ImportError:
+    class CompanionState:  # type: ignore
+        IDLE = "idle"
+        LISTENING = "listening"
+        THINKING = "thinking"
+        SPEAKING = "speaking"
+        WAITING_APPROVAL = "waiting_approval"
+        ERROR = "error"
+
 from shamu.tasks.models import (
     PlanCompletedEvent,
     PlanStartedEvent,
@@ -168,6 +179,11 @@ class TaskUIBridge:
                 arg_single=event,
             )
             self._emit_gui_signal("status_updated", (f"Executing plan ({event.total_steps} steps)...",), arg_single=f"Executing plan ({event.total_steps} steps)...")
+            self._emit_gui_signal(
+                "companion_state_changed",
+                (CompanionState.THINKING.value,),
+                arg_single=CompanionState.THINKING.value,
+            )
 
         elif isinstance(event, StepStartedEvent):
             step_tag = escape(f"[{event.step_id}]")
@@ -179,6 +195,11 @@ class TaskUIBridge:
                 arg_single=event,
             )
             self._emit_gui_signal("status_updated", (f"Step {event.step_id}: {event.step_title}",), arg_single=f"Step {event.step_id}: {event.step_title}")
+            self._emit_gui_signal(
+                "companion_state_changed",
+                (CompanionState.THINKING.value,),
+                arg_single=CompanionState.THINKING.value,
+            )
 
         elif isinstance(event, StepWaitingApprovalEvent):
             step_tag = escape(f"[{event.step_id}]")
@@ -191,6 +212,11 @@ class TaskUIBridge:
                 arg_single=event,
             )
             self._emit_gui_signal("status_updated", (f"Waiting approval: {event.tool_name}",), arg_single=f"Waiting approval: {event.tool_name}")
+            self._emit_gui_signal(
+                "companion_state_changed",
+                (CompanionState.WAITING_APPROVAL.value,),
+                arg_single=CompanionState.WAITING_APPROVAL.value,
+            )
 
         elif isinstance(event, StepCompletedEvent):
             step_tag = escape(f"[{event.step_id}]")
@@ -206,6 +232,11 @@ class TaskUIBridge:
                 (event.step_id, "completed", event.result),
                 arg_single=event,
             )
+            self._emit_gui_signal(
+                "companion_state_changed",
+                (CompanionState.THINKING.value,),
+                arg_single=CompanionState.THINKING.value,
+            )
 
         elif isinstance(event, StepFailedEvent):
             step_tag = escape(f"[{event.step_id}]")
@@ -214,6 +245,11 @@ class TaskUIBridge:
                 "task_step_progress",
                 (event.step_id, "failed", event.error),
                 arg_single=event,
+            )
+            self._emit_gui_signal(
+                "companion_state_changed",
+                (CompanionState.ERROR.value,),
+                arg_single=CompanionState.ERROR.value,
             )
 
         elif isinstance(event, PlanCompletedEvent):
@@ -232,6 +268,12 @@ class TaskUIBridge:
                 arg_single=event,
             )
             self._emit_gui_signal("status_updated", ("Plan completed" if event.success else "Plan failed",), arg_single="Plan completed" if event.success else "Plan failed")
+            final_state = CompanionState.IDLE.value if event.success else CompanionState.ERROR.value
+            self._emit_gui_signal(
+                "companion_state_changed",
+                (final_state,),
+                arg_single=final_state,
+            )
 
     async def handle_event(self, event: TaskEvent) -> None:
         """Async event handler invoked during TaskExecutor execution."""
