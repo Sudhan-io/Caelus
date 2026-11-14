@@ -14,7 +14,7 @@ from PySide6.QtWidgets import QApplication
 
 logger = logging.getLogger(__name__)
 
-from shamu.config import ShamuConfig, get_config
+from shamu.config import ShamuConfig, get_config, setup_logging
 from shamu.protocols import PermissionDeniedError
 from shamu.types import ChatMessage, Role, ToolCall
 from shamu.gateway.router import ModelGateway
@@ -400,6 +400,11 @@ class ShamuApp:
         self.qapp.setQuitOnLastWindowClosed(False)
 
         self.cfg = cfg or get_config()
+        try:
+            setup_logging(getattr(self.cfg, "logging", None))
+        except Exception as log_err:
+            logger.warning("Centralized logging initialization deferred: %s", log_err)
+
         self.gateway = gateway or ModelGateway()
         self.firewall = firewall or ExecutionFirewall()
         self.audit = self.firewall.audit_ledger

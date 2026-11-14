@@ -2,6 +2,7 @@
 
 import json
 import logging
+from logging.handlers import RotatingFileHandler
 import os
 from pathlib import Path
 import shutil
@@ -127,6 +128,31 @@ class InferenceConfig(BaseModel):
     prompt_lookup_decoding: bool = Field(default=False, description="Enable speculative prompt lookup decoding if supported")
 
 
+class LoggingConfig(BaseModel):
+    """Configuration for centralized application disk logging (OBS-P1-01)."""
+    log_dir: Optional[str] = Field(default=None, description="Directory for log files, defaults to ~/.shamu/logs")
+    log_filename: str = Field(default="shamu.log", description="Primary log file name")
+    max_bytes: int = Field(default=10 * 1024 * 1024, description="Maximum log file size in bytes before rotation (10 MB)")
+    backup_count: int = Field(default=5, description="Number of rotated backup log files to retain")
+    level: str = Field(default="INFO", description="Default root logging level")
+    console_logging: bool = Field(default=True, description="Enable formatted stderr/stdout logging")
+
+    @property
+    def resolved_log_dir(self) -> Path:
+        """Returns the canonical absolute directory for log files."""
+        if self.log_dir:
+            p = Path(self.log_dir)
+            if p.is_absolute():
+                return p
+            return Path.home() / ".shamu" / p
+        return Path.home() / ".shamu" / "logs"
+
+    @property
+    def resolved_log_path(self) -> Path:
+        """Returns the canonical absolute path to the active log file."""
+        return self.resolved_log_dir / self.log_filename
+
+
 class ShamuConfig(BaseModel):
     """Global SHAMU assistant settings."""
     local_model: str = Field(default="qwen2.5:7b-instruct-q4_K_M", description="Primary local Ollama model")
@@ -138,6 +164,7 @@ class ShamuConfig(BaseModel):
     speech: SpeechConfig = Field(default_factory=SpeechConfig, description="Speech subsystem configuration")
     memory: MemoryConfig = Field(default_factory=MemoryConfig, description="Persistent hybrid memory configuration")
     inference: InferenceConfig = Field(default_factory=InferenceConfig, description="Local inference optimization configuration")
+    logging: LoggingConfig = Field(default_factory=LoggingConfig, description="Centralized disk logging configuration")
 
     @classmethod
     def load_from_file(cls, path: Path) -> "ShamuConfig":
@@ -182,6 +209,66 @@ def get_config() -> ShamuConfig:
         default_path = Path.home() / ".shamu" / "config.json"
         _ACTIVE_CONFIG = ShamuConfig.load_from_file(default_path)
     return _ACTIVE_CONFIG
+
+
+def setup_logging(
+    config: Optional[LoggingConfig] = None,
+    log_dir: Optional[Union[str, Path]] = None,
+    level: Optional[str] = None,
+    filter_instance: Optional[logging.Filter] = None,
+) -> logging.Logger:
+    """Sets up centralized rotating disk logging writing to ~/.shamu/logs/shamu.log (OBS-P1-01).
+
+    Configures:
+    - RotatingFileHandler (max 10MB per file, 5 rotated backups).
+    - Standardized ISO timestamp formatting: '%(asctime)s [%(levelname)s] [%(name)s] %(message)s'.
+    - Console StreamHandler.
+    - Attached to Python root logger for universal subsystem coverage.
+    """
+    cfg = config or (get_config().logging if hasattr(get_config(), "logging") else LoggingConfig())
+    target_dir = Path(log_dir) if log_dir else cfg.resolved_log_dir
+    target_dir.mkdir(parents=True, exist_ok=True)
+    log_file = (target_dir / cfg.log_filename).resolve()
+
+    root_logger = logging.getLogger()
+    resolved_level = getattr(logging, (level or cfg.level).upper(), logging.INFO)
+    root_logger.setLevel(resolved_level)
+
+    formatter = logging.Formatter("%(asctime)s [%(levelname)s] [%(name)s] %(message)s")
+
+    # Check if a RotatingFileHandler targeting this log file is already attached
+    existing_file_handlers = [
+        h for h in root_logger.handlers
+        if isinstance(h, RotatingFileHandler) and Path(getattr(h, "baseFilename", "")).resolve() == log_file
+    ]
+
+    if not existing_file_handlers:
+        file_handler = RotatingFileHandler(
+            str(log_file),
+            maxBytes=cfg.max_bytes,
+            backupCount=cfg.backup_count,
+            encoding="utf-8",
+        )
+        file_handler.setFormatter(formatter)
+        file_handler.setLevel(resolved_level)
+        if filter_instance:
+            file_handler.addFilter(filter_instance)
+        root_logger.addHandler(file_handler)
+
+    if cfg.console_logging:
+        has_stream = any(
+            isinstance(h, logging.StreamHandler) and not isinstance(h, RotatingFileHandler)
+            for h in root_logger.handlers
+        )
+        if not has_stream:
+            stream_handler = logging.StreamHandler(sys.stderr)
+            stream_handler.setFormatter(formatter)
+            stream_handler.setLevel(resolved_level)
+            if filter_instance:
+                stream_handler.addFilter(filter_instance)
+            root_logger.addHandler(stream_handler)
+
+    return root_logger
 
 
 # =====================================================================
