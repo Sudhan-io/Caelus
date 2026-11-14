@@ -327,7 +327,6 @@ def test_companion_clean_shutdown_and_zero_leaks(qapp):
     assert bubble.dismiss_timer.isActive() is False
 
 
-<<<<<<< HEAD
 def test_companion_audio_level_and_procedural_rendering(qapp):
     """Verifies audio level scaling, timer updates, and QPainter procedural routines."""
     window = CompanionWindow()
