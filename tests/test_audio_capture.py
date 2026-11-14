@@ -133,9 +133,9 @@ def test_audio_capture_thread_safety():
         assert not capture.is_recording()
 
 
-def test_audio_capture_persistent_stream_preserves_pre_speech(monkeypatch):
-    """SP-01: Verify stream is persistently active and pre-speech ring buffer is populated
-    while idle, preventing speech clipping upon start()."""
+def test_audio_capture_zero_ambient_stream_lifecycle(monkeypatch):
+    """SEC-P0-01: Verify stream is strictly closed when idle, opened only upon start_recording(),
+    and closed & purged upon stop_recording()."""
     import sounddevice
 
     created_streams = []
@@ -147,44 +147,39 @@ def test_audio_capture_persistent_stream_preserves_pre_speech(monkeypatch):
 
     monkeypatch.setattr(sounddevice, "InputStream", mock_stream_factory)
 
+    # 1. Default init has auto_start_stream=False (Zero ambient capture)
     capture = PushToTalkCapture(sample_rate=16000, block_size=512, pre_buffer_ms=200)
+    assert len(created_streams) == 0
+    assert capture._stream is None
+    assert not capture.is_recording()
+
+    # 2. Activate Push-to-Talk via start_recording()
+    capture.start_recording()
+    assert capture.is_recording()
     assert len(created_streams) == 1
     stream = created_streams[0]
-    assert stream.active  # Started during init for background pre-speech buffering
-
-    # Emit 5 chunks while idle (pre-speech)
-    for i in range(5):
-        stream.emit_chunk(val=100 + i)
-
-    assert len(capture._ring_buffer) == 5
-
-    # Activate Push-to-Talk
-    capture.start()
-    assert capture.is_recording()
-    # No new stream should have been created (no 150-350ms OS re-init latency)
-    assert len(created_streams) == 1
+    assert stream.active
+    assert not stream.closed
 
     # Emit speech chunk while recording
     stream.emit_chunk(val=999)
+    assert len(capture._chunks) == 1
 
-    # Pre-speech chunks + speech chunk should be present
-    assert len(capture._chunks) == 6
-
-    # Stop Push-to-Talk
-    audio = capture.stop()
+    # 3. Stop Push-to-Talk via stop_recording()
+    audio = capture.stop_recording()
     assert not capture.is_recording()
-    # Stream must remain active in background for next utterance
-    assert stream.active
-    assert not stream.closed
-    assert len(audio) == 6 * 512 * 2
-
-    # Subsequent idle chunk should populate ring buffer again
-    stream.emit_chunk(val=200)
-    assert len(capture._ring_buffer) == 1
-
-    # Cleanup
-    capture.close()
+    # Stream must be closed and dereferenced
     assert stream.closed
+    assert capture._stream is None
+    assert len(capture._ring_buffer) == 0  # Purged
+    assert len(audio) == 512 * 2
+
+    # 4. Explicit opt-in auto_start_stream=True for legacy/pre-buffered modes
+    capture_opt = PushToTalkCapture(sample_rate=16000, block_size=512, auto_start_stream=True)
+    assert len(created_streams) == 2
+    assert created_streams[1].active
+    capture_opt.close()
+    assert created_streams[1].closed
 
 
 @pytest.mark.asyncio
@@ -206,11 +201,15 @@ async def test_record_utterance_silence_only(monkeypatch):
 
     vad = VoiceActivityDetector(sample_rate=16000, trailing_silence_ms=64)
     capture = PushToTalkCapture(sample_rate=16000, block_size=512, vad=vad)
-    stream = created_streams[0]
 
     stop_feeder = asyncio.Event()
 
     async def feeder():
+        while not capture.is_recording() and not stop_feeder.is_set():
+            await asyncio.sleep(0.005)
+        if stop_feeder.is_set() or not created_streams:
+            return
+        stream = created_streams[-1]
         while not stop_feeder.is_set():
             stream.emit_chunk(val=0)  # Silence (RMS = 0)
             await asyncio.sleep(0.01)
@@ -255,7 +254,6 @@ async def test_record_utterance_short_speech_terminates_promptly(monkeypatch):
     # 64ms trailing silence = 2 consecutive silent frames of 32ms
     vad = VoiceActivityDetector(sample_rate=16000, trailing_silence_ms=64)
     capture = PushToTalkCapture(sample_rate=16000, block_size=512, vad=vad)
-    stream = created_streams[0]
 
     stop_feeder = asyncio.Event()
 
@@ -263,6 +261,9 @@ async def test_record_utterance_short_speech_terminates_promptly(monkeypatch):
         # Step 1: Wait until recording is active
         while not capture.is_recording() and not stop_feeder.is_set():
             await asyncio.sleep(0.005)
+        if stop_feeder.is_set() or not created_streams:
+            return
+        stream = created_streams[-1]
 
         # Step 2: Emit 3 loud speech chunks
         for _ in range(3):
@@ -314,13 +315,15 @@ async def test_record_utterance_long_speech_reaches_timeout(monkeypatch):
 
     vad = VoiceActivityDetector(sample_rate=16000, trailing_silence_ms=600)
     capture = PushToTalkCapture(sample_rate=16000, block_size=512, vad=vad)
-    stream = created_streams[0]
 
     stop_feeder = asyncio.Event()
 
     async def feeder():
         while not capture.is_recording() and not stop_feeder.is_set():
             await asyncio.sleep(0.005)
+        if stop_feeder.is_set() or not created_streams:
+            return
+        stream = created_streams[-1]
 
         # Emit continuous speech without trailing silence
         while not stop_feeder.is_set():
@@ -363,11 +366,15 @@ async def test_record_utterance_cancellation_stops_stream(monkeypatch):
     monkeypatch.setattr(sounddevice, "InputStream", mock_stream_factory)
 
     capture = PushToTalkCapture(sample_rate=16000, block_size=512)
-    stream = created_streams[0]
 
     stop_feeder = asyncio.Event()
 
     async def feeder():
+        while not capture.is_recording() and not stop_feeder.is_set():
+            await asyncio.sleep(0.005)
+        if stop_feeder.is_set() or not created_streams:
+            return
+        stream = created_streams[-1]
         while not stop_feeder.is_set():
             stream.emit_chunk(val=100)
             await asyncio.sleep(0.01)
@@ -387,8 +394,8 @@ async def test_record_utterance_cancellation_stops_stream(monkeypatch):
         # Recording must be inactive and internal buffers cleared
         assert not capture.is_recording()
         assert len(capture._chunks) == 0
-        # Background stream remains intact for future captures
-        assert stream.active
+        assert created_streams[-1].closed
+        assert capture._stream is None
     finally:
         stop_feeder.set()
         await feeder_task
@@ -397,7 +404,7 @@ async def test_record_utterance_cancellation_stops_stream(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_record_utterance_preserves_pre_speech(monkeypatch):
-    """CANON-P0-03 Synthetic Test: Ring buffer preserves pre-speech audio frames."""
+    """CANON-P0-03 Synthetic Test: Ring buffer preserves pre-speech audio frames when opt-in enabled."""
     import asyncio
     import numpy as np
     import sounddevice
@@ -413,7 +420,7 @@ async def test_record_utterance_preserves_pre_speech(monkeypatch):
     monkeypatch.setattr(sounddevice, "InputStream", mock_stream_factory)
 
     vad = VoiceActivityDetector(sample_rate=16000, trailing_silence_ms=64)
-    capture = PushToTalkCapture(sample_rate=16000, block_size=512, pre_buffer_ms=200, vad=vad)
+    capture = PushToTalkCapture(sample_rate=16000, block_size=512, pre_buffer_ms=200, vad=vad, auto_start_stream=True)
     stream = created_streams[0]
 
     # Emit 4 pre-speech chunks with distinct value 777 while idle
