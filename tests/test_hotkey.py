@@ -97,4 +97,92 @@ def test_hotkey_registration_failure_notifies_parent(monkeypatch):
     assert listener.last_error == 5
 
 
+def test_parse_hotkey_string():
+    """WP-2.2.4: Test string parsing of user-configured hotkeys."""
+    from shamu.ui.hotkey import parse_hotkey_string, MOD_CONTROL, MOD_SHIFT, MOD_ALT, MOD_WIN, VK_SPACE
+
+    mods, vk = parse_hotkey_string("Ctrl+Shift+Space")
+    assert mods == (MOD_CONTROL | MOD_SHIFT)
+    assert vk == VK_SPACE
+
+    mods, vk = parse_hotkey_string("Ctrl+Space")
+    assert mods == MOD_CONTROL
+    assert vk == VK_SPACE
+
+    mods, vk = parse_hotkey_string("Alt+Space")
+    assert mods == MOD_ALT
+    assert vk == VK_SPACE
+
+    mods, vk = parse_hotkey_string("Win+F5")
+    assert mods == MOD_WIN
+    assert vk == 0x74  # VK_F5
+
+
+def test_ptt_hotkey_initialization():
+    """WP-2.2.4: Dedicated Push-to-Talk hotkey parameters and signals."""
+    from shamu.ui.hotkey import MOD_CONTROL, MOD_SHIFT, VK_SPACE
+    listener = GlobalHotkeyListener(
+        hotkey_id=1,
+        modifiers=(MOD_CONTROL | MOD_SHIFT),
+        vk_code=VK_SPACE,
+        ptt_hotkey_id=2,
+        ptt_modifiers=MOD_CONTROL,
+        ptt_vk_code=VK_SPACE,
+    )
+    assert listener.hotkey_id == 1
+    assert listener.modifiers == (MOD_CONTROL | MOD_SHIFT)
+    assert listener.ptt_hotkey_id == 2
+    assert listener.ptt_modifiers == MOD_CONTROL
+    assert listener.ptt_vk_code == VK_SPACE
+    assert hasattr(listener, "ptt_pressed")
+    assert hasattr(listener, "ptt_released")
+    assert hasattr(listener, "toggle_triggered")
+
+
+def test_ptt_hotkey_wired_to_ui_bridge():
+    """WP-2.2.4: PTT hotkey events route directly to UIBridge."""
+    from shamu.ui.bridge import UIBridge
+
+    bridge = UIBridge()
+    listener = GlobalHotkeyListener(bridge=bridge)
+
+    pressed_events = []
+    released_events = []
+    bridge.ptt_pressed.connect(lambda: pressed_events.append(True))
+    bridge.ptt_released.connect(lambda: released_events.append(True))
+
+    listener.ptt_pressed.emit()
+    assert len(pressed_events) == 1
+
+    listener.ptt_released.emit()
+    assert len(released_events) == 1
+
+
+def test_ptt_key_state_polling_checks(monkeypatch):
+    """WP-2.2.4: Verify _is_key_pressed and _are_modifiers_pressed use GetAsyncKeyState."""
+    from shamu.ui import hotkey
+
+    class MockUser32State:
+        def __init__(self):
+            self.pressed_keys = {hotkey.VK_SPACE, hotkey.VK_CONTROL}
+
+        def GetAsyncKeyState(self, vk):
+            return -32768 if vk in self.pressed_keys else 0
+
+    mock_u32 = MockUser32State()
+    monkeypatch.setattr(hotkey, "user32", mock_u32)
+
+    listener = GlobalHotkeyListener(ptt_modifiers=hotkey.MOD_CONTROL, ptt_vk_code=hotkey.VK_SPACE)
+
+    assert listener._is_key_pressed(hotkey.VK_SPACE) is True
+    assert listener._is_key_pressed(hotkey.VK_SHIFT) is False
+    assert listener._are_modifiers_pressed(hotkey.MOD_CONTROL) is True
+    assert listener._are_modifiers_pressed(hotkey.MOD_SHIFT) is False
+
+    # Simulate release of Space key
+    mock_u32.pressed_keys.remove(hotkey.VK_SPACE)
+    assert listener._is_key_pressed(hotkey.VK_SPACE) is False
+
+
+
 

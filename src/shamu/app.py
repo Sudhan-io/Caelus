@@ -481,7 +481,7 @@ class ShamuApp:
             on_quit=self.quit,
         )
 
-        self.hotkey = GlobalHotkeyListener()
+        self.hotkey = GlobalHotkeyListener(bridge=self.bridge)
 
         self._connect_signals()
 
@@ -582,6 +582,10 @@ class ShamuApp:
         self.bridge.approval_requested.connect(self._on_approval_requested)
         self.bridge.ptt_clicked.connect(self.on_ptt_triggered)
         self.hotkey.hotkey_triggered.connect(self.on_global_hotkey)
+        self.hotkey.ptt_pressed.connect(self.bridge.ptt_pressed.emit)
+        self.hotkey.ptt_released.connect(self.bridge.ptt_released.emit)
+        self.bridge.ptt_pressed.connect(self.on_ptt_pressed)
+        self.bridge.ptt_released.connect(self.on_ptt_released)
 
     def toggle_window(self):
         if self.window.isVisible() and not self.window.isMinimized():
@@ -590,6 +594,18 @@ class ShamuApp:
             self.window.show()
             self.window.raise_()
             self.window.activateWindow()
+
+    def on_ptt_pressed(self):
+        self.window.show()
+        self.window.activateWindow()
+        if hasattr(self.worker, "start_push_to_talk"):
+            self.worker.start_push_to_talk()
+        elif hasattr(self.worker, "submit_listen"):
+            self.worker.submit_listen()
+
+    def on_ptt_released(self):
+        if hasattr(self.worker, "stop_push_to_talk"):
+            self.worker.stop_push_to_talk()
 
     def on_ptt_triggered(self):
         self.window.show()
