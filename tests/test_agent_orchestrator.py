@@ -31,7 +31,7 @@ from shamu.agent.orchestrator import (
 )
 from shamu.app import AgentWorker
 from shamu.cli import ShamuREPL
-from shamu.protocols import PermissionDeniedError
+from shamu.protocols import PermissionDeniedError, ModelProvider
 from shamu.security.firewall import ExecutionFirewall
 from shamu.security.tool_registry import PermissionTier, ToolCapability
 from shamu.types import ChatChunk, ChatMessage, Role, ToolCall
@@ -414,3 +414,159 @@ async def test_all_three_execution_modes_share_identical_semantics(tmp_path: Pat
 
     # Verify AgentLoop alias is identical to AgentOrchestrator
     assert AgentLoop is AgentOrchestrator
+
+
+@pytest.mark.asyncio
+async def test_orchestrator_cancellation_token_early():
+    """WP-2.2.5: Verify early cancellation stops execution before starting any LLM turn."""
+    from shamu.orchestrator import CancellationToken, TurnCancelled, TurnState
+
+    chunks = [ChatChunk(text_delta="Should not reach here"), ChatChunk(finish_reason="stop")]
+    gateway = MockScriptedGateway([chunks])
+    orchestrator = AgentOrchestrator(gateway=gateway)
+
+    token = CancellationToken()
+    token.cancel(reason="User abort before turn")
+
+    history = [ChatMessage(role=Role.USER, content="Hello")]
+    events = [e async for e in orchestrator.run_turn(history, cancellation_token=token)]
+
+    assert len(events) == 1
+    assert isinstance(events[0], TurnCancelled)
+    assert events[0].reason == "User abort before turn"
+    assert orchestrator.current_state == TurnState.CANCELLED
+
+    report = orchestrator.get_turn_report()
+    assert report is not None
+    assert report.state == TurnState.CANCELLED
+    assert report.tokens_streamed == 0
+
+
+@pytest.mark.asyncio
+async def test_orchestrator_cancellation_token_mid_stream():
+    """WP-2.2.5: Verify cancellation during active token streaming halts turn cleanly."""
+    from shamu.orchestrator import CancellationToken, TurnCancelled, TurnState
+
+    token = CancellationToken()
+
+    class CancellableGateway(ModelProvider):
+        async def stream_chat(self, messages, tools=None, temperature=0.7, max_tokens=None):
+            yield ChatChunk(text_delta="Token 1 ")
+            # Trigger cancellation during streaming
+            token.cancel("Barge-in interrupt")
+            yield ChatChunk(text_delta="Token 2 ")
+            yield ChatChunk(finish_reason="stop")
+
+        async def complete_chat(self, messages, tools=None, temperature=0.7, max_tokens=None):
+            pass
+
+    gateway = CancellableGateway()
+    orchestrator = AgentOrchestrator(gateway=gateway)
+    history = [ChatMessage(role=Role.USER, content="Start")]
+
+    events = [e async for e in orchestrator.run_turn(history, cancellation_token=token)]
+
+    # Must contain token 1 and then TurnCancelled
+    assert any(isinstance(e, TokenChunk) and e.text == "Token 1 " for e in events)
+    cancel_evts = [e for e in events if isinstance(e, TurnCancelled)]
+    assert len(cancel_evts) == 1
+    assert cancel_evts[0].reason == "Barge-in interrupt"
+    assert orchestrator.current_state == TurnState.CANCELLED
+
+
+@pytest.mark.asyncio
+async def test_orchestrator_cancellation_between_tool_calls():
+    """WP-2.2.5: Verify cancellation between multi-turn tool calling steps halts loop."""
+    from shamu.orchestrator import CancellationToken, TurnCancelled, TurnState
+
+    token = CancellationToken()
+
+    class MultiToolGateway(ModelProvider):
+        def __init__(self):
+            self.count = 0
+
+        async def stream_chat(self, messages, tools=None, temperature=0.7, max_tokens=None):
+            self.count += 1
+            tc = ToolCall(id=f"call_{self.count}", name="read_file", arguments='{"path": "test.txt"}')
+            yield ChatChunk(tool_call_delta=tc, finish_reason="tool_calls")
+
+        async def complete_chat(self, messages, tools=None, temperature=0.7, max_tokens=None):
+            pass
+
+    mock_firewall = MagicMock()
+    mock_firewall.get_tool_definitions.return_value = [{"name": "read_file"}]
+
+    def on_tool(**kwargs):
+        # Cancel after first tool executes
+        token.cancel("Stop after first tool")
+        return "File content"
+
+    mock_firewall.execute_tool = AsyncMock(side_effect=on_tool)
+
+    orchestrator = AgentOrchestrator(gateway=MultiToolGateway(), firewall=mock_firewall)
+    history = [ChatMessage(role=Role.USER, content="Execute tools")]
+
+    events = [e async for e in orchestrator.run_turn(history, cancellation_token=token)]
+
+    cancel_evts = [e for e in events if isinstance(e, TurnCancelled)]
+    assert len(cancel_evts) == 1
+    assert cancel_evts[0].reason == "Stop after first tool"
+    assert orchestrator.current_state == TurnState.CANCELLED
+    assert mock_firewall.execute_tool.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_orchestrator_error_propagation_event():
+    """WP-2.2.5: Verify stream error emits TurnError and cleanly finishes turn without crash."""
+    from shamu.orchestrator import TurnError, TurnState
+
+    class CrashingGateway(ModelProvider):
+        async def stream_chat(self, messages, tools=None, temperature=0.7, max_tokens=None):
+            yield ChatChunk(text_delta="Initial start... ")
+            raise RuntimeError("Underlying Ollama connection dropped sk-secret12345678901234")
+
+        async def complete_chat(self, messages, tools=None, temperature=0.7, max_tokens=None):
+            pass
+
+    orchestrator = AgentOrchestrator(gateway=CrashingGateway())
+    history = [ChatMessage(role=Role.USER, content="Crash test")]
+
+    events = [e async for e in orchestrator.run_turn(history)]
+
+    error_evts = [e for e in events if isinstance(e, TurnError)]
+    assert len(error_evts) == 1
+    assert "Underlying Ollama connection dropped" in error_evts[0].error
+    # Secret must be sanitized
+    assert "sk-secret" not in error_evts[0].error
+    assert "[REDACTED_SECRET]" in error_evts[0].error
+    assert orchestrator.current_state == TurnState.ERROR
+
+    report = orchestrator.get_turn_report()
+    assert report is not None
+    assert report.state == TurnState.ERROR
+    assert "[REDACTED_SECRET]" in (report.last_error or "")
+
+
+@pytest.mark.asyncio
+async def test_orchestrator_turn_state_reporting():
+    """WP-2.2.5: Verify turn report tracks telemetry (turn counter, tool counts, elapsed time)."""
+    from shamu.orchestrator import TurnState
+
+    chunks = [ChatChunk(text_delta="Telemetry check"), ChatChunk(finish_reason="stop")]
+    gateway = MockScriptedGateway([chunks])
+    orchestrator = AgentOrchestrator(gateway=gateway)
+
+    history = [ChatMessage(role=Role.USER, content="Status")]
+    async for _ in orchestrator.run_turn(history, session_id="sess_123", turn_id_prefix="custom"):
+        pass
+
+    assert orchestrator.current_state == TurnState.COMPLETED
+    report = orchestrator.get_turn_report()
+    assert report is not None
+    assert report.session_id == "sess_123"
+    assert "custom" in report.turn_id
+    assert report.state == TurnState.COMPLETED
+    assert report.turn_counter == 1
+    assert report.tokens_streamed == 1
+    assert report.elapsed_seconds >= 0.0
+
