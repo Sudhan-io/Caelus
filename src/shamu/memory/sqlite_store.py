@@ -378,16 +378,26 @@ class SQLiteMemoryStore:
             finally:
                 cur.close()
 
-    async def search_lexical(self, query: str, limit: int = 10) -> List[MemoryRecord]:
+    async def search_lexical(
+        self,
+        query: str,
+        limit: int = 10,
+        category: Optional[str] = None,
+    ) -> List[MemoryRecord]:
         """Searches memories using BM25 ranking via FTS5, falling back to LIKE if unavailable."""
-        return await asyncio.to_thread(self._sync_search_lexical, query, limit)
+        return await asyncio.to_thread(self._sync_search_lexical, query, limit, category)
 
-    def _sync_search_lexical(self, query: str, limit: int = 10) -> List[MemoryRecord]:
+    def _sync_search_lexical(
+        self,
+        query: str,
+        limit: int = 10,
+        category: Optional[str] = None,
+    ) -> List[MemoryRecord]:
         if not query or not query.strip():
             return []
 
         if not self._fts_available:
-            return self._sync_fallback_search(query, limit)
+            return self._sync_fallback_search(query, limit, category)
 
         sanitized = self._sanitize_fts_query(query)
         if not sanitized:
@@ -400,22 +410,37 @@ class SQLiteMemoryStore:
             # SQLite bm25() returns negative values where lower is better match.
             # We negate it so higher positive score is better match.
             # Column weights: 0.0 for unindexed id, 1.0 for content.
-            query_sql = """
-                SELECT
-                    m.id, m.content, m.source, m.category, m.metadata, m.created_at,
-                    -bm25(memories_fts, 0.0, 1.0) AS score
-                FROM memories_fts f
-                JOIN memories m ON f.id = m.id
-                WHERE memories_fts MATCH ?
-                ORDER BY score DESC
-                LIMIT ?;
-            """
+            if category:
+                query_sql = """
+                    SELECT
+                        m.id, m.content, m.source, m.category, m.metadata, m.created_at,
+                        -bm25(memories_fts, 0.0, 1.0) AS score
+                    FROM memories_fts f
+                    JOIN memories m ON f.id = m.id
+                    WHERE memories_fts MATCH ? AND LOWER(m.category) = LOWER(?)
+                    ORDER BY score DESC
+                    LIMIT ?;
+                """
+                params = (sanitized, category, limit)
+            else:
+                query_sql = """
+                    SELECT
+                        m.id, m.content, m.source, m.category, m.metadata, m.created_at,
+                        -bm25(memories_fts, 0.0, 1.0) AS score
+                    FROM memories_fts f
+                    JOIN memories m ON f.id = m.id
+                    WHERE memories_fts MATCH ?
+                    ORDER BY score DESC
+                    LIMIT ?;
+                """
+                params = (sanitized, limit)
+
             try:
-                cur.execute(query_sql, (sanitized, limit))
+                cur.execute(query_sql, params)
                 rows = cur.fetchall()
             except sqlite3.OperationalError:
                 # Fallback to LIKE if FTS query syntax still fails
-                return self._sync_fallback_search(query, limit)
+                return self._sync_fallback_search(query, limit, category)
             finally:
                 cur.close()
 
@@ -434,7 +459,12 @@ class SQLiteMemoryStore:
                 )
             return results
 
-    def _sync_fallback_search(self, query: str, limit: int = 10) -> List[MemoryRecord]:
+    def _sync_fallback_search(
+        self,
+        query: str,
+        limit: int = 10,
+        category: Optional[str] = None,
+    ) -> List[MemoryRecord]:
         tokens = [t for t in re.findall(r"[\w]+", query, flags=re.UNICODE) if len(t) > 1]
         if not tokens:
             return []
@@ -445,16 +475,28 @@ class SQLiteMemoryStore:
                 raise RuntimeError("Database connection is closed.")
             cur = self._conn.cursor()
             try:
-                cur.execute(
-                    """
-                    SELECT id, content, source, category, metadata, created_at
-                    FROM memories
-                    WHERE content LIKE ?
-                    ORDER BY created_at DESC
-                    LIMIT ?;
-                    """,
-                    (pattern, limit),
-                )
+                if category:
+                    cur.execute(
+                        """
+                        SELECT id, content, source, category, metadata, created_at
+                        FROM memories
+                        WHERE content LIKE ? AND LOWER(category) = LOWER(?)
+                        ORDER BY created_at DESC
+                        LIMIT ?;
+                        """,
+                        (pattern, category, limit),
+                    )
+                else:
+                    cur.execute(
+                        """
+                        SELECT id, content, source, category, metadata, created_at
+                        FROM memories
+                        WHERE content LIKE ?
+                        ORDER BY created_at DESC
+                        LIMIT ?;
+                        """,
+                        (pattern, limit),
+                    )
                 rows = cur.fetchall()
             finally:
                 cur.close()
@@ -473,6 +515,79 @@ class SQLiteMemoryStore:
                     )
                 )
             return results
+
+    def list_categories(self) -> List[Dict[str, Any]]:
+        """Returns distinct memory categories and record counts for drawer filtering."""
+        with self._lock:
+            if self._conn is None:
+                raise RuntimeError("Database connection is closed.")
+            cur = self._conn.cursor()
+            try:
+                cur.execute(
+                    "SELECT category, COUNT(*) as count FROM memories GROUP BY category ORDER BY count DESC;"
+                )
+                return [{"category": r["category"], "count": r["count"]} for r in cur.fetchall()]
+            finally:
+                cur.close()
+
+    async def async_list_categories(self) -> List[Dict[str, Any]]:
+        """Asynchronously returns distinct memory categories."""
+        return await asyncio.to_thread(self.list_categories)
+
+    def list_recent_memories(
+        self,
+        category: Optional[str] = None,
+        limit: int = 50,
+    ) -> List[MemoryRecord]:
+        """Lists recent memory records ordered by created_at DESC with optional category filtering."""
+        with self._lock:
+            if self._conn is None:
+                raise RuntimeError("Database connection is closed.")
+            cur = self._conn.cursor()
+            try:
+                if category:
+                    cur.execute(
+                        """
+                        SELECT id, content, source, category, metadata, created_at
+                        FROM memories
+                        WHERE LOWER(category) = LOWER(?)
+                        ORDER BY created_at DESC
+                        LIMIT ?;
+                        """,
+                        (category, limit),
+                    )
+                else:
+                    cur.execute(
+                        """
+                        SELECT id, content, source, category, metadata, created_at
+                        FROM memories
+                        ORDER BY created_at DESC
+                        LIMIT ?;
+                        """,
+                        (limit,),
+                    )
+                rows = cur.fetchall()
+                return [
+                    MemoryRecord(
+                        id=r["id"],
+                        content=r["content"],
+                        source=r["source"],
+                        category=r["category"],
+                        metadata=json.loads(r["metadata"]),
+                        created_at=r["created_at"],
+                    )
+                    for r in rows
+                ]
+            finally:
+                cur.close()
+
+    async def async_list_recent_memories(
+        self,
+        category: Optional[str] = None,
+        limit: int = 50,
+    ) -> List[MemoryRecord]:
+        """Asynchronously lists recent memory records."""
+        return await asyncio.to_thread(self.list_recent_memories, category, limit)
 
     async def search_vector(self, query_vector: List[float], limit: int = 10) -> List[MemoryRecord]:
         """Performs brute-force in-memory cosine similarity search over stored vectors."""

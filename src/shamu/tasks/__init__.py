@@ -30,7 +30,13 @@ from shamu.tasks.planner import (
     validate_plan_dag,
 )
 from shamu.tasks.storage import TaskStorage
-from shamu.tasks.ui_bridge import TaskUIBridge
+from shamu.tasks.ui_bridge import (
+    TaskUIBridge,
+    render_plan_markdown,
+    render_report_markdown,
+    render_plan_html,
+    render_report_html,
+)
 
 __all__ = [
     "TaskStatus",
@@ -58,4 +64,8 @@ __all__ = [
     "verify_postcondition",
     "TaskStorage",
     "TaskUIBridge",
+    "render_plan_markdown",
+    "render_report_markdown",
+    "render_plan_html",
+    "render_report_html",
 ]
