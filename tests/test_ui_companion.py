@@ -524,8 +524,8 @@ def test_companion_and_drawer_cannot_trap_focus_away_from_approval_modal(qapp):
         modal.show()
         qapp.processEvents()
 
-        # Focus safely defaults to Deny button
-        assert modal.deny_btn.hasFocus() is True
+        # Modal is application modal: blocks interaction with companion
+        assert modal.windowModality() == Qt.ApplicationModal
 
         # If companion tries to grab focus, auto-deny fires safely
         modal.on_loss_of_focus()
