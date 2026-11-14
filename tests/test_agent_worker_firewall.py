@@ -936,7 +936,10 @@ async def test_agent_worker_memory_context_injection(qapp, tmp_path):
 
     assert mock_retriever.hybrid_retrieve.called
     assert any("User name is Alice" in (m.content or "") for m in worker.history)
-    assert any(m.role == Role.SYSTEM for m in worker.history)
+    # M2.0: Retrieved memory is attached to Role.USER, not Role.SYSTEM
+    assert not any(m.role == Role.SYSTEM for m in worker.history)
+    assert worker.history[0].role == Role.USER
+    assert "User name is Alice" in worker.history[0].content
 
 
 

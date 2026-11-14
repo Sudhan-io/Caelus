@@ -3,6 +3,7 @@
 import argparse
 import asyncio
 import json
+import logging
 import sys
 from typing import List, Optional
 from rich.console import Console
@@ -24,7 +25,12 @@ from shamu.security.approval_manager import ApprovalManager, ApprovalRequest, Ap
 from shamu.security.audit import AuditLogger
 from shamu.memory.sqlite_store import SQLiteMemoryStore
 from shamu.memory.embedding import EmbeddingEngine
-from shamu.memory.hybrid import HybridRetriever, format_retrieved_context
+from shamu.memory.hybrid import (
+    HybridRetriever,
+    format_retrieved_context,
+    assemble_user_message_content,
+    extract_user_query,
+)
 from shamu.memory.context_compactor import ContextCompactor
 from shamu.agent.orchestrator import (
     AgentOrchestrator,
@@ -35,6 +41,8 @@ from shamu.agent.orchestrator import (
     TurnReset,
     is_complete_json_object,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def is_complete_json_object(s: str) -> bool:
@@ -210,6 +218,7 @@ class ShamuREPL:
 
         try:
             # 1. Retrieve relevant memories via HybridRetriever
+            memories = []
             if self.retriever:
                 try:
                     if hasattr(self.retriever, "hybrid_retrieve") and not hasattr(self.retriever, "_is_canonical_retriever"):
@@ -218,24 +227,14 @@ class ShamuREPL:
                         memories = await self.retriever.retrieve(user_input, limit=3)
                     else:
                         memories = []
-                    if memories:
-                        context_str = format_retrieved_context(memories)
-                        if self.history and self.history[0].role == Role.SYSTEM:
-                            base_prompt = self.history[0].content or ""
-                            if "<retrieved_context" in base_prompt:
-                                base_prompt = base_prompt.split("<retrieved_context")[0].rstrip()
-                            elif "### Retrieved Relevant Knowledge & Context:" in base_prompt:
-                                base_prompt = base_prompt.split("### Retrieved Relevant Knowledge & Context:")[0].rstrip()
-                            if base_prompt:
-                                self.history[0].content = f"{base_prompt}\n\n{context_str}"
-                            else:
-                                self.history[0].content = context_str
-                        else:
-                            self.history.insert(0, ChatMessage(role=Role.SYSTEM, content=context_str))
                 except Exception:
                     pass
 
-            self.history.append(ChatMessage(role=Role.USER, content=user_input))
+            user_content = assemble_user_message_content(
+                user_input,
+                memories if memories else None,
+            )
+            self.history.append(ChatMessage(role=Role.USER, content=user_content))
             self.orchestrator.gateway = self.gateway
             self.orchestrator.firewall = self.firewall
             self.orchestrator.compactor = self.compactor
@@ -463,6 +462,7 @@ async def async_main(args: Optional[argparse.Namespace] = None):
         # Non-interactive single prompt execution with multi-turn tool support
         try:
             history: List[ChatMessage] = []
+            memories = []
             if retriever:
                 try:
                     if hasattr(retriever, "hybrid_retrieve") and not hasattr(retriever, "_is_canonical_retriever"):
@@ -471,12 +471,15 @@ async def async_main(args: Optional[argparse.Namespace] = None):
                         memories = await retriever.retrieve(args.prompt, limit=3)
                     else:
                         memories = []
-                    if memories:
-                        context_str = format_retrieved_context(memories)
-                        history.append(ChatMessage(role=Role.SYSTEM, content=context_str))
                 except Exception:
-                    pass
-            history.append(ChatMessage(role=Role.USER, content=args.prompt))
+                    logger.exception("Memory retrieval failed in prompt mode")
+                    memories = []
+
+            user_content = assemble_user_message_content(
+                args.prompt,
+                memories if memories else None,
+            )
+            history.append(ChatMessage(role=Role.USER, content=user_content))
             orchestrator = AgentOrchestrator(
                 gateway=gateway,
                 firewall=firewall,

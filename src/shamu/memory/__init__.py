@@ -11,6 +11,8 @@ from shamu.memory.hybrid import (
     HybridRetriever,
     reciprocal_rank_fusion,
     format_retrieved_context,
+    assemble_user_message_content,
+    extract_user_query,
 )
 from shamu.memory.context_compactor import (
     ContextCompactor,
@@ -27,6 +29,8 @@ __all__ = [
     "HybridRetriever",
     "reciprocal_rank_fusion",
     "format_retrieved_context",
+    "assemble_user_message_content",
+    "extract_user_query",
     "ContextCompactor",
     "estimate_message_tokens",
     "estimate_history_tokens",

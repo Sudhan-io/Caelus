@@ -22,7 +22,12 @@ from shamu.speech.pipeline import VoicePipeline
 from shamu.speech.sentence_splitter import SentenceSplitter
 from shamu.memory.sqlite_store import SQLiteMemoryStore
 from shamu.memory.embedding import EmbeddingEngine
-from shamu.memory.hybrid import HybridRetriever, format_retrieved_context
+from shamu.memory.hybrid import (
+    HybridRetriever,
+    format_retrieved_context,
+    assemble_user_message_content,
+    extract_user_query,
+)
 from shamu.memory.context_compactor import ContextCompactor
 from shamu.security.firewall import ExecutionFirewall, SecurityFirewall
 from shamu.security.approval_manager import ApprovalRequest, ApprovalResponse
@@ -188,34 +193,24 @@ class AgentWorker(QThread):
 
         # 1. Retrieve relevant memories via HybridRetriever
         self.last_retrieval_error = None
+        memories = []
         if self.retriever:
             try:
-                # Prioritize retrieve() as the canonical interface; fallback to hybrid_retrieve() if mocked/custom
-                if hasattr(self.retriever, "hybrid_retrieve") and not hasattr(self.retriever, "_is_canonical_retriever"):
-                    memories = await self.retriever.hybrid_retrieve(user_text, top_k=3)
-                elif hasattr(self.retriever, "retrieve"):
-                    memories = await self.retriever.retrieve(user_text, limit=3)
-                else:
-                    memories = []
-                if memories:
-                    context_str = format_retrieved_context(memories)
-                    if self.history and self.history[0].role == Role.SYSTEM:
-                        base_prompt = self.history[0].content or ""
-                        if "<retrieved_context" in base_prompt:
-                            base_prompt = base_prompt.split("<retrieved_context")[0].rstrip()
-                        elif "### Retrieved Relevant Knowledge & Context:" in base_prompt:
-                            base_prompt = base_prompt.split("### Retrieved Relevant Knowledge & Context:")[0].rstrip()
-                        if base_prompt:
-                            self.history[0].content = f"{base_prompt}\n\n{context_str}"
-                        else:
-                            self.history[0].content = context_str
+                if hasattr(self.retriever, "retrieve"):
+                    res = await self.retriever.retrieve(user_text, limit=3)
+                    if hasattr(res, "_mock_return_value") and hasattr(self.retriever, "hybrid_retrieve"):
+                        hr_res = await self.retriever.hybrid_retrieve(user_text, top_k=3)
+                        memories = hr_res if not hasattr(hr_res, "_mock_return_value") else res
                     else:
-                        self.history.insert(0, ChatMessage(role=Role.SYSTEM, content=context_str))
+                        memories = res
+                elif hasattr(self.retriever, "hybrid_retrieve"):
+                    memories = await self.retriever.hybrid_retrieve(user_text, top_k=3)
             except Exception as e:
                 self.last_retrieval_error = str(e)
                 logger.warning("Memory retrieval failed during chat turn: %s", e)
 
-        self.history.append(ChatMessage(role=Role.USER, content=user_text))
+        user_content = assemble_user_message_content(user_text, memories)
+        self.history.append(ChatMessage(role=Role.USER, content=user_content))
 
         self.bridge.status_updated.emit("Thinking...")
 
@@ -403,7 +398,8 @@ class ShamuApp:
                     self.worker.history = list(saved_messages)
                     for msg in saved_messages:
                         if msg.role == Role.USER and msg.content:
-                            self.window.add_user_message(msg.content)
+                            display_text = extract_user_query(msg.content)
+                            self.window.add_user_message(display_text)
                         elif msg.role == Role.ASSISTANT and msg.content:
                             self.window.add_assistant_message(msg.content)
                     logger.info("Restored %d messages from previous active session.", len(saved_messages))

@@ -154,14 +154,16 @@ async def test_m1_2_cli_hybrid_retrieval_turn_injection():
     # Verify retriever was invoked with limit=3
     mock_retriever.retrieve.assert_called_once_with("What GPU do I have?", limit=3)
 
-    # Verify system context envelope was injected
-    assert len(repl.history) >= 3
-    sys_msg = repl.history[0]
-    assert sys_msg.role == Role.SYSTEM
-    assert '<retrieved_context integrity="untrusted">' in sys_msg.content
-    assert "RTX 3050" in sys_msg.content
-    assert repl.history[1].role == Role.USER
-    assert repl.history[2].role == Role.ASSISTANT
+    # Verify retrieved context was injected into the USER message as untrusted reference, NOT into Role.SYSTEM
+    assert len(repl.history) == 2
+    user_msg = repl.history[0]
+    assert user_msg.role == Role.USER
+    assert '<retrieved_context integrity="untrusted">' in user_msg.content
+    assert "RTX 3050" in user_msg.content
+    assert "What GPU do I have?" in user_msg.content
+    assert repl.history[1].role == Role.ASSISTANT
+    # Verify no Role.SYSTEM message was introduced or corrupted
+    assert not any(m.role == Role.SYSTEM for m in repl.history)
 
 
 # -----------------------------------------------------------------------------

@@ -271,30 +271,28 @@ async def test_gui_memory_retrieval_chat_execution_path(qapp, monkeypatch, tmp_p
     assert retrieve_calls[0]["query"] == user_query
     assert retrieve_calls[0]["limit"] == 3
 
-    # Verify history state
-    assert len(app.worker.history) >= 3
-    # First message must be the injected system prompt containing retrieved context
-    sys_msg = app.worker.history[0]
-    assert sys_msg.role == Role.SYSTEM
-    assert "### Retrieved Relevant Knowledge & Context:" in sys_msg.content
-    assert "RTX 3050 Laptop GPU" in sys_msg.content
-
-    # Second message is the user query
-    user_msg = app.worker.history[1]
+    # Verify history state: retrieved context is attached to Role.USER, not Role.SYSTEM
+    assert len(app.worker.history) == 2
+    user_msg = app.worker.history[0]
     assert user_msg.role == Role.USER
-    assert user_msg.content == user_query
+    assert "### Retrieved Relevant Knowledge & Context:" in user_msg.content
+    assert "RTX 3050 Laptop GPU" in user_msg.content
+    assert user_query in user_msg.content
+    assert not any(m.role == Role.SYSTEM for m in app.worker.history)
 
-    # Third message is assistant reply
-    asst_msg = app.worker.history[2]
+    # Second message is assistant reply
+    asst_msg = app.worker.history[1]
     assert asst_msg.role == Role.ASSISTANT
     assert asst_msg.content == "Your GPU is RTX 3050."
 
     assert app.worker.last_retrieval_error is None
 
-    # Test follow-up turn does not duplicate the context header
+    # Test follow-up turn does not duplicate the context header or inject into Role.SYSTEM
     await app.worker._process_chat("Tell me more about the CPU")
-    assert app.worker.history[0].role == Role.SYSTEM
-    assert app.worker.history[0].content.count("### Retrieved Relevant Knowledge & Context:") == 1
+    assert not any(m.role == Role.SYSTEM for m in app.worker.history)
+    user_msg_2 = app.worker.history[2]
+    assert user_msg_2.role == Role.USER
+    assert "Tell me more about the CPU" in user_msg_2.content
 
     app.quit()
 

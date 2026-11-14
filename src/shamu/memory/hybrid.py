@@ -72,6 +72,39 @@ def format_retrieved_context(memories: List[MemoryRecord]) -> str:
     return "\n".join(lines)
 
 
+def assemble_user_message_content(user_text: str, memories: Optional[List[MemoryRecord]]) -> str:
+    """Combines untrusted retrieved memory context with the user's question.
+
+    The untrusted context envelope is attached as reference material strictly
+    to the user message (Role.USER), keeping the system prompt (Role.SYSTEM)
+    immutable and preserving the original user question intact.
+    """
+    if not memories:
+        return user_text
+    context_str = format_retrieved_context(memories)
+    if not context_str:
+        return user_text
+    return f"{context_str}\n\n{user_text}"
+
+
+def extract_user_query(content: Optional[str]) -> str:
+    """Extracts the original user query from a message that may have retrieved context attached.
+
+    Uses deterministic partition on the first genuine outer closing delimiter if and only if
+    the content begins with the untrusted context envelope (UNTRUSTED_CONTEXT_OPEN). This ensures
+    ordinary user messages discussing '<retrieved_context>' or '</retrieved_context>' are never
+    misidentified as envelopes or truncated.
+    """
+    if not content:
+        return ""
+    stripped = content.strip()
+    if stripped.startswith(UNTRUSTED_CONTEXT_OPEN) and UNTRUSTED_CONTEXT_CLOSE in stripped:
+        _, separator, remainder = stripped.partition(UNTRUSTED_CONTEXT_CLOSE)
+        if separator:
+            return remainder.strip()
+    return stripped
+
+
 class HybridRetriever:
     """Combines BM25 lexical keyword search and cosine vector search using Reciprocal Rank Fusion."""
 
