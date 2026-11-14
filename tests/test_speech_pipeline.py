@@ -331,7 +331,6 @@ async def test_pipeline_listen_and_transcribe_short_speech_vad(monkeypatch):
 
     vad = VoiceActivityDetector(sample_rate=16000, trailing_silence_ms=64)
     capture = PushToTalkCapture(sample_rate=16000, block_size=512, vad=vad)
-    stream = created_streams[0]
 
     stt = MockSTT()
     pipeline = VoicePipeline(stt=stt, capture=capture, vad=vad)
@@ -341,6 +340,9 @@ async def test_pipeline_listen_and_transcribe_short_speech_vad(monkeypatch):
     async def feeder():
         while not capture.is_recording() and not stop_feeder.is_set():
             await asyncio.sleep(0.005)
+        if stop_feeder.is_set() or not created_streams:
+            return
+        stream = created_streams[-1]
 
         # Emit 3 loud speech chunks
         for _ in range(3):
@@ -391,7 +393,6 @@ async def test_pipeline_listen_and_transcribe_silence_only(monkeypatch):
 
     vad = VoiceActivityDetector(sample_rate=16000, trailing_silence_ms=64)
     capture = PushToTalkCapture(sample_rate=16000, block_size=512, vad=vad)
-    stream = created_streams[0]
 
     stt = MockSTT()
     pipeline = VoicePipeline(stt=stt, capture=capture, vad=vad)
@@ -399,6 +400,11 @@ async def test_pipeline_listen_and_transcribe_silence_only(monkeypatch):
     stop_feeder = asyncio.Event()
 
     async def feeder():
+        while not capture.is_recording() and not stop_feeder.is_set():
+            await asyncio.sleep(0.005)
+        if stop_feeder.is_set() or not created_streams:
+            return
+        stream = created_streams[-1]
         while not stop_feeder.is_set():
             stream.emit_chunk(val=0)
             await asyncio.sleep(0.01)
@@ -439,7 +445,6 @@ async def test_pipeline_listen_and_transcribe_long_speech(monkeypatch):
 
     vad = VoiceActivityDetector(sample_rate=16000, trailing_silence_ms=600)
     capture = PushToTalkCapture(sample_rate=16000, block_size=512, vad=vad)
-    stream = created_streams[0]
 
     stt = MockSTT()
     pipeline = VoicePipeline(stt=stt, capture=capture, vad=vad)
@@ -449,6 +454,9 @@ async def test_pipeline_listen_and_transcribe_long_speech(monkeypatch):
     async def feeder():
         while not capture.is_recording() and not stop_feeder.is_set():
             await asyncio.sleep(0.005)
+        if stop_feeder.is_set() or not created_streams:
+            return
+        stream = created_streams[-1]
         while not stop_feeder.is_set():
             stream.emit_chunk(val=5000)
             await asyncio.sleep(0.01)
@@ -487,13 +495,16 @@ async def test_pipeline_listen_and_transcribe_cancellation(monkeypatch):
     monkeypatch.setattr(sounddevice, "InputStream", mock_stream_factory)
 
     capture = PushToTalkCapture(sample_rate=16000, block_size=512)
-    stream = created_streams[0]
-
     pipeline = VoicePipeline(stt=MockSTT(), capture=capture)
 
     stop_feeder = asyncio.Event()
 
     async def feeder():
+        while not capture.is_recording() and not stop_feeder.is_set():
+            await asyncio.sleep(0.005)
+        if stop_feeder.is_set() or not created_streams:
+            return
+        stream = created_streams[-1]
         while not stop_feeder.is_set():
             stream.emit_chunk(val=0)
             await asyncio.sleep(0.01)
