@@ -525,6 +525,9 @@ class ShamuApp:
                 reason=f"Modal display error: {ex}",
             )
 
+        if hasattr(self.bridge, "approval_responded"):
+            self.bridge.approval_responded.emit(resp)
+
         if hasattr(future, "get_loop"):
             loop = future.get_loop()
             if not future.done():

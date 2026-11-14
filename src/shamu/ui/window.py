@@ -14,27 +14,7 @@ from PySide6.QtWidgets import (
     QFrame,
 )
 from shamu.ui.theme import FLUENT_DARK_THEME
-
-
-class UIBridge(QObject):
-    """Thread-safe signals for updating the GUI from worker threads."""
-    user_message_sent = Signal(str)
-    ptt_clicked = Signal()
-    chunk_received = Signal(str)
-    status_updated = Signal(str)
-    stream_finished = Signal()
-    approval_requested = Signal(object, object)
-    turn_reset = Signal()
-    clear_partial = Signal()
-
-    # M3 Task Planning & Execution signals with multi-arg and single-arg overloads
-    task_plan_created = Signal((str, str, int), (object,), (object, object, object))
-    task_step_progress = Signal((str, str, str), (object,), (object, object, object))
-    task_plan_completed = Signal((str, bool, str), (object,), (object, object, object))
-    task_plan_approval_requested = Signal(object, object)
-    task_plan_approved = Signal((str,), (object,))
-    task_plan_rejected = Signal((str,), (object,))
-    task_plan_report = Signal(object)
+from shamu.ui.bridge import UIBridge, CompanionState
 
 
 class ChatCard(QFrame):
@@ -102,6 +82,17 @@ class ChatCard(QFrame):
     def finalize(self):
         """Finalize card display when streaming finishes."""
         self.flush()
+
+    def pause_render(self):
+        """Pauses markdown render timer during UI suppression."""
+        if hasattr(self, "_render_timer") and self._render_timer.isActive():
+            self._render_timer.stop()
+            self._pending_markdown = True
+
+    def resume_render(self):
+        """Resumes markdown render timer after UI suppression."""
+        if getattr(self, "_pending_markdown", False):
+            self._render_markdown()
 
 
 class TaskStepItem(QFrame):
@@ -626,6 +617,8 @@ class MainWindow(QMainWindow):
         self.current_task_card: Optional[TaskPlanCard] = None
         self.task_cards: Dict[str, TaskPlanCard] = {}
         self._auto_scroll_enabled = True
+        self._approval_active = False
+        self._is_bubble_paused = False
 
         self._init_ui()
         self._connect_signals()
@@ -720,6 +713,62 @@ class MainWindow(QMainWindow):
 
         self.bridge.task_plan_approval_requested.connect(self._on_task_plan_approval_requested)
         self.bridge.task_plan_report.connect(self.display_task_report)
+
+        # Security Approval & UI Suppression signals
+        self.bridge.approval_requested.connect(self._on_approval_requested)
+        self.bridge.approval_responded.connect(self._on_approval_responded)
+
+    @property
+    def is_approval_active(self) -> bool:
+        """Returns True if a security approval modal is currently active."""
+        return self._approval_active
+
+    @property
+    def is_bubble_paused(self) -> bool:
+        """Returns True if speech bubbles / card dwell timers are paused."""
+        return self._is_bubble_paused
+
+    def pause_bubbles(self):
+        """Pauses active chat card rendering and speech bubble dwell timers."""
+        self._is_bubble_paused = True
+        if self.current_assistant_card:
+            self.current_assistant_card.pause_render()
+
+    def resume_bubbles(self):
+        """Resumes active chat card rendering and speech bubble dwell timers."""
+        self._is_bubble_paused = False
+        if self.current_assistant_card:
+            self.current_assistant_card.resume_render()
+
+    def _on_approval_requested(self, req: Any, future: Any = None):
+        """UI suppression hook: yield focus and pause bubbles during active approval modal."""
+        self._approval_active = True
+        self.pause_bubbles()
+        self.bridge.ui_suppression_changed.emit(True)
+        self.bridge.companion_state_changed.emit(CompanionState.WAITING_APPROVAL.value)
+        self._on_status("Security Confirmation Required")
+
+        # Yield focus to ensure the modal dialog gets full input focus without interference
+        if hasattr(self, "input_field") and self.input_field is not None and self.input_field.hasFocus():
+            self.input_field.clearFocus()
+        self.clearFocus()
+
+    def _on_approval_responded(self, *args):
+        """UI resumption hook: restore state once approval dialog resolves."""
+        self._approval_active = False
+        self.resume_bubbles()
+        self.bridge.ui_suppression_changed.emit(False)
+        self.bridge.companion_state_changed.emit(CompanionState.IDLE.value)
+
+        approved = True
+        if len(args) == 1:
+            resp = args[0]
+            approved = getattr(resp, "approved", bool(resp))
+        elif len(args) == 2:
+            resp = args[1]
+            approved = getattr(resp, "approved", bool(resp))
+
+        self._on_status("Action Approved" if approved else "Action Rejected")
 
     def _toggle_always_on_top(self, checked: bool):
         flags = self.windowFlags()

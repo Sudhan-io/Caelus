@@ -178,6 +178,85 @@ def test_window_connect_hotkey_failure_notification(qapp):
     assert "Hotkey Conflict" in window.status_pill.text()
 
 
+def test_ui_bridge_approval_responded_signal(qapp):
+    """WP-2.1.7: UIBridge defines approval_responded signal that emits response."""
+    bridge = UIBridge()
+    received = []
+    bridge.approval_responded.connect(lambda resp: received.append(resp))
+
+    class DummyResponse:
+        approved = True
+        reason = "Test approve"
+
+    dummy_resp = DummyResponse()
+    bridge.approval_responded.emit(dummy_resp)
+
+    assert len(received) == 1
+    assert received[0] is dummy_resp
+
+
+def test_ui_suppression_during_approval_modal(qapp):
+    """WP-2.1.7: MainWindow yields focus and suppresses UI bubbles during active approval modal."""
+    from shamu.ui.bridge import CompanionState
+    bridge = UIBridge()
+    window = MainWindow(bridge=bridge)
+
+    state_transitions = []
+    suppression_events = []
+    bridge.companion_state_changed.connect(lambda s: state_transitions.append(s))
+    bridge.ui_suppression_changed.connect(lambda s: suppression_events.append(s))
+
+    # Focus input field initially
+    window.input_field.setFocus()
+    assert window.is_approval_active is False
+    assert window.is_bubble_paused is False
+
+    # 1. Trigger approval request
+    dummy_req = {"tool_name": "run_shell_command", "arguments": {"cmd": "rm -rf /"}}
+    bridge.approval_requested.emit(dummy_req, None)
+
+    # Invariants under approval modal
+    assert window.is_approval_active is True
+    assert window.is_bubble_paused is True
+    assert "Security Confirmation Required" in window.status_pill.text()
+    assert not window.input_field.hasFocus()
+    assert state_transitions[-1] == CompanionState.WAITING_APPROVAL.value
+    assert suppression_events[-1] is True
+
+    # 2. Trigger approval response (approved)
+    class DummyResponse:
+        approved = True
+        reason = "User approved"
+
+    bridge.approval_responded.emit(DummyResponse())
+
+    # Invariants after approval modal resolution
+    assert window.is_approval_active is False
+    assert window.is_bubble_paused is False
+    assert "Action Approved" in window.status_pill.text()
+    assert state_transitions[-1] == CompanionState.IDLE.value
+    assert suppression_events[-1] is False
+
+
+def test_chat_card_pause_and_resume_render(qapp):
+    """WP-2.1.7: ChatCard pauses and resumes render timers during UI suppression."""
+    card = ChatCard("Initial text")
+    card.append_text(" + appended chunk")
+
+    assert card._render_timer.isActive() is True
+    assert card._pending_markdown is True
+
+    # Pause render (e.g. when approval modal opens)
+    card.pause_render()
+    assert card._render_timer.isActive() is False
+    assert card._pending_markdown is True
+
+    # Resume render (e.g. when approval modal closes)
+    card.resume_render()
+    assert card._pending_markdown is False
+
+
+
 
 
 
