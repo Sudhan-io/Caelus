@@ -1,8 +1,10 @@
-"""Faster-Whisper Speech-to-Text running on CPU with INT8 quantization."""
+"""Speech-to-Text abstraction and engine implementations (Faster-Whisper & Sherpa-ONNX Parakeet TDT)."""
 
+from abc import ABC, abstractmethod
 import asyncio
 import logging
-from typing import List, Optional
+from pathlib import Path
+from typing import Any, Dict, List, Optional
 import numpy as np
 from shamu.protocols import SpeechToTextEngine, SpeechProcessingError
 
@@ -16,10 +18,48 @@ try:
 except ImportError:
     WhisperModel = None
 
+try:
+    import sherpa_onnx
+except ImportError:
+    sherpa_onnx = None
+
 logger = logging.getLogger(__name__)
 
 
-class FasterWhisperSTT(SpeechToTextEngine):
+class STTEngine(ABC, SpeechToTextEngine):
+    """Abstract base class for speech-to-text recognition engines."""
+
+    @property
+    @abstractmethod
+    def engine_name(self) -> str:
+        """Returns the canonical identifier of the STT engine."""
+        ...
+
+    @property
+    @abstractmethod
+    def is_available(self) -> bool:
+        """Checks if the required dependencies and model assets are present."""
+        ...
+
+    @abstractmethod
+    async def transcribe(
+        self,
+        audio_data: bytes,
+        sample_rate: int = 16000,
+        initial_prompt: Optional[str] = None,
+        language: Optional[str] = None,
+        beam_size: Optional[int] = None,
+        **kwargs,
+    ) -> str:
+        """Transcribes raw 16-bit PCM audio bytes to text asynchronously."""
+        ...
+
+    def close(self) -> None:
+        """Releases underlying model handles and memory allocations."""
+        pass
+
+
+class FasterWhisperSTT(STTEngine):
     """High-speed local speech transcription offloaded to CPU cores."""
 
     def __init__(
@@ -30,6 +70,7 @@ class FasterWhisperSTT(SpeechToTextEngine):
         cpu_threads: int = 4,
         p_cores: Optional[List[int]] = None,
         beam_size: int = 1,
+        default_language: str = "en",
     ):
         self.model_size = model_size
         self.device = device
@@ -37,7 +78,16 @@ class FasterWhisperSTT(SpeechToTextEngine):
         self.cpu_threads = cpu_threads
         self.p_cores = p_cores if p_cores is not None else [0, 1, 2, 3]
         self.beam_size = beam_size
+        self.default_language = default_language
         self._model = None
+
+    @property
+    def engine_name(self) -> str:
+        return "faster_whisper"
+
+    @property
+    def is_available(self) -> bool:
+        return WhisperModel is not None
 
     def _apply_cpu_affinity(self) -> None:
         """Deprecated/No-op: Whole-process CPU affinity was removed (ST-01) to avoid
@@ -66,20 +116,27 @@ class FasterWhisperSTT(SpeechToTextEngine):
         self,
         audio_float: np.ndarray,
         initial_prompt: Optional[str] = None,
+        language: Optional[str] = None,
         beam_size: Optional[int] = None,
+        **kwargs,
     ) -> str:
         """Runs blocking inference in thread pool with dynamic prompt."""
         model = self._get_model()
 
-        kwargs = {
+        target_lang = language or self.default_language
+        transcribe_kwargs: Dict[str, Any] = {
             "beam_size": beam_size or self.beam_size,
-            "language": "en",
             "vad_filter": True,
         }
-        if initial_prompt:
-            kwargs["initial_prompt"] = initial_prompt
+        if target_lang and target_lang.lower() != "auto":
+            transcribe_kwargs["language"] = target_lang
 
-        segments, _ = model.transcribe(audio_float, **kwargs)
+        if initial_prompt:
+            transcribe_kwargs["initial_prompt"] = initial_prompt
+
+        transcribe_kwargs.update(kwargs)
+
+        segments, _ = model.transcribe(audio_float, **transcribe_kwargs)
         return " ".join(s.text.strip() for s in segments).strip()
 
     async def transcribe(
@@ -87,7 +144,9 @@ class FasterWhisperSTT(SpeechToTextEngine):
         audio_data: bytes,
         sample_rate: int = 16000,
         initial_prompt: Optional[str] = None,
+        language: Optional[str] = None,
         beam_size: Optional[int] = None,
+        **kwargs,
     ) -> str:
         """Transcribes raw 16-bit PCM audio bytes to text asynchronously."""
         if not audio_data or len(audio_data) < 1024:
@@ -102,7 +161,183 @@ class FasterWhisperSTT(SpeechToTextEngine):
                 self._sync_transcribe,
                 audio_float,
                 initial_prompt=initial_prompt,
+                language=language,
                 beam_size=beam_size,
+                **kwargs,
             )
         except Exception as e:
             raise SpeechProcessingError(f"Transcription failed: {e}") from e
+
+    def close(self) -> None:
+        self._model = None
+
+
+class SherpaParakeetEngine(STTEngine):
+    """NVIDIA Parakeet TDT 0.6B v3 local ASR engine using Sherpa-ONNX runtime."""
+
+    def __init__(
+        self,
+        model_dir: Optional[str] = None,
+        encoder_path: Optional[str] = None,
+        decoder_path: Optional[str] = None,
+        joiner_path: Optional[str] = None,
+        tokens_path: Optional[str] = None,
+        cpu_threads: int = 4,
+        fallback_engine: Optional[STTEngine] = None,
+    ):
+        self.model_dir = model_dir
+        self.encoder_path = encoder_path
+        self.decoder_path = decoder_path
+        self.joiner_path = joiner_path
+        self.tokens_path = tokens_path
+        self.cpu_threads = cpu_threads
+        self.fallback_engine = fallback_engine
+        self._recognizer = None
+        self._resolve_paths()
+
+    def _resolve_paths(self) -> None:
+        """Locates Parakeet ONNX model files from explicit paths, model_dir, or ~/.shamu."""
+        candidates = []
+        if self.model_dir:
+            candidates.append(Path(self.model_dir))
+        candidates.extend([
+            Path.home() / ".shamu" / "models" / "parakeet-tdt",
+            Path.home() / ".shamu" / "models" / "sherpa-onnx-parakeet",
+            Path("models/parakeet-tdt"),
+        ])
+
+        for base in candidates:
+            if base.is_dir():
+                enc = base / "encoder.int8.onnx" if (base / "encoder.int8.onnx").is_file() else base / "encoder.onnx"
+                dec = base / "decoder.int8.onnx" if (base / "decoder.int8.onnx").is_file() else base / "decoder.onnx"
+                join = base / "joiner.int8.onnx" if (base / "joiner.int8.onnx").is_file() else base / "joiner.onnx"
+                tok = base / "tokens.txt"
+
+                if enc.is_file() and dec.is_file() and join.is_file() and tok.is_file():
+                    self.encoder_path = self.encoder_path or str(enc.resolve())
+                    self.decoder_path = self.decoder_path or str(dec.resolve())
+                    self.joiner_path = self.joiner_path or str(join.resolve())
+                    self.tokens_path = self.tokens_path or str(tok.resolve())
+                    break
+
+    @property
+    def engine_name(self) -> str:
+        return "sherpa_parakeet"
+
+    @property
+    def is_available(self) -> bool:
+        if sherpa_onnx is None:
+            return False
+        return bool(
+            self.encoder_path and Path(self.encoder_path).is_file()
+            and self.decoder_path and Path(self.decoder_path).is_file()
+            and self.joiner_path and Path(self.joiner_path).is_file()
+            and self.tokens_path and Path(self.tokens_path).is_file()
+        )
+
+    def _get_recognizer(self):
+        """Lazy-loads sherpa_onnx OfflineRecognizer."""
+        if self._recognizer is not None:
+            return self._recognizer
+
+        if not self.is_available:
+            raise SpeechProcessingError(
+                "Sherpa-ONNX Parakeet TDT is not available. Ensure 'sherpa-onnx' is installed "
+                "and ONNX models exist in ~/.shamu/models/parakeet-tdt/."
+            )
+
+        self._recognizer = sherpa_onnx.OfflineRecognizer.from_transducer(
+            encoder=self.encoder_path,
+            decoder=self.decoder_path,
+            joiner=self.joiner_path,
+            tokens=self.tokens_path,
+            num_threads=self.cpu_threads,
+            sample_rate=16000,
+            feature_dim=80,
+            decoding_method="greedy_search",
+        )
+        return self._recognizer
+
+    def _sync_transcribe(self, audio_float: np.ndarray, sample_rate: int = 16000) -> str:
+        recognizer = self._get_recognizer()
+        stream = recognizer.create_stream()
+        stream.accept_waveform(sample_rate, audio_float)
+        recognizer.decode_stream(stream)
+        return stream.result.text.strip()
+
+    async def transcribe(
+        self,
+        audio_data: bytes,
+        sample_rate: int = 16000,
+        initial_prompt: Optional[str] = None,
+        language: Optional[str] = None,
+        beam_size: Optional[int] = None,
+        **kwargs,
+    ) -> str:
+        """Transcribes audio using Parakeet TDT with automatic fallback to Whisper if unavailable."""
+        if not audio_data or len(audio_data) < 1024:
+            return ""
+
+        if not self.is_available:
+            if self.fallback_engine:
+                logger.info(
+                    "SherpaParakeetEngine unavailable; delegating to fallback engine %s",
+                    self.fallback_engine.engine_name,
+                )
+                return await self.fallback_engine.transcribe(
+                    audio_data,
+                    sample_rate=sample_rate,
+                    initial_prompt=initial_prompt,
+                    language=language,
+                    beam_size=beam_size,
+                    **kwargs,
+                )
+            raise SpeechProcessingError(
+                "Sherpa-ONNX Parakeet TDT engine is unavailable and no fallback STT engine is configured."
+            )
+
+        samples = np.frombuffer(audio_data, dtype=np.int16)
+        audio_float = samples.astype(np.float32) / 32768.0
+
+        try:
+            return await asyncio.to_thread(self._sync_transcribe, audio_float, sample_rate)
+        except Exception as e:
+            if self.fallback_engine:
+                logger.warning("Parakeet transcription failed (%s); trying fallback engine", e)
+                return await self.fallback_engine.transcribe(
+                    audio_data,
+                    sample_rate=sample_rate,
+                    initial_prompt=initial_prompt,
+                    language=language,
+                    beam_size=beam_size,
+                    **kwargs,
+                )
+            raise SpeechProcessingError(f"Sherpa-Parakeet transcription failed: {e}") from e
+
+    def close(self) -> None:
+        self._recognizer = None
+        if self.fallback_engine:
+            self.fallback_engine.close()
+
+
+def get_stt_engine(
+    engine: str = "faster_whisper",
+    model_size: str = "large-v3-turbo",
+    cpu_threads: int = 4,
+    fallback_to_whisper: bool = True,
+    **kwargs,
+) -> STTEngine:
+    """Factory creating the appropriate STT engine based on configuration."""
+    canonical = (engine or "faster_whisper").lower().strip()
+    if canonical in ("parakeet", "sherpa", "sherpa_parakeet", "sherpa-onnx"):
+        fallback = (
+            FasterWhisperSTT(model_size=model_size, cpu_threads=cpu_threads)
+            if fallback_to_whisper
+            else None
+        )
+        return SherpaParakeetEngine(
+            cpu_threads=cpu_threads,
+            fallback_engine=fallback,
+            **kwargs,
+        )
+    return FasterWhisperSTT(model_size=model_size, cpu_threads=cpu_threads, **kwargs)

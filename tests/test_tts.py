@@ -570,3 +570,69 @@ async def test_tts_real_kokoro_synthesis_if_models_present():
     total_bytes = sum(len(c) for c in chunks)
     assert total_bytes > 1000
     tts.close()
+
+
+def test_tts_kokoro_voice_catalog_enumeration():
+    """WP-2.2.3 / TTS-P1-01: Verify Kokoro voice catalog enumeration and metadata."""
+    tts = TextToSpeech()
+    catalog = TextToSpeech.get_voice_catalog()
+    assert len(catalog) >= 54
+    assert "af_heart" in catalog
+    assert "hf_alpha" in catalog
+    assert "bf_emma" in catalog
+
+    all_voices = tts.list_available_voices()
+    assert len(all_voices) >= 54
+
+    en_voices = tts.list_available_voices(language="en")
+    assert len(en_voices) >= 28
+    assert all("en" in v["language_code"].lower() for v in en_voices)
+
+    es_voices = tts.list_available_voices(language="es")
+    assert len(es_voices) >= 3
+
+    info = tts.get_voice_info("af_heart")
+    assert info is not None
+    assert info["id"] == "af_heart"
+    assert info["gender"] == "Female"
+    assert info["language_name"] == "English"
+    assert info["accent"] == "American"
+
+    assert tts.get_voice_info("nonexistent_voice") is None
+    tts.close()
+
+
+@pytest.mark.asyncio
+async def test_tts_kokoro_tamil_fallback_routing(monkeypatch):
+    """WP-2.2.3 / TTS-P1-01: Verify Tamil input routes past Kokoro to fallback engine with logged reason."""
+    sapi_called = False
+    sapi_text = ""
+
+    async def mock_sapi(text, timeout=15.0):
+        nonlocal sapi_called, sapi_text
+        sapi_called = True
+        sapi_text = text
+        return b""
+
+    tts = TextToSpeech(engine="kokoro")
+    monkeypatch.setattr(tts, "_speak_windows_sapi", mock_sapi)
+
+    chunks = []
+    tamil_phrase = "வணக்கம், நீங்கள் எப்படி இருக்கிறீர்கள்?"
+    async for chunk in tts.synthesize_stream(tamil_phrase):
+        chunks.append(chunk)
+
+    assert sapi_called is True
+    assert sapi_text == tamil_phrase
+    assert tts.last_fallback_reason is not None
+    assert "Tamil" in tts.last_fallback_reason
+    tts.close()
+
+
+def test_tts_diagnostics_includes_voice_catalog():
+    """WP-2.2.3 / TTS-P1-01: Verify get_diagnostics includes voice catalog metrics."""
+    tts = TextToSpeech()
+    diag = tts.get_diagnostics()
+    assert "total_voices_cataloged" in diag
+    assert diag["total_voices_cataloged"] >= 54
+    tts.close()

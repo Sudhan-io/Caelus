@@ -527,3 +527,39 @@ async def test_pipeline_listen_and_transcribe_cancellation(monkeypatch):
         await feeder_task
         capture.close()
 
+
+@pytest.mark.asyncio
+async def test_interrupt_aborts_active_turn_stream():
+    """WP-2.2.3: Verify interrupt() aborts active streaming turn immediately."""
+    class LongGateway(ModelProvider):
+        async def stream_chat(self, messages, tools=None, temperature=0.7, max_tokens=None):
+            for i in range(20):
+                yield ChatChunk(text_delta=f"Clause number {i} is being generated. ")
+                await asyncio.sleep(0.04)
+            yield ChatChunk(finish_reason="stop")
+
+        async def complete_chat(self, *args, **kwargs):
+            pass
+
+    pipeline = VoicePipeline(
+        stt=MockSTT(),
+        tts=MockTTS(),
+        gateway=LongGateway(),
+    )
+
+    received_deltas = []
+
+    async def run_turn():
+        async for delta in pipeline.run_voice_turn(prompt="Start long stream"):
+            received_deltas.append(delta)
+
+    turn_task = asyncio.create_task(run_turn())
+    await asyncio.sleep(0.10)
+    # Interrupt mid-stream
+    await pipeline.interrupt()
+    await turn_task
+
+    # Should have stopped early, not received all 20 clauses
+    assert len(received_deltas) < 10
+    assert pipeline._interrupted is True
+

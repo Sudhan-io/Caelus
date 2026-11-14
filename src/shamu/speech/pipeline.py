@@ -50,6 +50,7 @@ class VoicePipeline:
         retriever: Optional[HybridRetriever] = None,
         compactor: Optional[ContextCompactor] = None,
         firewall: Optional[ExecutionFirewall] = None,
+        min_clause_words: int = 4,
     ):
         self.stt = stt or FasterWhisperSTT()
         self.tts = tts or TextToSpeech()
@@ -61,6 +62,8 @@ class VoicePipeline:
         self.retriever = retriever
         self.compactor = compactor
         self.firewall = firewall
+        self.min_clause_words = min_clause_words
+        self._interrupted = False
         self.orchestrator = orchestrator or AgentOrchestrator(
             gateway=self.gateway,
             firewall=self.firewall,
@@ -261,7 +264,8 @@ class VoicePipeline:
         self.orchestrator.firewall = self.firewall
         self.orchestrator.compactor = self.compactor
 
-        splitter = SentenceSplitter(min_clause_words=4)
+        self._interrupted = False
+        splitter = SentenceSplitter(min_clause_words=self.min_clause_words)
 
         try:
             async for event in self.orchestrator.run_turn(
@@ -270,26 +274,45 @@ class VoicePipeline:
                 tools=tools,
                 event_callback=event_callback,
             ):
-                if isinstance(event, TurnReset):
+                if self._interrupted:
                     await self.stop_playback()
-                    splitter = SentenceSplitter(min_clause_words=4)
+                    return
+
+                if isinstance(event, TurnReset):
+                    await self.tts.stop()
+                    await self.stop_playback()
+                    splitter = SentenceSplitter(min_clause_words=self.min_clause_words)
                 elif isinstance(event, TokenChunk):
                     yield event.text
                     sentences = splitter.feed(event.text)
                     for sentence in sentences:
-                        async for audio_chunk in self.tts.synthesize_stream(sentence):
+                        if self._interrupted:
+                            await self.stop_playback()
+                            return
+                        cleaned = sentence.strip()
+                        if cleaned:
+                            async for audio_chunk in self.tts.synthesize_stream(cleaned):
+                                if self._interrupted:
+                                    await self.stop_playback()
+                                    return
+                                if audio_chunk:
+                                    await self.enqueue_audio(audio_chunk)
+
+            # Flush any remaining text at end of stream
+            if not self._interrupted:
+                flushed = splitter.flush()
+                for sentence in flushed:
+                    if self._interrupted:
+                        break
+                    cleaned = sentence.strip()
+                    if cleaned:
+                        async for audio_chunk in self.tts.synthesize_stream(cleaned):
                             if audio_chunk:
                                 await self.enqueue_audio(audio_chunk)
 
-            # Flush any remaining text at end of stream
-            flushed = splitter.flush()
-            for sentence in flushed:
-                async for audio_chunk in self.tts.synthesize_stream(sentence):
-                    if audio_chunk:
-                        await self.enqueue_audio(audio_chunk)
-
             # Wait for queued audio playback to complete before finalizing turn
-            await self.wait_for_playback()
+            if not self._interrupted:
+                await self.wait_for_playback()
 
         except GeneratorExit:
             # Caller closed generator early; halt playback
@@ -297,7 +320,8 @@ class VoicePipeline:
             raise
 
     async def interrupt(self) -> None:
-        """Barge-In: Immediately halts active speech output."""
+        """Barge-In: Immediately halts active speech output and capture."""
+        self._interrupted = True
         await self.tts.stop()
         self.capture.cancel()
         await self.stop_playback()

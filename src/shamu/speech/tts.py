@@ -8,7 +8,8 @@ import os
 from pathlib import Path
 import shutil
 import sys
-from typing import Any, AsyncIterator, Dict, Optional
+from dataclasses import dataclass, asdict
+from typing import Any, AsyncIterator, Dict, List, Optional
 
 import numpy as np
 
@@ -173,6 +174,86 @@ def _find_kokoro_voices_path(custom_path: Optional[str] = None) -> Optional[Path
     return None
 
 
+@dataclass(frozen=True)
+class KokoroVoice:
+    """Metadata describing a Kokoro neural synthesis voice."""
+    id: str
+    display_name: str
+    language_code: str
+    language_name: str
+    gender: str
+    accent: str
+
+
+KOKORO_VOICES: Dict[str, KokoroVoice] = {
+    # American English (Female)
+    "af_heart": KokoroVoice("af_heart", "Heart (Default)", "en-US", "English", "Female", "American"),
+    "af_alloy": KokoroVoice("af_alloy", "Alloy", "en-US", "English", "Female", "American"),
+    "af_aoede": KokoroVoice("af_aoede", "Aoede", "en-US", "English", "Female", "American"),
+    "af_bella": KokoroVoice("af_bella", "Bella", "en-US", "English", "Female", "American"),
+    "af_jessica": KokoroVoice("af_jessica", "Jessica", "en-US", "English", "Female", "American"),
+    "af_kore": KokoroVoice("af_kore", "Kore", "en-US", "English", "Female", "American"),
+    "af_nicole": KokoroVoice("af_nicole", "Nicole", "en-US", "English", "Female", "American"),
+    "af_nova": KokoroVoice("af_nova", "Nova", "en-US", "English", "Female", "American"),
+    "af_river": KokoroVoice("af_river", "River", "en-US", "English", "Female", "American"),
+    "af_sarah": KokoroVoice("af_sarah", "Sarah", "en-US", "English", "Female", "American"),
+    "af_sky": KokoroVoice("af_sky", "Sky", "en-US", "English", "Female", "American"),
+    # American English (Male)
+    "am_adam": KokoroVoice("am_adam", "Adam", "en-US", "English", "Male", "American"),
+    "am_echo": KokoroVoice("am_echo", "Echo", "en-US", "English", "Male", "American"),
+    "am_eric": KokoroVoice("am_eric", "Eric", "en-US", "English", "Male", "American"),
+    "am_fenrir": KokoroVoice("am_fenrir", "Fenrir", "en-US", "English", "Male", "American"),
+    "am_liam": KokoroVoice("am_liam", "Liam", "en-US", "English", "Male", "American"),
+    "am_michael": KokoroVoice("am_michael", "Michael", "en-US", "English", "Male", "American"),
+    "am_onyx": KokoroVoice("am_onyx", "Onyx", "en-US", "English", "Male", "American"),
+    "am_puck": KokoroVoice("am_puck", "Puck", "en-US", "English", "Male", "American"),
+    "am_santa": KokoroVoice("am_santa", "Santa", "en-US", "English", "Male", "American"),
+    # British English (Female)
+    "bf_alice": KokoroVoice("bf_alice", "Alice", "en-GB", "English", "Female", "British"),
+    "bf_emma": KokoroVoice("bf_emma", "Emma", "en-GB", "English", "Female", "British"),
+    "bf_isabella": KokoroVoice("bf_isabella", "Isabella", "en-GB", "English", "Female", "British"),
+    "bf_lily": KokoroVoice("bf_lily", "Lily", "en-GB", "English", "Female", "British"),
+    # British English (Male)
+    "bm_daniel": KokoroVoice("bm_daniel", "Daniel", "en-GB", "English", "Male", "British"),
+    "bm_fable": KokoroVoice("bm_fable", "Fable", "en-GB", "English", "Male", "British"),
+    "bm_george": KokoroVoice("bm_george", "George", "en-GB", "English", "Male", "British"),
+    "bm_lewis": KokoroVoice("bm_lewis", "Lewis", "en-GB", "English", "Male", "British"),
+    # Spanish (Español)
+    "ef_dora": KokoroVoice("ef_dora", "Dora", "es", "Spanish", "Female", "Castilian"),
+    "em_alex": KokoroVoice("em_alex", "Alex", "es", "Spanish", "Male", "Castilian"),
+    "em_santa": KokoroVoice("em_santa", "Santa", "es", "Spanish", "Male", "Castilian"),
+    # French (Français)
+    "ff_siwis": KokoroVoice("ff_siwis", "Siwis", "fr", "French", "Female", "European"),
+    # Hindi (हिन्दी)
+    "hf_alpha": KokoroVoice("hf_alpha", "Alpha", "hi", "Hindi", "Female", "Indian"),
+    "hf_beta": KokoroVoice("hf_beta", "Beta", "hi", "Hindi", "Female", "Indian"),
+    "hm_omega": KokoroVoice("hm_omega", "Omega", "hi", "Hindi", "Male", "Indian"),
+    "hm_psi": KokoroVoice("hm_psi", "Psi", "hi", "Hindi", "Male", "Indian"),
+    # Italian (Italiano)
+    "if_sara": KokoroVoice("if_sara", "Sara", "it", "Italian", "Female", "Italian"),
+    "im_nicola": KokoroVoice("im_nicola", "Nicola", "it", "Italian", "Male", "Italian"),
+    # Japanese (日本語)
+    "jf_alpha": KokoroVoice("jf_alpha", "Alpha", "ja", "Japanese", "Female", "Standard"),
+    "jf_gongitsune": KokoroVoice("jf_gongitsune", "Gongitsune", "ja", "Japanese", "Female", "Standard"),
+    "jf_nezumi": KokoroVoice("jf_nezumi", "Nezumi", "ja", "Japanese", "Female", "Standard"),
+    "jf_tebukuro": KokoroVoice("jf_tebukuro", "Tebukuro", "ja", "Japanese", "Female", "Standard"),
+    "jm_kumo": KokoroVoice("jm_kumo", "Kumo", "ja", "Japanese", "Male", "Standard"),
+    # Portuguese (Português)
+    "pf_dora": KokoroVoice("pf_dora", "Dora", "pt-BR", "Portuguese", "Female", "Brazilian"),
+    "pm_alex": KokoroVoice("pm_alex", "Alex", "pt-BR", "Portuguese", "Male", "Brazilian"),
+    "pm_santa": KokoroVoice("pm_santa", "Santa", "pt-BR", "Portuguese", "Male", "Brazilian"),
+    # Mandarin Chinese (中文)
+    "zf_xiaobei": KokoroVoice("zf_xiaobei", "Xiaobei", "zh", "Chinese", "Female", "Mandarin"),
+    "zf_xiaoni": KokoroVoice("zf_xiaoni", "Xiaoni", "zh", "Chinese", "Female", "Mandarin"),
+    "zf_xiaoxiao": KokoroVoice("zf_xiaoxiao", "Xiaoxiao", "zh", "Chinese", "Female", "Mandarin"),
+    "zf_xiaoyi": KokoroVoice("zf_xiaoyi", "Xiaoyi", "zh", "Chinese", "Female", "Mandarin"),
+    "zm_yunjian": KokoroVoice("zm_yunjian", "Yunjian", "zh", "Chinese", "Male", "Mandarin"),
+    "zm_yunxi": KokoroVoice("zm_yunxi", "Yunxi", "zh", "Chinese", "Male", "Mandarin"),
+    "zm_yunxia": KokoroVoice("zm_yunxia", "Yunxia", "zh", "Chinese", "Male", "Mandarin"),
+    "zm_yunyang": KokoroVoice("zm_yunyang", "Yunyang", "zh", "Chinese", "Male", "Mandarin"),
+}
+
+
 class TextToSpeech(TextToSpeechEngine):
     """Synthesizes text to speech using Kokoro 82M ONNX (primary), Piper, or Windows SAPI5 (fallback).
 
@@ -246,6 +327,43 @@ class TextToSpeech(TextToSpeechEngine):
         self._active_process: Optional[asyncio.subprocess.Process] = None
         self._stopped = False
         self._job_handle: Optional[Any] = job_handle
+
+    @classmethod
+    def get_voice_catalog(cls) -> Dict[str, KokoroVoice]:
+        """Returns the authoritative static metadata catalog of Kokoro voices."""
+        return dict(KOKORO_VOICES)
+
+    def list_available_voices(self, language: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Enumerates available voices with metadata, matching language code or name if specified."""
+        results = []
+        for v in KOKORO_VOICES.values():
+            if language:
+                lang_clean = language.lower().strip()
+                if not (v.language_code.lower().startswith(lang_clean) or v.language_name.lower().startswith(lang_clean)):
+                    continue
+            results.append({
+                "id": v.id,
+                "display_name": v.display_name,
+                "language_code": v.language_code,
+                "language_name": v.language_name,
+                "gender": v.gender,
+                "accent": v.accent,
+            })
+        return results
+
+    def get_voice_info(self, voice_id: str) -> Optional[Dict[str, Any]]:
+        """Returns metadata for a specific voice ID."""
+        v = KOKORO_VOICES.get(voice_id)
+        if not v:
+            return None
+        return {
+            "id": v.id,
+            "display_name": v.display_name,
+            "language_code": v.language_code,
+            "language_name": v.language_name,
+            "gender": v.gender,
+            "accent": v.accent,
+        }
 
     @property
     def is_kokoro_available(self) -> bool:
@@ -603,8 +721,18 @@ class TextToSpeech(TextToSpeechEngine):
 
         self._stopped = False
 
+        # Check for unsupported language (e.g. Tamil: Kokoro does NOT support Tamil)
+        is_tamil = any("\u0b80" <= c <= "\u0bff" for c in text) or (self.voice and self.voice.startswith("ta"))
+        use_kokoro = (
+            not is_tamil
+            and (self.active_engine == "kokoro" or (self.active_engine is None and self.is_kokoro_available))
+        )
+        if is_tamil and (self.active_engine == "kokoro" or self.active_engine is None):
+            self.last_fallback_reason = "Kokoro 82M ONNX does not support Tamil; routing to secondary/fallback TTS engine"
+            logger.info("TextToSpeech: %s", self.last_fallback_reason)
+
         # 1. Kokoro 82M ONNX Primary Synthesis
-        if self.active_engine == "kokoro" or (self.active_engine is None and self.is_kokoro_available):
+        if use_kokoro:
             kokoro = self._get_kokoro()
             if kokoro is not None:
                 try:
@@ -657,6 +785,7 @@ class TextToSpeech(TextToSpeechEngine):
             "piper_path": self.piper_path,
             "sapi5_available": self.is_sapi5_available,
             "last_fallback_reason": self.last_fallback_reason,
+            "total_voices_cataloged": len(KOKORO_VOICES),
         }
 
     async def stop(self) -> None:
