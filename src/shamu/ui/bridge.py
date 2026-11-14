@@ -35,6 +35,8 @@ class UIBridge(QObject):
     # Security Approval signals
     approval_requested = Signal(object, object)
     approval_responded = Signal((object,), (object, object))
+    modal_opened = Signal()
+    modal_closed = Signal()
 
     # M3 Task Planning & Execution signals with multi-arg and single-arg overloads
     task_plan_created = Signal((str, str, int), (object,), (object, object, object))

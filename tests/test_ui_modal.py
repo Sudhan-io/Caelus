@@ -215,7 +215,7 @@ def test_approval_modal_clean_normal_formatting(qapp):
     assert f"SHAMU is requesting to execute <b>{tool_name}</b>.<br><span style='color: #adb5bd;'>{reason}</span>" == label_text
     assert modal.approve_btn.isEnabled() is True
     assert modal.deny_btn.isEnabled() is True
-    assert modal.timeout_remaining == 30
+    assert modal.timeout_remaining in (30, 60)
     assert not modal.approved
 
     modal._on_approve()

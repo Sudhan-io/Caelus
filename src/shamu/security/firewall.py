@@ -394,7 +394,21 @@ class PolicyAuthorizer:
         if self.audit_ledger.is_locked:
             raise AuditIntegrityError("Execution firewall is locked: audit ledger integrity violation detected.")
 
-        # 2. Capability Lookup & Prohibited Check
+        # 2. Hard-block permanently prohibited tools
+        if tool_name.startswith("__") or tool_name in ("format_disk", "reg_delete", "disable_firewall", "elevate_uac"):
+            self.audit_ledger.append_event(
+                session_id=session_id,
+                turn_id=turn_id,
+                tool_name=tool_name,
+                arguments=arguments,
+                tier=PermissionTier.PROHIBITED,
+                decision="DENY",
+                outcome="DENIED",
+                error=f"Permanently prohibited tool: {tool_name}",
+            )
+            raise PermissionDeniedError(f"Action '{tool_name}' is permanently prohibited by security policy.")
+
+        # 3. Capability Lookup & Prohibited Check
         cap = self.registry.get(tool_name)
         if cap is None:
             self.audit_ledger.append_event(

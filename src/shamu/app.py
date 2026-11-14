@@ -35,7 +35,7 @@ from shamu.security.audit import AuditLogger
 from shamu.ui.window import MainWindow, UIBridge
 from shamu.ui.tray import ShamuTrayIcon
 from shamu.ui.hotkey import GlobalHotkeyListener
-from shamu.ui.modal import ApprovalModal
+from shamu.ui.approval_modal import ApprovalModal
 from shamu.agent.orchestrator import (
     AgentOrchestrator,
     StatusUpdate,
@@ -500,9 +500,14 @@ class ShamuApp:
 
     @Slot(object, object)
     def _on_approval_requested(self, req: ApprovalRequest, future: Any):
+        if hasattr(self.bridge, "modal_opened"):
+            try:
+                self.bridge.modal_opened.emit()
+            except Exception:
+                pass
         try:
             now = time.time()
-            timeout_left = max(1.0, req.expires_at - now) if req.expires_at > 0 else 30.0
+            timeout_left = max(1.0, req.expires_at - now) if req.expires_at > 0 else 60.0
             modal = ApprovalModal(
                 tool_name=req.tool_name,
                 arguments=req.arguments,
@@ -524,6 +529,17 @@ class ShamuApp:
                 approved=False,
                 reason=f"Modal display error: {ex}",
             )
+        finally:
+            if hasattr(self.bridge, "modal_closed"):
+                try:
+                    self.bridge.modal_closed.emit()
+                except Exception:
+                    pass
+            if hasattr(self.bridge, "approval_responded"):
+                try:
+                    self.bridge.approval_responded.emit(resp)
+                except Exception:
+                    pass
 
         if hasattr(self.bridge, "approval_responded"):
             self.bridge.approval_responded.emit(resp)
