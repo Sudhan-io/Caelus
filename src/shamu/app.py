@@ -445,7 +445,12 @@ class ShamuApp:
             self.compactor = None
 
         try:
-            self.voice_pipeline = VoicePipeline(gateway=self.gateway)
+            self.voice_pipeline = VoicePipeline(
+                gateway=self.gateway,
+                retriever=self.retriever,
+                compactor=self.compactor,
+                firewall=self.firewall,
+            )
         except Exception:
             self.voice_pipeline = None
 

@@ -118,8 +118,17 @@ class ShamuREPL:
                     self.firewall.executor.memory_store = self.memory_store
         except Exception:
             pass
-        self.voice_pipeline = VoicePipeline(gateway=self.gateway) if voice_mode else None
         self.compactor = compactor
+        self.voice_pipeline = (
+            VoicePipeline(
+                gateway=self.gateway,
+                retriever=self.retriever,
+                compactor=self.compactor,
+                firewall=self.firewall,
+            )
+            if voice_mode
+            else None
+        )
         self.orchestrator = orchestrator or AgentOrchestrator(
             gateway=self.gateway,
             firewall=self.firewall,
