@@ -51,6 +51,9 @@ class VoicePipeline:
         compactor: Optional[ContextCompactor] = None,
         firewall: Optional[ExecutionFirewall] = None,
         min_clause_words: int = 4,
+        bridge: Optional[Any] = None,
+        on_playback_start: Optional[Callable[[], Any]] = None,
+        on_playback_end: Optional[Callable[[], Any]] = None,
     ):
         self.stt = stt or FasterWhisperSTT()
         self.tts = tts or TextToSpeech()
@@ -63,7 +66,11 @@ class VoicePipeline:
         self.compactor = compactor
         self.firewall = firewall
         self.min_clause_words = min_clause_words
+        self.bridge = bridge
+        self.on_playback_start = on_playback_start
+        self.on_playback_end = on_playback_end
         self._interrupted = False
+        self._is_playing_audio = False
         self.orchestrator = orchestrator or AgentOrchestrator(
             gateway=self.gateway,
             firewall=self.firewall,
@@ -71,6 +78,15 @@ class VoicePipeline:
         )
         self._audio_queue: Optional[asyncio.Queue] = None
         self._playback_task: Optional[asyncio.Task] = None
+
+    @property
+    def is_playing(self) -> bool:
+        """Returns True if audio is actively being played or queued for playback."""
+        if getattr(self, "_is_playing_audio", False):
+            return True
+        if self._audio_queue is not None and not self._audio_queue.empty():
+            return True
+        return False
 
     def _ensure_playback_worker(self) -> None:
         """Ensures the background playback task and queue are running."""
@@ -87,14 +103,38 @@ class VoicePipeline:
                 if chunk is None:
                     self._audio_queue.task_done()
                     break
+                self._is_playing_audio = True
+                if self.on_playback_start:
+                    try:
+                        if asyncio.iscoroutinefunction(self.on_playback_start):
+                            await self.on_playback_start()
+                        else:
+                            self.on_playback_start()
+                    except Exception:
+                        pass
+                if self.bridge and hasattr(self.bridge, "companion_state_changed"):
+                    try:
+                        self.bridge.companion_state_changed.emit("speaking")
+                    except Exception:
+                        pass
                 try:
                     await self._play_audio_chunk(chunk)
                 except Exception:
                     pass
                 finally:
                     self._audio_queue.task_done()
+                    if self._audio_queue.empty():
+                        self._is_playing_audio = False
+                        if self.on_playback_end:
+                            try:
+                                if asyncio.iscoroutinefunction(self.on_playback_end):
+                                    await self.on_playback_end()
+                                else:
+                                    self.on_playback_end()
+                            except Exception:
+                                pass
         except asyncio.CancelledError:
-            pass
+            self._is_playing_audio = False
 
     async def enqueue_audio(self, audio_data: bytes) -> None:
         """Enqueues audio data into the background playback queue."""
@@ -135,6 +175,16 @@ class VoicePipeline:
             except (asyncio.CancelledError, Exception):
                 pass
             self._playback_task = None
+
+        self._is_playing_audio = False
+        if self.on_playback_end:
+            try:
+                if asyncio.iscoroutinefunction(self.on_playback_end):
+                    await self.on_playback_end()
+                else:
+                    self.on_playback_end()
+            except Exception:
+                pass
 
     async def _play_audio_chunk(self, audio_data: bytes) -> None:
         """Dispatches audio bytes to the configured playback handler or audio device."""
@@ -189,6 +239,12 @@ class VoicePipeline:
         max_initial_silence_sec: Optional[float] = 3.0,
     ) -> str:
         """Captures Push-to-Talk utterance with automatic VAD silence detection."""
+        if self.bridge and hasattr(self.bridge, "companion_state_changed"):
+            try:
+                self.bridge.companion_state_changed.emit("listening")
+            except Exception:
+                pass
+
         self.vad.reset()
         try:
             audio_data = await self.capture.record_utterance(
@@ -211,11 +267,23 @@ class VoicePipeline:
         if not audio_data:
             return ""
 
+        if self.bridge and hasattr(self.bridge, "companion_state_changed"):
+            try:
+                self.bridge.companion_state_changed.emit("thinking")
+            except Exception:
+                pass
+
         prompt = initial_prompt
         if prompt is None and self.lexicon is not None:
             prompt = self.lexicon.build_initial_prompt()
 
-        return await self.stt.transcribe(audio_data, initial_prompt=prompt)
+        res = await self.stt.transcribe(audio_data, initial_prompt=prompt)
+        if res and self.bridge and hasattr(self.bridge, "live_transcription"):
+            try:
+                self.bridge.live_transcription.emit(res)
+            except Exception:
+                pass
+        return res
 
     async def run_voice_turn(
         self,
@@ -237,6 +305,11 @@ class VoicePipeline:
             user_text = await self.listen_and_transcribe()
 
         if not user_text or not user_text.strip():
+            if self.bridge and hasattr(self.bridge, "companion_state_changed"):
+                try:
+                    self.bridge.companion_state_changed.emit("idle")
+                except Exception:
+                    pass
             return
 
         # 1. Retrieve relevant memories via HybridRetriever if configured
@@ -279,8 +352,14 @@ class VoicePipeline:
                     return
 
                 if isinstance(event, TurnReset):
-                    await self.tts.stop()
+                    if hasattr(self.tts, "stop"):
+                        await self.tts.stop()
                     await self.stop_playback()
+                    if self.bridge and hasattr(self.bridge, "clear_partial"):
+                        try:
+                            self.bridge.clear_partial.emit()
+                        except Exception:
+                            pass
                     splitter = SentenceSplitter(min_clause_words=self.min_clause_words)
                 elif isinstance(event, TokenChunk):
                     yield event.text
@@ -313,15 +392,49 @@ class VoicePipeline:
             # Wait for queued audio playback to complete before finalizing turn
             if not self._interrupted:
                 await self.wait_for_playback()
+                if self.bridge and hasattr(self.bridge, "companion_state_changed"):
+                    try:
+                        self.bridge.companion_state_changed.emit("idle")
+                    except Exception:
+                        pass
+                if self.bridge and hasattr(self.bridge, "stream_finished"):
+                    try:
+                        self.bridge.stream_finished.emit()
+                    except Exception:
+                        pass
+                if self.bridge and hasattr(self.bridge, "turn_finished"):
+                    try:
+                        self.bridge.turn_finished.emit()
+                    except Exception:
+                        pass
 
         except GeneratorExit:
             # Caller closed generator early; halt playback
             await self.stop_playback()
             raise
 
-    async def interrupt(self) -> None:
+    async def interrupt(self, next_state: Optional[str] = "idle") -> None:
         """Barge-In: Immediately halts active speech output and capture."""
         self._interrupted = True
-        await self.tts.stop()
-        self.capture.cancel()
+        if hasattr(self.tts, "stop"):
+            try:
+                await self.tts.stop()
+            except Exception:
+                pass
+        if hasattr(self.capture, "cancel"):
+            try:
+                self.capture.cancel()
+            except Exception:
+                pass
         await self.stop_playback()
+        if self.bridge:
+            if hasattr(self.bridge, "clear_partial"):
+                try:
+                    self.bridge.clear_partial.emit()
+                except Exception:
+                    pass
+            if next_state and hasattr(self.bridge, "companion_state_changed"):
+                try:
+                    self.bridge.companion_state_changed.emit(next_state)
+                except Exception:
+                    pass

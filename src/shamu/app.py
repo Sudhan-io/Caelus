@@ -33,8 +33,8 @@ from shamu.security.firewall import ExecutionFirewall, SecurityFirewall
 from shamu.security.approval_manager import ApprovalRequest, ApprovalResponse
 from shamu.security.audit import AuditLogger
 from shamu.security.log_scrubber import configure_centralized_logging
-from shamu.ui.window import MainWindow, UIBridge
-from shamu.ui.bridge import CompanionState
+from shamu.ui.window import MainWindow
+from shamu.ui.bridge import UIBridge, CompanionState
 from shamu.ui.companion_window import CompanionWindow
 from shamu.ui.speech_bubble import SpeechBubbleWidget
 from shamu.ui.drawer import CompanionWorkspaceDrawer
@@ -125,9 +125,12 @@ class AgentWorker(QThread):
         except Exception:
             pass
         self.voice_pipeline = voice_pipeline
+        if self.voice_pipeline and hasattr(self.voice_pipeline, "bridge") and getattr(self.voice_pipeline, "bridge", None) is None:
+            self.voice_pipeline.bridge = self.bridge
         self.compactor = compactor
         self.last_retrieval_error: Optional[str] = None
         self.last_compaction_error: Optional[str] = None
+        self._ptt_recording = False
         self.orchestrator = orchestrator or AgentOrchestrator(
             gateway=self.gateway,
             firewall=self.firewall,
@@ -165,18 +168,28 @@ class AgentWorker(QThread):
             self.bridge.status_updated.emit("Voice disabled")
             return
 
+        if hasattr(self.bridge, "companion_state_changed"):
+            self.bridge.companion_state_changed.emit(CompanionState.LISTENING.value)
         self.bridge.status_updated.emit("Listening...")
         try:
             transcribed = await self.voice_pipeline.listen_and_transcribe()
             if transcribed and transcribed.strip():
+                if hasattr(self.bridge, "live_transcription"):
+                    self.bridge.live_transcription.emit(transcribed)
+                if hasattr(self.bridge, "companion_state_changed"):
+                    self.bridge.companion_state_changed.emit(CompanionState.THINKING.value)
                 self.bridge.user_message_sent.emit(transcribed)
             else:
                 self.bridge.status_updated.emit("No speech detected")
+                if hasattr(self.bridge, "companion_state_changed"):
+                    self.bridge.companion_state_changed.emit(CompanionState.IDLE.value)
                 await asyncio.sleep(1.0)
                 self.bridge.status_updated.emit("Ready")
         except Exception as e:
             safe_err = sanitize_error_message(e)
             self.bridge.status_updated.emit(f"Voice error: {safe_err}")
+            if hasattr(self.bridge, "companion_state_changed"):
+                self.bridge.companion_state_changed.emit(CompanionState.ERROR.value)
 
     async def _process_chat(self, user_text: str):
         session_id = getattr(self, "session_id", "default")
@@ -308,12 +321,15 @@ class AgentWorker(QThread):
         self.history.append(ChatMessage(role=Role.USER, content=user_content))
 
         self.bridge.status_updated.emit("Thinking...")
+        if hasattr(self.bridge, "companion_state_changed"):
+            self.bridge.companion_state_changed.emit(CompanionState.THINKING.value)
 
         self.orchestrator.gateway = self.gateway
         self.orchestrator.firewall = self.firewall
         self.orchestrator.compactor = self.compactor
 
         splitter = SentenceSplitter(min_clause_words=4) if self.voice_pipeline else None
+        speaking_emitted = False
 
         try:
             async for event in self.orchestrator.run_turn(self.history, session_id=session_id):
@@ -325,23 +341,37 @@ class AgentWorker(QThread):
                     if self.voice_pipeline:
                         try:
                             await self.voice_pipeline.stop_playback()
+                            if hasattr(self.voice_pipeline, "tts"):
+                                await self.voice_pipeline.tts.stop()
                         except Exception:
                             pass
+                    if hasattr(self.bridge, "companion_state_changed"):
+                        self.bridge.companion_state_changed.emit(CompanionState.THINKING.value)
                     if splitter:
                         splitter = SentenceSplitter(min_clause_words=4)
+                    speaking_emitted = False
                 elif isinstance(event, TokenChunk):
                     self.bridge.chunk_received.emit(event.text)
+                    if hasattr(self.bridge, "token_chunk"):
+                        self.bridge.token_chunk.emit(event.text)
                     if self.voice_pipeline and splitter and hasattr(self.voice_pipeline, "tts"):
                         sentences = splitter.feed(event.text)
                         for sentence in sentences:
                             try:
                                 async for audio_chunk in self.voice_pipeline.tts.synthesize_stream(sentence):
                                     if audio_chunk:
+                                        if not speaking_emitted:
+                                            speaking_emitted = True
+                                            if hasattr(self.bridge, "companion_state_changed"):
+                                                self.bridge.companion_state_changed.emit(CompanionState.SPEAKING.value)
+                                            self.bridge.status_updated.emit("Speaking...")
                                         await self.voice_pipeline.enqueue_audio(audio_chunk)
                             except Exception as tts_err:
                                 logger.warning("GUI TTS streaming error: %s", tts_err)
                 elif isinstance(event, ToolRequested):
                     self.bridge.status_updated.emit(f"Executing {event.tool_call.name}...")
+                    if hasattr(self.bridge, "companion_state_changed"):
+                        self.bridge.companion_state_changed.emit(CompanionState.THINKING.value)
                 elif isinstance(event, StatusUpdate):
                     self.bridge.status_updated.emit(event.status)
 
@@ -352,9 +382,21 @@ class AgentWorker(QThread):
                     try:
                         async for audio_chunk in self.voice_pipeline.tts.synthesize_stream(sentence):
                             if audio_chunk:
+                                if not speaking_emitted:
+                                    speaking_emitted = True
+                                    if hasattr(self.bridge, "companion_state_changed"):
+                                        self.bridge.companion_state_changed.emit(CompanionState.SPEAKING.value)
+                                    self.bridge.status_updated.emit("Speaking...")
                                 await self.voice_pipeline.enqueue_audio(audio_chunk)
                     except Exception as tts_err:
                         logger.warning("GUI TTS flush error: %s", tts_err)
+
+            # Wait for queued audio playback to complete before finalizing turn
+            if self.voice_pipeline and hasattr(self.voice_pipeline, "wait_for_playback"):
+                try:
+                    await self.voice_pipeline.wait_for_playback()
+                except Exception as pb_err:
+                    logger.debug("Playback wait error: %s", pb_err)
 
             # Persist active conversation session
             if self.memory_store:
@@ -365,18 +407,28 @@ class AgentWorker(QThread):
 
             self.last_compaction_error = self.orchestrator.last_compaction_error
             self.bridge.stream_finished.emit()
+            if hasattr(self.bridge, "turn_finished"):
+                self.bridge.turn_finished.emit()
+            if hasattr(self.bridge, "companion_state_changed"):
+                self.bridge.companion_state_changed.emit(CompanionState.IDLE.value)
             self.bridge.status_updated.emit("Ready")
 
         except Exception as e:
             if self.voice_pipeline:
                 try:
                     await self.voice_pipeline.stop_playback()
+                    if hasattr(self.voice_pipeline, "tts"):
+                        await self.voice_pipeline.tts.stop()
                 except Exception:
                     pass
             self.last_compaction_error = self.orchestrator.last_compaction_error
             safe_err = sanitize_error_message(e)
             self.bridge.chunk_received.emit(f"\n[Error: {safe_err}]")
             self.bridge.stream_finished.emit()
+            if hasattr(self.bridge, "turn_finished"):
+                self.bridge.turn_finished.emit()
+            if hasattr(self.bridge, "companion_state_changed"):
+                self.bridge.companion_state_changed.emit(CompanionState.ERROR.value)
             self.bridge.status_updated.emit("Error")
 
     def submit_user_message(self, text: str):
@@ -388,6 +440,112 @@ class AgentWorker(QThread):
         """Enqueues voice listen action into background asyncio loop."""
         if self._loop and self._loop.is_running():
             asyncio.run_coroutine_threadsafe(self._queue.put(("listen", None)), self._loop)
+
+    def start_push_to_talk(self):
+        """Called when PTT keydown is detected (hold-to-talk)."""
+        if self._loop and self._loop.is_running():
+            asyncio.run_coroutine_threadsafe(self._async_start_ptt(), self._loop)
+
+    async def _async_start_ptt(self):
+        """Handles PTT KeyDown: interrupts active speech output (barge-in), clears bubbles, starts capture."""
+        # 1. Barge-in interruption if TTS or turn is active
+        if self.voice_pipeline:
+            try:
+                await self.voice_pipeline.interrupt(next_state=CompanionState.LISTENING.value)
+            except Exception as e:
+                logger.debug("Barge-in interrupt on PTT press: %s", e)
+
+        # 2. Clear speech bubbles / partial text
+        if hasattr(self.bridge, "clear_partial"):
+            self.bridge.clear_partial.emit()
+
+        # 3. Transition companion state to LISTENING
+        if hasattr(self.bridge, "companion_state_changed"):
+            self.bridge.companion_state_changed.emit(CompanionState.LISTENING.value)
+        self.bridge.status_updated.emit("Listening (PTT)...")
+
+        # 4. Start audio recording on demand
+        if self.voice_pipeline and hasattr(self.voice_pipeline, "capture"):
+            try:
+                self.voice_pipeline.capture.start_recording()
+                self._ptt_recording = True
+            except Exception as e:
+                logger.warning("Failed to start PTT audio recording: %s", e)
+                self.bridge.status_updated.emit(f"Mic error: {e}")
+
+    def stop_push_to_talk(self):
+        """Called when PTT keyup is detected (hold-to-talk)."""
+        if self._loop and self._loop.is_running():
+            asyncio.run_coroutine_threadsafe(self._async_stop_ptt(), self._loop)
+
+    async def _async_stop_ptt(self):
+        """Handles PTT KeyUp: stops recording, transcribes audio, emits speech bubble & message."""
+        if not getattr(self, "_ptt_recording", False):
+            return
+        self._ptt_recording = False
+
+        audio_data = b""
+        if self.voice_pipeline and hasattr(self.voice_pipeline, "capture"):
+            try:
+                audio_data = self.voice_pipeline.capture.stop_recording()
+            except Exception as e:
+                logger.warning("Failed to stop PTT audio recording: %s", e)
+
+        # Transition companion state to THINKING
+        if hasattr(self.bridge, "companion_state_changed"):
+            self.bridge.companion_state_changed.emit(CompanionState.THINKING.value)
+        self.bridge.status_updated.emit("Transcribing...")
+
+        if not audio_data or len(audio_data) < 1600:  # < 0.1s
+            self.bridge.status_updated.emit("No speech captured")
+            if hasattr(self.bridge, "companion_state_changed"):
+                self.bridge.companion_state_changed.emit(CompanionState.IDLE.value)
+            await asyncio.sleep(0.5)
+            self.bridge.status_updated.emit("Ready")
+            return
+
+        try:
+            prompt = None
+            if hasattr(self.voice_pipeline, "lexicon") and self.voice_pipeline.lexicon:
+                prompt = self.voice_pipeline.lexicon.build_initial_prompt()
+
+            transcribed = await self.voice_pipeline.stt.transcribe(audio_data, initial_prompt=prompt)
+            if transcribed and transcribed.strip():
+                if hasattr(self.bridge, "live_transcription"):
+                    self.bridge.live_transcription.emit(transcribed)
+                self.bridge.user_message_sent.emit(transcribed)
+            else:
+                self.bridge.status_updated.emit("No speech detected")
+                if hasattr(self.bridge, "companion_state_changed"):
+                    self.bridge.companion_state_changed.emit(CompanionState.IDLE.value)
+                await asyncio.sleep(0.5)
+                self.bridge.status_updated.emit("Ready")
+        except Exception as e:
+            safe_err = sanitize_error_message(e)
+            self.bridge.status_updated.emit(f"Transcription error: {safe_err}")
+            if hasattr(self.bridge, "companion_state_changed"):
+                self.bridge.companion_state_changed.emit(CompanionState.ERROR.value)
+
+    def barge_in(self, next_state: CompanionState = CompanionState.IDLE):
+        """Immediately interrupts speech output, clears speech bubbles, and resets state."""
+        if self._loop and self._loop.is_running():
+            asyncio.run_coroutine_threadsafe(self._async_barge_in(next_state), self._loop)
+
+    async def _async_barge_in(self, next_state: CompanionState = CompanionState.IDLE):
+        if self.voice_pipeline:
+            try:
+                await self.voice_pipeline.interrupt(next_state=next_state.value)
+            except Exception as e:
+                logger.debug("Barge-in interrupt error: %s", e)
+        if hasattr(self.bridge, "clear_partial"):
+            self.bridge.clear_partial.emit()
+        if hasattr(self.bridge, "turn_reset"):
+            self.bridge.turn_reset.emit()
+        if hasattr(self.bridge, "companion_state_changed"):
+            self.bridge.companion_state_changed.emit(next_state.value)
+        self.bridge.status_updated.emit("Interrupted")
+        await asyncio.sleep(0.3)
+        self.bridge.status_updated.emit("Ready")
 
     def stop(self):
         if self._loop and self._loop.is_running():
@@ -473,6 +631,8 @@ class ShamuApp:
             self.voice_pipeline = None
 
         self.bridge = UIBridge()
+        if self.voice_pipeline and hasattr(self.voice_pipeline, "bridge"):
+            self.voice_pipeline.bridge = self.bridge
         self.window = MainWindow(self.bridge)
         self.use_companion = use_companion
         if self.use_companion:
@@ -636,8 +796,8 @@ class ShamuApp:
                 self.companion.raise_()
 
     def on_ptt_pressed(self):
-        self.window.show()
-        self.window.activateWindow()
+        if hasattr(self.window, "isVisible") and self.window.isVisible():
+            self.window.activateWindow()
         if hasattr(self.worker, "start_push_to_talk"):
             self.worker.start_push_to_talk()
         elif hasattr(self.worker, "submit_listen"):
@@ -648,8 +808,8 @@ class ShamuApp:
             self.worker.stop_push_to_talk()
 
     def on_ptt_triggered(self):
-        self.window.show()
-        self.window.activateWindow()
+        if hasattr(self.window, "isVisible") and self.window.isVisible():
+            self.window.activateWindow()
         self.worker.submit_listen()
 
     def on_global_hotkey(self):

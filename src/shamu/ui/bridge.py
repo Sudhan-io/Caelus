@@ -30,6 +30,9 @@ class UIBridge(QObject):
     turn_reset = Signal()
     clear_partial = Signal()
     companion_state_changed = Signal(str)
+    live_transcription = Signal(str)
+    audio_level_changed = Signal(float)
+    drawer_toggled = Signal()
     ui_suppression_changed = Signal(bool)
 
     # Security Approval signals
