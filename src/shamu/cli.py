@@ -110,12 +110,16 @@ class ShamuREPL:
         self.retriever = retriever
         self.memory_store = memory_store or (getattr(retriever, "store", None))
         self.task_storage = task_storage
-        self.firewall = firewall or ExecutionFirewall(approval_manager=ApprovalManager(), memory_store=self.memory_store)
+        self.firewall = firewall or ExecutionFirewall(
+            approval_manager=ApprovalManager(),
+            memory_store=self.memory_store,
+            retriever=self.retriever,
+        )
         try:
             if getattr(self.firewall, "memory_store", None) is None and self.memory_store is not None:
                 self.firewall.memory_store = self.memory_store
-                if hasattr(self.firewall, "executor") and self.firewall.executor:
-                    self.firewall.executor.memory_store = self.memory_store
+            if getattr(self.firewall, "retriever", None) is None and self.retriever is not None:
+                self.firewall.retriever = self.retriever
         except Exception:
             pass
         self.compactor = compactor
@@ -573,7 +577,11 @@ async def async_main(args: Optional[argparse.Namespace] = None):
     except Exception:
         pass
 
-    firewall = ExecutionFirewall(approval_manager=ApprovalManager(), memory_store=memory_store)
+    firewall = ExecutionFirewall(
+        approval_manager=ApprovalManager(),
+        memory_store=memory_store,
+        retriever=retriever,
+    )
 
     if args.prompt:
         prompt_trimmed = args.prompt.strip()

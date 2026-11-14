@@ -532,6 +532,29 @@ class PolicyAuthorizer:
         )
 
 
+class HistorySearchResult(list):
+    """Container for search_local_history results that renders clean Markdown when str()'d,
+    preventing raw Python dataclass/repr leakage into the LLM context while maintaining
+    full list backwards-compatibility with existing tests."""
+
+    def __str__(self) -> str:
+        if not self:
+            return "No relevant historical records found."
+        lines = ["### Local History Search Results:"]
+        for item in self:
+            if hasattr(item, "content"):
+                category = getattr(item, "category", "general")
+                content = getattr(item, "content", "").strip()
+            elif isinstance(item, dict):
+                category = item.get("category", "general")
+                content = item.get("content", "").strip()
+            else:
+                category = "general"
+                content = str(item).strip()
+            lines.append(f"- [{category}] {content}")
+        return "\n".join(lines)
+
+
 class ToolExecutor:
     """Dispatches concrete tool operations against the filesystem, OS processes, and memory store."""
 
@@ -541,10 +564,12 @@ class ToolExecutor:
         memory_store: Optional[Any] = None,
         custom_executors: Optional[Dict[str, Callable[[Dict[str, Any]], Any]]] = None,
         firewall: Optional["ExecutionFirewall"] = None,
+        retriever: Optional[Any] = None,
     ) -> None:
         self._firewall = firewall
         self._process_guard = process_guard
         self._memory_store = memory_store
+        self._retriever = retriever
         self._custom_executors = custom_executors if custom_executors is not None else {}
 
     @property
@@ -566,6 +591,18 @@ class ToolExecutor:
     @memory_store.setter
     def memory_store(self, val: Optional[Any]) -> None:
         self._memory_store = val
+
+    @property
+    def retriever(self) -> Optional[Any]:
+        if self._retriever is not None:
+            return self._retriever
+        if self._firewall is not None:
+            return getattr(self._firewall, "retriever", None)
+        return None
+
+    @retriever.setter
+    def retriever(self, val: Optional[Any]) -> None:
+        self._retriever = val
 
     @property
     def custom_executors(self) -> Dict[str, Callable[[Dict[str, Any]], Any]]:
@@ -630,27 +667,47 @@ class ToolExecutor:
 
         if tool_name == "search_local_history":
             query = arguments["query"]
+            retriever = self.retriever
             store = self.memory_store
-            if store is None:
+
+            raw_matches = None
+
+            if retriever is not None:
+                try:
+                    if hasattr(retriever, "retrieve"):
+                        res = retriever.retrieve(query, limit=5)
+                    elif hasattr(retriever, "hybrid_retrieve"):
+                        res = retriever.hybrid_retrieve(query, top_k=5)
+                    else:
+                        res = None
+                    if res is not None:
+                        raw_matches = await res if hasattr(res, "__await__") else res
+                except Exception as exc:
+                    return f"Error searching local history via hybrid retriever: {exc}"
+
+            if raw_matches is None and store is not None:
+                if hasattr(store, "search_lexical"):
+                    search_fn = store.search_lexical
+                elif hasattr(store, "search_memories"):
+                    search_fn = store.search_memories
+                elif hasattr(store, "search"):
+                    search_fn = store.search
+                else:
+                    search_fn = None
+
+                if search_fn is not None:
+                    try:
+                        res = search_fn(query)
+                        raw_matches = await res if hasattr(res, "__await__") else res
+                    except Exception as exc:
+                        return f"Error searching local history: {exc}"
+                else:
+                    return "Local memory store does not support search."
+
+            if raw_matches is None:
                 return "Local memory store is not configured or unavailable."
 
-            if hasattr(store, "search_lexical"):
-                search_fn = store.search_lexical
-            elif hasattr(store, "search_memories"):
-                search_fn = store.search_memories
-            elif hasattr(store, "search"):
-                search_fn = store.search
-            else:
-                search_fn = None
-
-            if search_fn is not None:
-                try:
-                    res = search_fn(query)
-                    matches = await res if hasattr(res, "__await__") else res
-                    return matches
-                except Exception as exc:
-                    return f"Error searching local history: {exc}"
-            return "Local memory store does not support search."
+            return HistorySearchResult(raw_matches or [])
 
         if tool_name == "focus_application":
             window_title = arguments["window_title"]
@@ -776,8 +833,6 @@ class ToolExecutor:
 class ExecutionFirewall:
     """Central Security Firewall orchestrating capability validation, path authorization, tiered human approval, process sandboxing, and HMAC audit chaining."""
 
-    memory_store: Optional[Any] = None
-
     def __init__(
         self,
         workspace_root: Optional[Path] = None,
@@ -788,6 +843,7 @@ class ExecutionFirewall:
         audit_ledger: Optional[AuditLedger] = None,
         enable_two_phase_audit: bool = True,
         memory_store: Optional[Any] = None,
+        retriever: Optional[Any] = None,
         authorizer: Optional[PolicyAuthorizer] = None,
         executor: Optional[ToolExecutor] = None,
     ) -> None:
@@ -797,7 +853,8 @@ class ExecutionFirewall:
         self.process_guard = process_guard or WindowsProcessGuard(workspace_root=self.workspace_root)
         self.approval_manager = approval_manager or ApprovalManager()
         self.enable_two_phase_audit = enable_two_phase_audit
-        self.memory_store = memory_store
+        self._memory_store = memory_store
+        self._retriever = retriever or getattr(memory_store, "retriever", None)
 
         if audit_ledger is None:
             audit_dir = self.workspace_root / ".shamu" / "audit"
@@ -825,10 +882,34 @@ class ExecutionFirewall:
 
         self.executor = executor or ToolExecutor(
             process_guard=self.process_guard,
-            memory_store=self.memory_store,
+            memory_store=self._memory_store,
+            retriever=self._retriever,
             custom_executors=self._custom_executors,
             firewall=self,
         )
+
+    @property
+    def memory_store(self) -> Optional[Any]:
+        return self._memory_store
+
+    @memory_store.setter
+    def memory_store(self, val: Optional[Any]) -> None:
+        self._memory_store = val
+        if hasattr(self, "executor") and self.executor is not None:
+            self.executor.memory_store = val
+        if val is not None and getattr(self, "_retriever", None) is None:
+            if hasattr(val, "retriever"):
+                self.retriever = getattr(val, "retriever", None)
+
+    @property
+    def retriever(self) -> Optional[Any]:
+        return self._retriever
+
+    @retriever.setter
+    def retriever(self, val: Optional[Any]) -> None:
+        self._retriever = val
+        if hasattr(self, "executor") and self.executor is not None:
+            self.executor.retriever = val
 
     def register_custom_executor(self, tool_name: str, fn: Callable[[Dict[str, Any]], Any]) -> None:
         """Register a custom execution callable for a tool."""

@@ -110,16 +110,16 @@ class AgentWorker(QThread):
         if hasattr(self.gateway, "ui_bridge") and getattr(self.gateway, "ui_bridge", None) is None:
             self.gateway.ui_bridge = self.bridge
         self.memory_store = memory_store or getattr(retriever, "store", None)
-        self.firewall = firewall or ExecutionFirewall(memory_store=self.memory_store)
+        self.retriever = retriever
+        self.firewall = firewall or ExecutionFirewall(memory_store=self.memory_store, retriever=self.retriever)
         try:
             if getattr(self.firewall, "memory_store", None) is None and self.memory_store is not None:
                 self.firewall.memory_store = self.memory_store
-                if hasattr(self.firewall, "executor") and self.firewall.executor:
-                    self.firewall.executor.memory_store = self.memory_store
+            if getattr(self.firewall, "retriever", None) is None and self.retriever is not None:
+                self.firewall.retriever = self.retriever
         except Exception:
             pass
         self.voice_pipeline = voice_pipeline
-        self.retriever = retriever
         self.compactor = compactor
         self.last_retrieval_error: Optional[str] = None
         self.last_compaction_error: Optional[str] = None
@@ -253,6 +253,8 @@ class AgentWorker(QThread):
                 executor = TaskExecutor(
                     firewall=self.firewall,
                     approval_manager=self.firewall.approval_manager if self.firewall else None,
+                    memory_store=self.memory_store,
+                    embedding_engine=getattr(self, "embedding_engine", None) or (getattr(self.retriever, "embedding_engine", None) if self.retriever else None),
                 )
                 async for event in executor.run_plan(plan, on_event=task_ui.handle_event):
                     pass
@@ -426,8 +428,8 @@ class ShamuApp:
             try:
                 if getattr(self.firewall, "memory_store", None) is None:
                     self.firewall.memory_store = self.memory_store
-                    if hasattr(self.firewall, "executor") and self.firewall.executor:
-                        self.firewall.executor.memory_store = self.memory_store
+                if getattr(self.firewall, "retriever", None) is None:
+                    self.firewall.retriever = self.retriever
             except Exception:
                 pass
             logger.info("GUI Memory subsystem initialized successfully.")

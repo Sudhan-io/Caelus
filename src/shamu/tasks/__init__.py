@@ -1,6 +1,12 @@
 """S.H.A.M.U. Milestone 3: Task Planning and Execution subsystem."""
 
-from shamu.tasks.executor import TaskExecutor, verify_postcondition
+from shamu.tasks.executor import (
+    TaskExecutor,
+    TaskRunner,
+    verify_postcondition,
+    format_task_episodic_memory,
+    ingest_task_execution_report,
+)
 from shamu.tasks.models import (
     PlanCompletedEvent,
     PlanStartedEvent,
@@ -44,6 +50,9 @@ __all__ = [
     "validate_plan_dag",
     "get_execution_order",
     "TaskExecutor",
+    "TaskRunner",
+    "format_task_episodic_memory",
+    "ingest_task_execution_report",
     "verify_postcondition",
     "TaskStorage",
     "TaskUIBridge",

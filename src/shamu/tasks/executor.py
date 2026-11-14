@@ -13,6 +13,7 @@ from typing import Any, AsyncIterator, Callable, Dict, List, Optional, Union
 from shamu.protocols import PermissionDeniedError, ToolExecutionError
 from shamu.security.approval_manager import ApprovalHandler, ApprovalManager
 from shamu.security.firewall import ExecutionFirewall
+from shamu.types import MemoryRecord
 from shamu.tasks.models import (
     PlanCompletedEvent,
     PlanStartedEvent,
@@ -118,6 +119,108 @@ def verify_postcondition(
         return False
 
 
+def format_task_episodic_memory(
+    report: TaskExecutionReport,
+    plan: Optional[TaskPlan] = None,
+) -> MemoryRecord:
+    """Formats a completed TaskPlan / TaskExecutionReport into an episodic MemoryRecord."""
+    # 1. Identify modified file paths across completed steps
+    modified_paths: List[str] = []
+    if plan and plan.steps:
+        for s in plan.steps:
+            if s.status == TaskStatus.COMPLETED:
+                if s.tool_name in ("write_file", "append_file", "delete_file") and isinstance(s.arguments, dict):
+                    p = s.arguments.get("path")
+                    if p and str(p) not in modified_paths:
+                        modified_paths.append(str(p))
+    elif report.step_summaries:
+        for s in report.step_summaries:
+            if s.get("status") == "completed" and s.get("tool") in ("write_file", "append_file", "delete_file"):
+                raw_res = s.get("result") or ""
+                if "written successfully:" in raw_res:
+                    part = raw_res.split("written successfully:")[-1].strip()
+                    if part and part not in modified_paths:
+                        modified_paths.append(part)
+                elif "Appended successfully to:" in raw_res:
+                    part = raw_res.split("Appended successfully to:")[-1].strip()
+                    if part and part not in modified_paths:
+                        modified_paths.append(part)
+
+    status_str = "SUCCESS" if (report.status == TaskStatus.COMPLETED or getattr(report.status, "value", str(report.status)) == "completed") else "FAILED"
+    mod_str = f"Modified files: {', '.join(modified_paths)}" if modified_paths else "Modified files: none"
+
+    lines = [
+        f"Task Execution Report for: {report.objective}",
+        f"- Status: {status_str}",
+        f"- Completed Steps: {report.completed_steps}/{report.total_steps}",
+        f"- Duration: {report.duration_seconds}s",
+        f"- {mod_str}",
+        f"- Summary: {report.final_output}",
+    ]
+
+    if report.step_summaries:
+        lines.append("- Step Details:")
+        for s in report.step_summaries:
+            step_status = s.get("status", "unknown")
+            step_title = s.get("title", "")
+            step_tool = s.get("tool", "")
+            step_res = s.get("result") or s.get("error") or ""
+            res_preview = step_res[:150] + ("..." if len(step_res) > 150 else "") if step_res else "none"
+            lines.append(f"  * [{step_status}] {step_title} (Tool: {step_tool}) -> {res_preview}")
+
+    content = "\n".join(lines)
+    rec_id = f"task-{report.plan_id}"
+
+    metadata = {
+        "plan_id": report.plan_id,
+        "objective": report.objective,
+        "status": report.status.value if hasattr(report.status, "value") else str(report.status),
+        "total_steps": report.total_steps,
+        "completed_steps": report.completed_steps,
+        "failed_steps": report.failed_steps,
+        "duration_seconds": report.duration_seconds,
+        "modified_files": modified_paths,
+    }
+
+    return MemoryRecord(
+        id=rec_id,
+        content=content,
+        source="task_executor",
+        category="task_execution",
+        metadata=metadata,
+        created_at=time.time(),
+    )
+
+
+async def ingest_task_execution_report(
+    report: TaskExecutionReport,
+    memory_store: Any,
+    plan: Optional[TaskPlan] = None,
+    embedding_engine: Optional[Any] = None,
+) -> str:
+    """Ingests a task report into SQLiteMemoryStore with FastEmbed vector embedding."""
+    record = format_task_episodic_memory(report, plan)
+
+    embedding = None
+    if embedding_engine is not None and hasattr(embedding_engine, "is_available") and embedding_engine.is_available():
+        try:
+            if hasattr(embedding_engine, "embed_text_async"):
+                embedding = await embedding_engine.embed_text_async(record.content)
+            elif hasattr(embedding_engine, "embed_text"):
+                embedding = embedding_engine.embed_text(record.content)
+        except Exception as emb_err:
+            logger.warning("Failed to generate embedding for task report: %s", emb_err)
+            embedding = None
+
+    if hasattr(memory_store, "store"):
+        await memory_store.store(record, embedding=embedding)
+    elif hasattr(memory_store, "save"):
+        res = memory_store.save(record)
+        if inspect.isawaitable(res):
+            await res
+    return record.id
+
+
 class TaskExecutor:
     """Executes validated TaskPlans sequentially, enforcing firewall authorization and post-condition verification."""
 
@@ -126,6 +229,8 @@ class TaskExecutor:
         firewall: ExecutionFirewall,
         approval_manager: Optional[ApprovalManager] = None,
         workspace_root: Optional[Path] = None,
+        memory_store: Optional[Any] = None,
+        embedding_engine: Optional[Any] = None,
     ) -> None:
         self.firewall = firewall
         self.approval_manager = approval_manager or getattr(firewall, "approval_manager", None)
@@ -135,7 +240,21 @@ class TaskExecutor:
                 firewall.authorizer._approval_manager = approval_manager
 
         self.workspace_root = workspace_root or getattr(firewall, "workspace_root", None)
+        self.memory_store = memory_store or getattr(firewall, "memory_store", None)
+        self.embedding_engine = embedding_engine
+        if self.embedding_engine is None and hasattr(firewall, "retriever") and getattr(firewall, "retriever", None):
+            self.embedding_engine = getattr(firewall.retriever, "embedding_engine", None)
+
         self.custom_verifiers: Dict[str, Callable[..., bool]] = {}
+        self._completion_callbacks: List[Callable[[TaskExecutionReport, TaskPlan], Any]] = []
+
+    def register_completion_callback(self, callback: Callable[[TaskExecutionReport, TaskPlan], Any]) -> None:
+        """Registers a callback invoked upon plan completion or failure."""
+        self._completion_callbacks.append(callback)
+
+    def add_completion_callback(self, callback: Callable[[TaskExecutionReport, TaskPlan], Any]) -> None:
+        """Alias for register_completion_callback."""
+        self.register_completion_callback(callback)
 
     def register_approval_handler(self, handler: ApprovalHandler) -> None:
         """Registers interactive approval handler on the underlying approval manager."""
@@ -483,6 +602,22 @@ class TaskExecutor:
         )
         plan.final_summary = summary
 
+        # MEM-P0-01: Auto-ingest completed/failed task execution into episodic memory store
+        report = self.generate_report(plan)
+        if self.memory_store is not None:
+            try:
+                await self.ingest_task_report(report, plan)
+            except Exception as mem_err:
+                logger.warning("Failed to auto-ingest task report into memory store: %s", mem_err)
+
+        for cb in self._completion_callbacks:
+            try:
+                res = cb(report, plan)
+                if inspect.isawaitable(res):
+                    await res
+            except Exception as cb_err:
+                logger.warning("Error in task completion callback: %s", cb_err)
+
         evt_plan_completed = PlanCompletedEvent(
             plan_id=plan.id,
             success=all_completed,
@@ -492,6 +627,21 @@ class TaskExecutor:
         )
         await self._emit(evt_plan_completed, on_event)
         yield evt_plan_completed
+
+    async def ingest_task_report(
+        self,
+        report: TaskExecutionReport,
+        plan: Optional[TaskPlan] = None,
+    ) -> Optional[str]:
+        """Ingests a task execution report into the configured memory store with vector embeddings."""
+        if self.memory_store is None:
+            return None
+        return await ingest_task_execution_report(
+            report=report,
+            memory_store=self.memory_store,
+            plan=plan,
+            embedding_engine=self.embedding_engine,
+        )
 
     async def execute(
         self,
@@ -548,3 +698,8 @@ class TaskExecutor:
             step_summaries=step_summaries,
             final_output=plan.final_summary or "",
         )
+
+
+# Alias TaskRunner to TaskExecutor for backward-compatibility and phase plan specification
+TaskRunner = TaskExecutor
+
