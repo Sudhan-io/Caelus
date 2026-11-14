@@ -34,6 +34,10 @@ from shamu.security.approval_manager import ApprovalRequest, ApprovalResponse
 from shamu.security.audit import AuditLogger
 from shamu.security.log_scrubber import configure_centralized_logging
 from shamu.ui.window import MainWindow, UIBridge
+from shamu.ui.bridge import CompanionState
+from shamu.ui.companion_window import CompanionWindow
+from shamu.ui.speech_bubble import SpeechBubbleWidget
+from shamu.ui.drawer import CompanionWorkspaceDrawer
 from shamu.ui.tray import ShamuTrayIcon
 from shamu.ui.hotkey import GlobalHotkeyListener
 from shamu.ui.approval_modal import ApprovalModal
@@ -399,6 +403,7 @@ class ShamuApp:
         cfg: Optional[ShamuConfig] = None,
         gateway: Optional[ModelGateway] = None,
         firewall: Optional[ExecutionFirewall] = None,
+        use_companion: bool = True,
     ):
         self._set_dpi_awareness()
         self.qapp = QApplication.instance() or QApplication(sys.argv)
@@ -469,6 +474,21 @@ class ShamuApp:
 
         self.bridge = UIBridge()
         self.window = MainWindow(self.bridge)
+        self.use_companion = use_companion
+        if self.use_companion:
+            self.companion = CompanionWindow(bridge=self.bridge)
+            self.speech_bubble = SpeechBubbleWidget(anchor_widget=self.companion, bridge=self.bridge)
+            self.drawer = CompanionWorkspaceDrawer(bridge=self.bridge)
+            self.companion.bubble = self.speech_bubble
+            self.companion.drawer = self.drawer
+            self.companion.drawer_toggle_requested.connect(self.drawer.toggle_drawer)
+            self.companion.ptt_toggle_requested.connect(self.on_ptt_triggered)
+            self.speech_bubble.drawer_requested.connect(self.drawer.open_drawer)
+        else:
+            self.companion = None
+            self.speech_bubble = None
+            self.drawer = None
+
         self.worker = AgentWorker(
             self.gateway,
             self.bridge,
@@ -501,8 +521,12 @@ class ShamuApp:
                         if msg.role == Role.USER and msg.content:
                             display_text = extract_user_query(msg.content)
                             self.window.add_user_message(display_text)
+                            if self.drawer is not None:
+                                self.drawer.add_user_message(display_text)
                         elif msg.role == Role.ASSISTANT and msg.content:
                             self.window.add_assistant_message(msg.content)
+                            if self.drawer is not None:
+                                self.drawer.add_assistant_message(msg.content)
                     logger.info("Restored %d messages from previous active session.", len(saved_messages))
             except Exception as e:
                 logger.warning("Failed to restore active session on startup: %s", e)
@@ -585,6 +609,8 @@ class ShamuApp:
     def _connect_signals(self):
         self.bridge.user_message_sent.connect(self.worker.submit_user_message)
         self.bridge.user_message_sent.connect(self.window.add_user_message)
+        if self.drawer is not None:
+            self.bridge.user_message_sent.connect(self.drawer.add_user_message)
         self.bridge.approval_requested.connect(self._on_approval_requested)
         self.bridge.ptt_clicked.connect(self.on_ptt_triggered)
         self.hotkey.hotkey_triggered.connect(self.on_global_hotkey)
@@ -600,6 +626,14 @@ class ShamuApp:
             self.window.show()
             self.window.raise_()
             self.window.activateWindow()
+
+    def toggle_companion(self):
+        if self.companion is not None:
+            if self.companion.isVisible():
+                self.companion.hide()
+            else:
+                self.companion.show()
+                self.companion.raise_()
 
     def on_ptt_pressed(self):
         self.window.show()
@@ -624,6 +658,26 @@ class ShamuApp:
     def quit(self):
         self.hotkey.stop()
         self.worker.stop()
+        if self.companion is not None:
+            try:
+                self.companion.close()
+            except Exception:
+                pass
+        if self.speech_bubble is not None:
+            try:
+                self.speech_bubble.close()
+            except Exception:
+                pass
+        if self.drawer is not None:
+            try:
+                self.drawer.close()
+            except Exception:
+                pass
+        if self.window is not None:
+            try:
+                self.window.close()
+            except Exception:
+                pass
         if self.memory_store:
             try:
                 self.memory_store.close()
@@ -634,7 +688,10 @@ class ShamuApp:
 
     def run(self) -> int:
         self.tray.show()
-        self.window.show()
+        if self.use_companion and self.companion is not None:
+            self.companion.show()
+        else:
+            self.window.show()
         self.worker.start()
         self.hotkey.start()
         return self.qapp.exec()

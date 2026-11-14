@@ -2,6 +2,9 @@
 
 from shamu.ui.window import MainWindow, UIBridge
 from shamu.ui.bridge import CompanionState
+from shamu.ui.companion_window import CompanionWindow
+from shamu.ui.speech_bubble import SpeechBubbleWidget, SpeechBubble
+from shamu.ui.drawer import CompanionWorkspaceDrawer, WorkspaceDrawer
 from shamu.ui.tray import ShamuTrayIcon
 from shamu.ui.hotkey import GlobalHotkeyListener
 from shamu.ui.approval_modal import ApprovalModal
@@ -23,6 +26,11 @@ __all__ = [
     "MainWindow",
     "UIBridge",
     "CompanionState",
+    "CompanionWindow",
+    "SpeechBubbleWidget",
+    "SpeechBubble",
+    "CompanionWorkspaceDrawer",
+    "WorkspaceDrawer",
     "ShamuTrayIcon",
     "GlobalHotkeyListener",
     "ApprovalModal",
