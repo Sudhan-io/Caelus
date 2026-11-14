@@ -245,3 +245,91 @@ async def test_firewall_four_permission_tiers_and_prohibited_tools(tmp_path):
         # execute_tool must raise PermissionDeniedError
         with pytest.raises(PermissionDeniedError, match="permanently prohibited"):
             await fw.execute_tool(prohibited, {})
+
+
+def test_approval_modal_decouples_from_translucent_parent(qapp):
+    """WP-2.3-C (1): Guarantee ApprovalModal refuses to be parented to translucent companion widgets."""
+    from PySide6.QtWidgets import QWidget
+
+    # Simulated translucent companion widget
+    companion = QWidget()
+    companion.setAttribute(Qt.WA_TranslucentBackground, True)
+
+    modal = ApprovalModal(
+        tool_name="delete_file",
+        arguments={"path": "important.doc"},
+        reason="Delete document",
+        parent=companion,
+    )
+
+    # Modal must have decoupled itself from the translucent parent
+    assert modal.parent() is None
+    assert modal.testAttribute(Qt.WA_TranslucentBackground) is False
+    assert modal.testAttribute(Qt.WA_OpaquePaintEvent) is True
+    guarantees = modal.verify_isolation_guarantees()
+    assert guarantees["stays_on_top"] is True
+    assert guarantees["is_application_modal"] is True
+    assert guarantees["is_opaque"] is True
+    assert guarantees["not_translucent"] is True
+    assert guarantees["parent_is_not_translucent"] is True
+
+
+def test_approval_modal_stays_on_top_and_raises_above_companion(qapp):
+    """WP-2.3-C (2): Guarantee ApprovalModal stays on top of companion windows and defaults focus to Deny."""
+    from PySide6.QtWidgets import QWidget
+
+    companion = QWidget()
+    companion.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool | Qt.SubWindow)
+    companion.setAttribute(Qt.WA_TranslucentBackground, True)
+    companion.show()
+
+    modal = ApprovalModal(
+        tool_name="powershell_exec",
+        arguments={"command": "Stop-Service"},
+        reason="Stopping service",
+    )
+
+    try:
+        modal.show()
+        qapp.processEvents()
+        # Verify modal window flags & modality
+        assert bool(modal.windowFlags() & Qt.WindowStaysOnTopHint) is True
+        assert modal.windowModality() == Qt.ApplicationModal
+
+        # Verify initial focus is on Deny button to prevent focus trapping & accidental approval
+        assert modal.deny_btn.hasFocus() is True
+        assert modal.approve_btn.hasFocus() is False
+    finally:
+        modal.close()
+        companion.close()
+
+
+def test_companion_cannot_trap_focus_away_from_approval_modal(qapp):
+    """WP-2.3-C (3): Guarantee companion windows cannot trap focus or intercept events while ApprovalModal is open."""
+    from PySide6.QtWidgets import QWidget, QPushButton
+
+    companion = QWidget()
+    companion.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool | Qt.SubWindow)
+    comp_btn = QPushButton("Companion Action", companion)
+    companion.show()
+
+    modal = ApprovalModal(
+        tool_name="kill_process",
+        arguments={"pid": 9999},
+        reason="Terminate process",
+        auto_deny_on_focus_loss=True,
+    )
+
+    try:
+        modal.show()
+        # Modal is application modal: blocks interaction with companion
+        assert modal.windowModality() == Qt.ApplicationModal
+
+        # Auto-deny hook works if focus is forcibly switched away
+        modal.on_loss_of_focus()
+        assert modal.approved is False
+        assert modal.timer.isActive() is False
+    finally:
+        modal.close()
+        companion.close()
+

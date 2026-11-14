@@ -32,6 +32,11 @@ class ApprovalModal(QDialog):
         auto_deny_on_focus_loss: bool = False,
         parent=None,
     ):
+        # Security Guard (SEC-P0-02 / WP-2.3-C): ApprovalModal must NEVER be embedded inside or
+        # parented to a translucent companion mascot window, preventing transparency/clickjacking attacks.
+        if parent is not None and getattr(parent, "testAttribute", None) and parent.testAttribute(Qt.WA_TranslucentBackground):
+            parent = None
+
         super().__init__(parent)
         self.setObjectName("ApprovalModal")
         self.setWindowTitle("Security Confirmation Required — SHAMU")
@@ -41,6 +46,7 @@ class ApprovalModal(QDialog):
         self.setWindowModality(Qt.ApplicationModal)
 
         # Guarantee solid opaque rendering to prevent clickjacking and transparent overlay spoofing
+        self.setAttribute(Qt.WA_TranslucentBackground, False)
         self.setAttribute(Qt.WA_OpaquePaintEvent, True)
         self.setAutoFillBackground(True)
         self.setStyleSheet(FLUENT_DARK_THEME + """
@@ -190,6 +196,7 @@ class ApprovalModal(QDialog):
         button_row.addWidget(self.approve_btn)
 
         layout.addLayout(button_row)
+        self.deny_btn.setFocus()
 
     def _on_confirm_toggled(self, checked: bool):
         self.approve_btn.setEnabled(checked)
@@ -250,6 +257,38 @@ class ApprovalModal(QDialog):
         if hasattr(self, "timer") and self.timer.isActive():
             self.timer.stop()
         super().accept()
+
+    def verify_isolation_guarantees(self) -> Dict[str, bool]:
+        """Validates that anti-clickjacking and top-level isolation invariants hold."""
+        flags = self.windowFlags()
+        return {
+            "stays_on_top": bool(flags & Qt.WindowStaysOnTopHint),
+            "is_dialog": bool(flags & Qt.Dialog),
+            "is_application_modal": self.windowModality() == Qt.ApplicationModal,
+            "not_translucent": not self.testAttribute(Qt.WA_TranslucentBackground),
+            "is_opaque": self.windowOpacity() >= 1.0,
+            "parent_is_not_translucent": not (
+                self.parent() is not None
+                and getattr(self.parent(), "testAttribute", None)
+                and self.parent().testAttribute(Qt.WA_TranslucentBackground)
+            ),
+        }
+
+    def showEvent(self, event):
+        """Ensure modal raises above companion windows and focus defaults safely to Deny button."""
+        super().showEvent(event)
+        self.raise_()
+        self.activateWindow()
+        if hasattr(self, "deny_btn"):
+            self.deny_btn.setFocus()
+
+    def exec(self) -> int:
+        """Executes modal while raising above companion windows and defaulting focus safely."""
+        self.raise_()
+        self.activateWindow()
+        if hasattr(self, "deny_btn"):
+            self.deny_btn.setFocus()
+        return super().exec()
 
     def closeEvent(self, event: QCloseEvent):
         """Ensure timer is stopped when user closes the modal window."""

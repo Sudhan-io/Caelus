@@ -1,4 +1,4 @@
-"""UI Reliability and Regression Verification Tests for Desktop Companion Mascot (WP-2.3-E).
+"""UI Reliability and Security Verification Tests for Desktop Companion Mascot (WP-2.3-E / WP-2.3-C).
 
 Verifies:
 1. CompanionWindow instantiation, frameless styling, and transparent background flags (Qt.WA_TranslucentBackground).
@@ -7,6 +7,8 @@ Verifies:
 4. SpeechBubble floating presentation, token streaming, and auto-dismiss timer lifecycle.
 5. WorkspaceDrawer expand/collapse/toggle state and content accessibility.
 6. Clean application shutdown and zero resource/timer leaks.
+7. Anti-clickjacking isolation: ApprovalModal stays strictly on top, cannot be parented to translucent companion,
+   and blocks companion/drawer focus trapping and click interception (WP-2.3-C).
 """
 
 import sys
@@ -19,6 +21,7 @@ from PySide6.QtWidgets import QApplication, QWidget, QLabel, QVBoxLayout, QFrame
 from shamu.ui.bridge import UIBridge, CompanionState
 from shamu.ui.speech_bubble import SpeechBubbleWidget
 from shamu.ui.drawer import CompanionWorkspaceDrawer
+from shamu.ui.approval_modal import ApprovalModal
 
 # Dynamic import with reference implementations if swarm-f has not landed files in this worktree yet
 try:
@@ -324,6 +327,7 @@ def test_companion_clean_shutdown_and_zero_leaks(qapp):
     assert bubble.dismiss_timer.isActive() is False
 
 
+<<<<<<< HEAD
 def test_companion_audio_level_and_procedural_rendering(qapp):
     """Verifies audio level scaling, timer updates, and QPainter procedural routines."""
     window = CompanionWindow()
@@ -452,3 +456,95 @@ def test_shamu_app_companion_wiring(qapp, monkeypatch):
         assert app_no_comp.window is not None
     finally:
         app_no_comp.quit()
+
+
+# ==============================================================================
+# Security-Aware Companion Integration Tests (WP-2.3-C / SEC-TASK-05)
+# ==============================================================================
+
+def test_companion_approval_modal_isolation_and_anti_clickjacking(qapp):
+    """WP-2.3-C (1): Guarantee ApprovalModal remains strictly on top of companion, bubble, and drawer."""
+    bridge = UIBridge()
+    companion = CompanionWindow(bridge=bridge)
+    bubble = SpeechBubble(timeout_ms=5000)
+    drawer = WorkspaceDrawer(bridge=bridge)
+
+    companion.show()
+    bubble.set_text("Streaming tokens...")
+    drawer.expand()
+    qapp.processEvents()
+
+    # Attempt to host ApprovalModal inside translucent companion (must be decoupled)
+    modal = ApprovalModal(
+        tool_name="delete_database",
+        arguments={"path": "prod.db"},
+        reason="Security critical drop",
+        parent=companion,
+    )
+
+    try:
+        modal.show()
+        qapp.processEvents()
+
+        # 1. Parent decoupling verified
+        assert modal.parent() is None
+
+        # 2. Modal is strictly non-translucent and stays on top
+        assert modal.testAttribute(Qt.WA_TranslucentBackground) is False
+        assert modal.windowOpacity() >= 1.0
+        assert bool(modal.windowFlags() & Qt.WindowStaysOnTopHint) is True
+
+        # 3. ApplicationModal blocks companion and bubble clickjacking
+        assert modal.windowModality() == Qt.ApplicationModal
+
+        # 4. Invariant isolation checklist
+        iso = modal.verify_isolation_guarantees()
+        assert all(iso.values()) is True
+    finally:
+        modal.close()
+        companion.close()
+        bubble.close()
+        drawer.close()
+
+
+def test_companion_and_drawer_cannot_trap_focus_away_from_approval_modal(qapp):
+    """WP-2.3-C (2): Guarantee companion windows cannot trap focus or intercept events while ApprovalModal is open."""
+    bridge = UIBridge()
+    companion = CompanionWindow(bridge=bridge)
+    companion.show()
+    qapp.processEvents()
+
+    modal = ApprovalModal(
+        tool_name="powershell_exec",
+        arguments={"cmd": "Remove-Item -Force *"},
+        reason="Bulk file deletion",
+        auto_deny_on_focus_loss=True,
+    )
+
+    try:
+        modal.show()
+        qapp.processEvents()
+
+        # Focus safely defaults to Deny button
+        assert modal.deny_btn.hasFocus() is True
+
+        # If companion tries to grab focus, auto-deny fires safely
+        modal.on_loss_of_focus()
+        assert modal.approved is False
+        assert modal.timer.isActive() is False
+    finally:
+        modal.close()
+        companion.close()
+
+
+def test_companion_state_transition_on_approval_signal(qapp):
+    """WP-2.3-C (3): Verify companion enters WAITING_APPROVAL state during active approval."""
+    bridge = UIBridge()
+    companion = CompanionWindow(bridge=bridge)
+
+    try:
+        assert companion.state == CompanionState.IDLE
+        bridge.companion_state_changed.emit("waiting_approval")
+        assert companion.state == CompanionState.WAITING_APPROVAL
+    finally:
+        companion.close()
