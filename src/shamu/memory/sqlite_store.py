@@ -7,11 +7,12 @@ import re
 import sqlite3
 import struct
 import threading
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from shamu.config import MemoryConfig
-from shamu.types import MemoryRecord
+from shamu.types import MemoryRecord, ChatMessage, Role, ToolCall
 
 
 class SQLiteMemoryStore:
@@ -85,6 +86,22 @@ class SQLiteMemoryStore:
                 # Performance indexes for fast filtering and batch lookups
                 cur.execute("CREATE INDEX IF NOT EXISTS idx_embeddings_dims ON embeddings(dims);")
                 cur.execute("CREATE INDEX IF NOT EXISTS idx_memories_created_at ON memories(created_at);")
+
+                # Active conversation session persistence table
+                cur.execute("""
+                    CREATE TABLE IF NOT EXISTS active_sessions (
+                        session_id TEXT NOT NULL,
+                        sequence INTEGER NOT NULL,
+                        role TEXT NOT NULL,
+                        content TEXT,
+                        name TEXT,
+                        tool_calls TEXT,
+                        tool_call_id TEXT,
+                        created_at REAL NOT NULL,
+                        PRIMARY KEY (session_id, sequence)
+                    );
+                """)
+                cur.execute("CREATE INDEX IF NOT EXISTS idx_active_sessions_id ON active_sessions(session_id);")
 
                 # Check FTS5 availability
                 if self.config.fts_enabled:
@@ -565,6 +582,120 @@ class SQLiteMemoryStore:
                 )
                 for row in rows
             ]
+
+    async def save_session(self, session_id: str, messages: List[ChatMessage]) -> None:
+        """Asynchronously persists active conversation messages for the given session_id."""
+        await asyncio.to_thread(self._sync_save_session, session_id, messages)
+
+    def _sync_save_session(self, session_id: str, messages: List[ChatMessage]) -> None:
+        """Synchronously persists active conversation messages within an atomic SQLite transaction."""
+        with self._lock:
+            if self._conn is None:
+                raise RuntimeError("Database connection is closed.")
+            cur = self._conn.cursor()
+            try:
+                cur.execute("BEGIN IMMEDIATE;")
+                cur.execute("DELETE FROM active_sessions WHERE session_id = ?;", (session_id,))
+                now = time.time()
+                for seq, msg in enumerate(messages):
+                    role_str = msg.role.value if hasattr(msg.role, "value") else str(msg.role)
+                    tool_calls_json = json.dumps([tc.model_dump() for tc in msg.tool_calls]) if msg.tool_calls else None
+                    cur.execute(
+                        """
+                        INSERT INTO active_sessions (session_id, sequence, role, content, name, tool_calls, tool_call_id, created_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+                        """,
+                        (session_id, seq, role_str, msg.content, msg.name, tool_calls_json, msg.tool_call_id, now),
+                    )
+                cur.execute("COMMIT;")
+                self._write_count += 1
+                if self._write_count >= self._checkpoint_interval:
+                    self._sync_checkpoint()
+            except Exception:
+                try:
+                    cur.execute("ROLLBACK;")
+                except Exception:
+                    pass
+                raise
+            finally:
+                cur.close()
+
+    async def load_session(self, session_id: str) -> List[ChatMessage]:
+        """Asynchronously retrieves active conversation messages for the given session_id ordered by sequence."""
+        return await asyncio.to_thread(self._sync_load_session, session_id)
+
+    def _sync_load_session(self, session_id: str) -> List[ChatMessage]:
+        """Synchronously retrieves active conversation messages for the given session_id."""
+        with self._lock:
+            if self._conn is None:
+                raise RuntimeError("Database connection is closed.")
+            cur = self._conn.cursor()
+            try:
+                cur.execute(
+                    """
+                    SELECT sequence, role, content, name, tool_calls, tool_call_id
+                    FROM active_sessions
+                    WHERE session_id = ?
+                    ORDER BY sequence ASC;
+                    """,
+                    (session_id,),
+                )
+                rows = cur.fetchall()
+            finally:
+                cur.close()
+
+            messages: List[ChatMessage] = []
+            for r in rows:
+                tool_calls = None
+                if r["tool_calls"]:
+                    try:
+                        raw_tc = json.loads(r["tool_calls"])
+                        tool_calls = [ToolCall(**item) for item in raw_tc]
+                    except Exception:
+                        tool_calls = None
+
+                role_val = r["role"]
+                try:
+                    role = Role(role_val)
+                except ValueError:
+                    role = Role.USER
+
+                messages.append(
+                    ChatMessage(
+                        role=role,
+                        content=r["content"],
+                        name=r["name"],
+                        tool_calls=tool_calls,
+                        tool_call_id=r["tool_call_id"],
+                    )
+                )
+            return messages
+
+    async def clear_session(self, session_id: str) -> None:
+        """Asynchronously clears persisted messages for the given session_id."""
+        await asyncio.to_thread(self._sync_clear_session, session_id)
+
+    def _sync_clear_session(self, session_id: str) -> None:
+        """Synchronously clears persisted messages for the given session_id."""
+        with self._lock:
+            if self._conn is None:
+                raise RuntimeError("Database connection is closed.")
+            cur = self._conn.cursor()
+            try:
+                cur.execute("BEGIN IMMEDIATE;")
+                cur.execute("DELETE FROM active_sessions WHERE session_id = ?;", (session_id,))
+                cur.execute("COMMIT;")
+                self._write_count += 1
+                if self._write_count >= self._checkpoint_interval:
+                    self._sync_checkpoint()
+            except Exception:
+                try:
+                    cur.execute("ROLLBACK;")
+                except Exception:
+                    pass
+                raise
+            finally:
+                cur.close()
 
     def checkpoint(self, mode: str = "PASSIVE") -> None:
         """Executes a WAL checkpoint (PRAGMA wal_checkpoint(PASSIVE))."""

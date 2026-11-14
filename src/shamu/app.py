@@ -19,6 +19,7 @@ from shamu.protocols import PermissionDeniedError
 from shamu.types import ChatMessage, Role, ToolCall
 from shamu.gateway.router import ModelGateway
 from shamu.speech.pipeline import VoicePipeline
+from shamu.speech.sentence_splitter import SentenceSplitter
 from shamu.memory.sqlite_store import SQLiteMemoryStore
 from shamu.memory.embedding import EmbeddingEngine
 from shamu.memory.hybrid import HybridRetriever, format_retrieved_context
@@ -94,13 +95,24 @@ class AgentWorker(QThread):
         compactor: Optional[ContextCompactor] = None,
         parent=None,
         orchestrator: Optional[AgentOrchestrator] = None,
+        memory_store: Optional[SQLiteMemoryStore] = None,
+        session_id: str = "default",
     ):
         super().__init__(parent)
         self.gateway = gateway
         self.bridge = bridge
+        self.session_id = session_id
         if hasattr(self.gateway, "ui_bridge") and getattr(self.gateway, "ui_bridge", None) is None:
             self.gateway.ui_bridge = self.bridge
-        self.firewall = firewall or ExecutionFirewall()
+        self.memory_store = memory_store or getattr(retriever, "store", None)
+        self.firewall = firewall or ExecutionFirewall(memory_store=self.memory_store)
+        try:
+            if getattr(self.firewall, "memory_store", None) is None and self.memory_store is not None:
+                self.firewall.memory_store = self.memory_store
+                if hasattr(self.firewall, "executor") and self.firewall.executor:
+                    self.firewall.executor.memory_store = self.memory_store
+        except Exception:
+            pass
         self.voice_pipeline = voice_pipeline
         self.retriever = retriever
         self.compactor = compactor
@@ -157,6 +169,23 @@ class AgentWorker(QThread):
             self.bridge.status_updated.emit(f"Voice error: {safe_err}")
 
     async def _process_chat(self, user_text: str):
+        session_id = getattr(self, "session_id", "default")
+
+        # Handle /clear command
+        if user_text.strip() == "/clear":
+            self.history.clear()
+            if self.memory_store:
+                try:
+                    await self.memory_store.clear_session(session_id)
+                except Exception as e:
+                    logger.warning("Error clearing session from memory store: %s", e)
+            if hasattr(self.bridge, "clear_partial"):
+                self.bridge.clear_partial.emit()
+            self.bridge.status_updated.emit("Conversation cleared")
+            await asyncio.sleep(0.5)
+            self.bridge.status_updated.emit("Ready")
+            return
+
         # 1. Retrieve relevant memories via HybridRetriever
         self.last_retrieval_error = None
         if self.retriever:
@@ -190,10 +219,11 @@ class AgentWorker(QThread):
 
         self.bridge.status_updated.emit("Thinking...")
 
-        session_id = getattr(self, "session_id", "desktop-session")
         self.orchestrator.gateway = self.gateway
         self.orchestrator.firewall = self.firewall
         self.orchestrator.compactor = self.compactor
+
+        splitter = SentenceSplitter(min_clause_words=4) if self.voice_pipeline else None
 
         try:
             async for event in self.orchestrator.run_turn(self.history, session_id=session_id):
@@ -202,18 +232,57 @@ class AgentWorker(QThread):
                         self.bridge.turn_reset.emit()
                     if hasattr(self.bridge, "clear_partial"):
                         self.bridge.clear_partial.emit()
+                    if self.voice_pipeline:
+                        try:
+                            await self.voice_pipeline.stop_playback()
+                        except Exception:
+                            pass
+                    if splitter:
+                        splitter = SentenceSplitter(min_clause_words=4)
                 elif isinstance(event, TokenChunk):
                     self.bridge.chunk_received.emit(event.text)
+                    if self.voice_pipeline and splitter and hasattr(self.voice_pipeline, "tts"):
+                        sentences = splitter.feed(event.text)
+                        for sentence in sentences:
+                            try:
+                                async for audio_chunk in self.voice_pipeline.tts.synthesize_stream(sentence):
+                                    if audio_chunk:
+                                        await self.voice_pipeline.enqueue_audio(audio_chunk)
+                            except Exception as tts_err:
+                                logger.warning("GUI TTS streaming error: %s", tts_err)
                 elif isinstance(event, ToolRequested):
                     self.bridge.status_updated.emit(f"Executing {event.tool_call.name}...")
                 elif isinstance(event, StatusUpdate):
                     self.bridge.status_updated.emit(event.status)
+
+            # Flush remaining audio buffer to TTS
+            if self.voice_pipeline and splitter and hasattr(self.voice_pipeline, "tts"):
+                flushed = splitter.flush()
+                for sentence in flushed:
+                    try:
+                        async for audio_chunk in self.voice_pipeline.tts.synthesize_stream(sentence):
+                            if audio_chunk:
+                                await self.voice_pipeline.enqueue_audio(audio_chunk)
+                    except Exception as tts_err:
+                        logger.warning("GUI TTS flush error: %s", tts_err)
+
+            # Persist active conversation session
+            if self.memory_store:
+                try:
+                    await self.memory_store.save_session(session_id, self.history)
+                except Exception as sess_err:
+                    logger.warning("Failed to persist active session: %s", sess_err)
 
             self.last_compaction_error = self.orchestrator.last_compaction_error
             self.bridge.stream_finished.emit()
             self.bridge.status_updated.emit("Ready")
 
         except Exception as e:
+            if self.voice_pipeline:
+                try:
+                    await self.voice_pipeline.stop_playback()
+                except Exception:
+                    pass
             self.last_compaction_error = self.orchestrator.last_compaction_error
             safe_err = sanitize_error_message(e)
             self.bridge.chunk_received.emit(f"\n[Error: {safe_err}]")
@@ -276,6 +345,13 @@ class ShamuApp:
                 store=self.memory_store,
                 config=self.cfg.memory,
             )
+            try:
+                if getattr(self.firewall, "memory_store", None) is None:
+                    self.firewall.memory_store = self.memory_store
+                    if hasattr(self.firewall, "executor") and self.firewall.executor:
+                        self.firewall.executor.memory_store = self.memory_store
+            except Exception:
+                pass
             logger.info("GUI Memory subsystem initialized successfully.")
         except Exception as e:
             self.memory_init_error = str(e)
@@ -304,6 +380,7 @@ class ShamuApp:
             voice_pipeline=self.voice_pipeline,
             retriever=self.retriever,
             compactor=self.compactor,
+            memory_store=self.memory_store,
         )
 
         self._setup_approval_handler()
@@ -317,6 +394,21 @@ class ShamuApp:
         self.hotkey = GlobalHotkeyListener()
 
         self._connect_signals()
+
+        # Restore active session into GUI and worker history
+        if self.memory_store:
+            try:
+                saved_messages = self.memory_store._sync_load_session("default")
+                if saved_messages:
+                    self.worker.history = list(saved_messages)
+                    for msg in saved_messages:
+                        if msg.role == Role.USER and msg.content:
+                            self.window.add_user_message(msg.content)
+                        elif msg.role == Role.ASSISTANT and msg.content:
+                            self.window.add_assistant_message(msg.content)
+                    logger.info("Restored %d messages from previous active session.", len(saved_messages))
+            except Exception as e:
+                logger.warning("Failed to restore active session on startup: %s", e)
 
     def _setup_approval_handler(self):
         async def ui_approval_handler(req: ApprovalRequest) -> ApprovalResponse:

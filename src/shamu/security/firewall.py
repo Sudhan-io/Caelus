@@ -543,9 +543,15 @@ class ToolExecutor:
 
     @property
     def memory_store(self) -> Optional[Any]:
+        if self._memory_store is not None:
+            return self._memory_store
         if self._firewall is not None:
             return self._firewall.memory_store
-        return self._memory_store
+        return None
+
+    @memory_store.setter
+    def memory_store(self, val: Optional[Any]) -> None:
+        self._memory_store = val
 
     @property
     def custom_executors(self) -> Dict[str, Callable[[Dict[str, Any]], Any]]:
@@ -616,15 +622,20 @@ class ToolExecutor:
 
             if hasattr(store, "search_lexical"):
                 search_fn = store.search_lexical
+            elif hasattr(store, "search_memories"):
+                search_fn = store.search_memories
             elif hasattr(store, "search"):
                 search_fn = store.search
             else:
                 search_fn = None
 
             if search_fn is not None:
-                res = search_fn(query)
-                matches = await res if hasattr(res, "__await__") else res
-                return matches
+                try:
+                    res = search_fn(query)
+                    matches = await res if hasattr(res, "__await__") else res
+                    return matches
+                except Exception as exc:
+                    return f"Error searching local history: {exc}"
             return "Local memory store does not support search."
 
         if tool_name == "focus_application":
@@ -750,6 +761,8 @@ class ToolExecutor:
 
 class ExecutionFirewall:
     """Central Security Firewall orchestrating capability validation, path authorization, tiered human approval, process sandboxing, and HMAC audit chaining."""
+
+    memory_store: Optional[Any] = None
 
     def __init__(
         self,
@@ -944,10 +957,20 @@ class ExecutionFirewall:
                     if text and target_lower in text.lower():
                         matched_hwnd = hwnd
                         matched_title = text
-            win32gui.EnumWindows(_enum_win32gui, None)
+                        return False
+                return True
+
+            try:
+                win32gui.EnumWindows(_enum_win32gui, None)
+            except Exception:
+                pass
+
             if matched_hwnd:
-                win32gui.ShowWindow(matched_hwnd, 9)  # SW_RESTORE
-                win32gui.SetForegroundWindow(matched_hwnd)
+                try:
+                    win32gui.ShowWindow(matched_hwnd, 9)  # SW_RESTORE
+                    win32gui.SetForegroundWindow(matched_hwnd)
+                except Exception:
+                    pass
                 return f"Application window '{matched_title}' focused successfully."
         except ImportError:
             pass
@@ -970,23 +993,18 @@ class ExecutionFirewall:
                         if target_lower in buff.value.lower():
                             matched_hwnd = hwnd
                             matched_title = buff.value
+                            return False
                 return True
 
             cb = WNDENUMPROC(_enum_ctypes)
             user32.EnumWindows(cb, 0)
 
-            if matched_hwnd is None:
+            if matched_hwnd is not None:
                 try:
-                    hdesk = user32.OpenDesktopW("Default", 0, False, 0x01FF)
-                    if hdesk:
-                        user32.EnumDesktopWindows(hdesk, cb, 0)
-                        user32.CloseDesktop(hdesk)
+                    user32.ShowWindow(matched_hwnd, 9)  # SW_RESTORE
+                    user32.SetForegroundWindow(matched_hwnd)
                 except Exception:
                     pass
-
-            if matched_hwnd is not None:
-                user32.ShowWindow(matched_hwnd, 9)  # SW_RESTORE
-                user32.SetForegroundWindow(matched_hwnd)
                 return f"Application window '{matched_title}' focused successfully."
         except Exception as exc:
             return f"Error focusing application window: {exc}"

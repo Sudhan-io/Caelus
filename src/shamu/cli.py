@@ -18,10 +18,13 @@ from shamu.gateway.ollama_provider import OllamaProvider
 from shamu.gateway.openrouter_provider import OpenRouterProvider
 from shamu.gateway.router import ModelGateway, RoutingPolicy
 from shamu.speech.pipeline import VoicePipeline
+from shamu.speech.sentence_splitter import SentenceSplitter
 from shamu.security.firewall import ExecutionFirewall
 from shamu.security.approval_manager import ApprovalManager, ApprovalRequest, ApprovalResponse
 from shamu.security.audit import AuditLogger
 from shamu.memory.sqlite_store import SQLiteMemoryStore
+from shamu.memory.embedding import EmbeddingEngine
+from shamu.memory.hybrid import HybridRetriever, format_retrieved_context
 from shamu.memory.context_compactor import ContextCompactor
 from shamu.agent.orchestrator import (
     AgentOrchestrator,
@@ -29,6 +32,7 @@ from shamu.agent.orchestrator import (
     TokenChunk,
     ToolExecuted,
     ToolRequested,
+    TurnReset,
     is_complete_json_object,
 )
 
@@ -78,12 +82,25 @@ class ShamuREPL:
         firewall: Optional[ExecutionFirewall] = None,
         compactor: Optional[ContextCompactor] = None,
         orchestrator: Optional[AgentOrchestrator] = None,
+        memory_store: Optional[SQLiteMemoryStore] = None,
+        retriever: Optional[HybridRetriever] = None,
+        session_id: str = "default",
     ):
         self.gateway = gateway
         self.console = console
         self.voice_mode = voice_mode
+        self.session_id = session_id
+        self.retriever = retriever
+        self.memory_store = memory_store or (getattr(retriever, "store", None))
+        self.firewall = firewall or ExecutionFirewall(approval_manager=ApprovalManager(), memory_store=self.memory_store)
+        try:
+            if getattr(self.firewall, "memory_store", None) is None and self.memory_store is not None:
+                self.firewall.memory_store = self.memory_store
+                if hasattr(self.firewall, "executor") and self.firewall.executor:
+                    self.firewall.executor.memory_store = self.memory_store
+        except Exception:
+            pass
         self.voice_pipeline = VoicePipeline(gateway=self.gateway) if voice_mode else None
-        self.firewall = firewall or ExecutionFirewall(approval_manager=ApprovalManager())
         self.compactor = compactor
         self.orchestrator = orchestrator or AgentOrchestrator(
             gateway=self.gateway,
@@ -91,6 +108,13 @@ class ShamuREPL:
             compactor=self.compactor,
         )
         self.history: List[ChatMessage] = []
+        if self.memory_store:
+            try:
+                saved = self.memory_store._sync_load_session(self.session_id)
+                if saved:
+                    self.history = list(saved)
+            except Exception:
+                pass
         self._setup_approval_handler()
 
     def _setup_approval_handler(self):
@@ -185,25 +209,86 @@ class ShamuREPL:
         self.console.print("\n[bold cyan]SHAMU:[/bold cyan] ", end="")
 
         try:
-            if self.voice_mode and self.voice_pipeline:
-                async for chunk_text in self.voice_pipeline.run_voice_turn(prompt=user_input, history=self.history):
-                    self.console.print(chunk_text, end="", highlight=False)
-            else:
-                self.history.append(ChatMessage(role=Role.USER, content=user_input))
-                self.orchestrator.gateway = self.gateway
-                self.orchestrator.firewall = self.firewall
-                self.orchestrator.compactor = self.compactor
+            # 1. Retrieve relevant memories via HybridRetriever
+            if self.retriever:
+                try:
+                    if hasattr(self.retriever, "hybrid_retrieve") and not hasattr(self.retriever, "_is_canonical_retriever"):
+                        memories = await self.retriever.hybrid_retrieve(user_input, top_k=3)
+                    elif hasattr(self.retriever, "retrieve"):
+                        memories = await self.retriever.retrieve(user_input, limit=3)
+                    else:
+                        memories = []
+                    if memories:
+                        context_str = format_retrieved_context(memories)
+                        if self.history and self.history[0].role == Role.SYSTEM:
+                            base_prompt = self.history[0].content or ""
+                            if "<retrieved_context" in base_prompt:
+                                base_prompt = base_prompt.split("<retrieved_context")[0].rstrip()
+                            elif "### Retrieved Relevant Knowledge & Context:" in base_prompt:
+                                base_prompt = base_prompt.split("### Retrieved Relevant Knowledge & Context:")[0].rstrip()
+                            if base_prompt:
+                                self.history[0].content = f"{base_prompt}\n\n{context_str}"
+                            else:
+                                self.history[0].content = context_str
+                        else:
+                            self.history.insert(0, ChatMessage(role=Role.SYSTEM, content=context_str))
+                except Exception:
+                    pass
 
-                async for event in self.orchestrator.run_turn(self.history):
-                    if isinstance(event, TokenChunk):
-                        self.console.print(event.text, end="", highlight=False)
-                    elif isinstance(event, ToolRequested):
-                        self.console.print(f"\n[dim cyan]⚡ Executing {event.tool_call.name}...[/dim cyan]")
-                    elif isinstance(event, ToolExecuted):
-                        if event.is_error:
-                            self.console.print(f"[dim red]✗ {event.result}[/dim red]")
-                        elif not event.is_cached:
-                            self.console.print(f"[dim green]✓ {event.tool_call.name} completed[/dim green]")
+            self.history.append(ChatMessage(role=Role.USER, content=user_input))
+            self.orchestrator.gateway = self.gateway
+            self.orchestrator.firewall = self.firewall
+            self.orchestrator.compactor = self.compactor
+
+            splitter = SentenceSplitter(min_clause_words=4) if (self.voice_mode and self.voice_pipeline) else None
+
+            async for event in self.orchestrator.run_turn(self.history):
+                if isinstance(event, TurnReset):
+                    if self.voice_pipeline:
+                        try:
+                            await self.voice_pipeline.stop_playback()
+                        except Exception:
+                            pass
+                    if splitter:
+                        splitter = SentenceSplitter(min_clause_words=4)
+                elif isinstance(event, TokenChunk):
+                    self.console.print(event.text, end="", highlight=False)
+                    if self.voice_mode and self.voice_pipeline and splitter and hasattr(self.voice_pipeline, "tts"):
+                        sentences = splitter.feed(event.text)
+                        for sentence in sentences:
+                            try:
+                                async for audio_chunk in self.voice_pipeline.tts.synthesize_stream(sentence):
+                                    if audio_chunk:
+                                        await self.voice_pipeline.enqueue_audio(audio_chunk)
+                            except Exception:
+                                pass
+                elif isinstance(event, ToolRequested):
+                    self.console.print(f"\n[dim cyan]⚡ Executing {event.tool_call.name}...[/dim cyan]")
+                elif isinstance(event, ToolExecuted):
+                    if event.is_error:
+                        self.console.print(f"[dim red]✗ {event.result}[/dim red]")
+                    elif not event.is_cached:
+                        self.console.print(f"[dim green]✓ {event.tool_call.name} completed[/dim green]")
+                elif isinstance(event, StatusUpdate):
+                    pass
+
+            if self.voice_mode and self.voice_pipeline and splitter and hasattr(self.voice_pipeline, "tts"):
+                flushed = splitter.flush()
+                for sentence in flushed:
+                    try:
+                        async for audio_chunk in self.voice_pipeline.tts.synthesize_stream(sentence):
+                            if audio_chunk:
+                                await self.voice_pipeline.enqueue_audio(audio_chunk)
+                    except Exception:
+                        pass
+                await self.voice_pipeline.wait_for_playback()
+
+            if self.memory_store:
+                try:
+                    await self.memory_store.save_session(self.session_id, self.history)
+                except Exception:
+                    pass
+
             self.console.print()
 
         except KeyboardInterrupt:
@@ -242,6 +327,11 @@ class ShamuREPL:
 
         if verb == "/clear":
             self.history.clear()
+            if self.memory_store:
+                try:
+                    self.memory_store._sync_clear_session(self.session_id)
+                except Exception:
+                    pass
             self.console.print("[green]Conversation history cleared.[/green]")
             return False
 
@@ -349,18 +439,44 @@ async def async_main(args: Optional[argparse.Namespace] = None):
         on_fallback=lambda msg, exc: console.print(f"[yellow]{msg}[/yellow]"),
     )
 
-    firewall = ExecutionFirewall(approval_manager=ApprovalManager())
+    memory_store: Optional[SQLiteMemoryStore] = None
+    embedding_engine: Optional[EmbeddingEngine] = None
+    retriever: Optional[HybridRetriever] = None
+    compactor: Optional[ContextCompactor] = None
 
     try:
-        memory_store = SQLiteMemoryStore(config=cfg.memory)
-        compactor = ContextCompactor(store=memory_store, config=cfg.memory)
+        if getattr(cfg, "memory", None):
+            memory_store = SQLiteMemoryStore(config=cfg.memory)
+            compactor = ContextCompactor(store=memory_store, config=cfg.memory)
+            embedding_engine = EmbeddingEngine(config=cfg.memory)
+            retriever = HybridRetriever(
+                store=memory_store,
+                embedding_engine=embedding_engine,
+                config=cfg.memory,
+            )
     except Exception:
-        compactor = None
+        pass
+
+    firewall = ExecutionFirewall(approval_manager=ApprovalManager(), memory_store=memory_store)
 
     if args.prompt:
         # Non-interactive single prompt execution with multi-turn tool support
         try:
-            history: List[ChatMessage] = [ChatMessage(role=Role.USER, content=args.prompt)]
+            history: List[ChatMessage] = []
+            if retriever:
+                try:
+                    if hasattr(retriever, "hybrid_retrieve") and not hasattr(retriever, "_is_canonical_retriever"):
+                        memories = await retriever.hybrid_retrieve(args.prompt, top_k=3)
+                    elif hasattr(retriever, "retrieve"):
+                        memories = await retriever.retrieve(args.prompt, limit=3)
+                    else:
+                        memories = []
+                    if memories:
+                        context_str = format_retrieved_context(memories)
+                        history.append(ChatMessage(role=Role.SYSTEM, content=context_str))
+                except Exception:
+                    pass
+            history.append(ChatMessage(role=Role.USER, content=args.prompt))
             orchestrator = AgentOrchestrator(
                 gateway=gateway,
                 firewall=firewall,
@@ -389,6 +505,8 @@ async def async_main(args: Optional[argparse.Namespace] = None):
         voice_mode=args.voice,
         firewall=firewall,
         compactor=compactor,
+        memory_store=memory_store,
+        retriever=retriever,
     )
     await repl.run()
 

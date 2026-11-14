@@ -200,10 +200,27 @@ class MainWindow(QMainWindow):
         self.bridge.ptt_clicked.emit()
 
     def add_user_message(self, text: str):
+        if text.strip() == "/clear":
+            self.clear_messages()
+            return
         card = ChatCard(text, is_user=True, parent=self.chat_container)
         # Insert before bottom stretch
         self.chat_layout.insertWidget(self.chat_layout.count() - 1, card)
         self._scroll_to_bottom()
+
+    def add_assistant_message(self, text: str):
+        card = ChatCard(text, is_user=False, parent=self.chat_container)
+        # Insert before bottom stretch
+        self.chat_layout.insertWidget(self.chat_layout.count() - 1, card)
+        self._scroll_to_bottom()
+
+    def clear_messages(self):
+        """Removes all chat cards from the conversation view."""
+        while self.chat_layout.count() > 1:
+            item = self.chat_layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
 
     def start_assistant_turn(self):
         self.current_assistant_card = ChatCard("", is_user=False, parent=self.chat_container)
