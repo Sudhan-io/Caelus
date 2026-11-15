@@ -47,6 +47,11 @@ assets_dir = project_dir / "assets"
 if assets_dir.exists():
     datas.append((str(assets_dir), "assets"))
 
+# Desktop companion WebEngine assets (HTML/JS/CSS/SFX)
+desktop_web_dir = Path(src_dir) / "shamu" / "desktop" / "web"
+if desktop_web_dir.exists():
+    datas.append((str(desktop_web_dir), "shamu/desktop/web"))
+
 # Deduplicate datas
 datas = list({(str(src), dst): (src, dst) for src, dst in datas}.values())
 

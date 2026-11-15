@@ -348,12 +348,6 @@ class AgentWorker(QThread):
                 self.last_retrieval_error = str(e)
                 logger.warning("Memory retrieval failed during chat turn: %s", e)
 
-        if not any(m.role == Role.SYSTEM for m in self.history):
-            self.history.insert(0, ChatMessage(
-                role=Role.SYSTEM,
-                content="You are S.H.A.M.U., a personal AI companion. Provide direct, helpful, and concise answers."
-            ))
-
         user_content = assemble_user_message_content(user_text, memories)
         self.history.append(ChatMessage(role=Role.USER, content=user_content))
 
@@ -724,9 +718,12 @@ class ShamuApp:
         self._setup_approval_handler()
 
         self.tray = ShamuTrayIcon(
-            on_toggle_window=self.toggle_window,
+            on_toggle_window=self.toggle_companion if self.use_companion else self.toggle_window,
             on_ptt=self.on_ptt_triggered,
             on_quit=self.quit,
+            on_toggle_ask_bar=self.on_ptt_triggered if self.use_companion else None,
+            on_toggle_workspace=self.drawer.toggle_drawer if self.drawer else None,
+            on_open_settings=self.drawer.open_settings if self.drawer else None,
         )
 
         self.hotkey = GlobalHotkeyListener(bridge=self.bridge)

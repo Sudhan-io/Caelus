@@ -90,6 +90,11 @@
         case 'workspace.toggle':
           workspace.toggle();
           break;
+        case 'workspace.open_settings':
+          workspace.show();
+          workspace.switchTab('settings');
+          setHot(true);
+          break;
         case 'askbar.toggle':
           if (askBar.isOpen) {
             askBar.hide();
@@ -141,15 +146,25 @@
     askBar.setCursor(e.clientX, e.clientY);
   });
 
+  let orbDownX = 0;
+  let orbDownY = 0;
+
   window.addEventListener('mousedown', (e) => {
     if (orb.hitTest(e.clientX, e.clientY)) {
+      orbDownX = e.clientX;
+      orbDownY = e.clientY;
       orb.startDrag(e.clientX, e.clientY);
     }
   });
 
-  window.addEventListener('mouseup', () => {
+  window.addEventListener('mouseup', (e) => {
     if (orb.isDragging) {
+      const moved = Math.hypot(e.clientX - orbDownX, e.clientY - orbDownY);
       orb.stopDrag();
+      // Single click on orb (< 6px movement) opens the Ask Bar
+      if (moved < 6 && orb.hitTest(e.clientX, e.clientY)) {
+        askBar.toggle(orb.x, orb.y);
+      }
     }
   });
 

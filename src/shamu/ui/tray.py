@@ -39,16 +39,18 @@ class ShamuTrayIcon(QSystemTrayIcon):
         on_quit: Callable[[], None],
         on_toggle_ask_bar: Optional[Callable[[], None]] = None,
         on_toggle_workspace: Optional[Callable[[], None]] = None,
+        on_open_settings: Optional[Callable[[], None]] = None,
         parent=None,
     ):
         super().__init__(create_default_icon(), parent)
-        self.setToolTip("SHAMU Desktop Assistant (Active — Ctrl+Space to Ask)")
+        self.setToolTip("S.H.A.M.U. Desktop Companion (Active — Ctrl+Space to Ask)")
 
         self.on_toggle_window = on_toggle_window
         self.on_ptt = on_ptt
         self.on_quit = on_quit
         self.on_toggle_ask_bar = on_toggle_ask_bar
         self.on_toggle_workspace = on_toggle_workspace
+        self.on_open_settings = on_open_settings
 
         self._init_menu()
         self.activated.connect(self._on_activated)
@@ -80,22 +82,31 @@ class ShamuTrayIcon(QSystemTrayIcon):
             }
         """)
 
+        # 1. Primary Action: Reveal / Toggle Floating Companion
+        show_act = menu.addAction("Open Companion")
+        show_act.triggered.connect(self.on_toggle_window)
+
+        # 2. Ask Bar shortcut
         ask_act = menu.addAction("Open Ask Bar (Ctrl+Space)")
         ask_act.triggered.connect(self._trigger_ask_bar)
 
+        # 3. Workspace
         if self.on_toggle_workspace:
             ws_act = menu.addAction("Toggle Workspace")
             ws_act.triggered.connect(self.on_toggle_workspace)
 
-        show_act = menu.addAction("Show / Hide Companion")
-        show_act.triggered.connect(self.on_toggle_window)
+        # 4. Settings
+        if self.on_open_settings:
+            settings_act = menu.addAction("Settings")
+            settings_act.triggered.connect(self.on_open_settings)
 
+        # 5. Push to talk
         ptt_act = menu.addAction("Push to Talk (Mic)")
         ptt_act.triggered.connect(self.on_ptt)
 
         menu.addSeparator()
 
-        quit_act = menu.addAction("Quit SHAMU")
+        quit_act = menu.addAction("Exit SHAMU")
         quit_act.triggered.connect(self.on_quit)
 
         self.setContextMenu(menu)
@@ -107,6 +118,7 @@ class ShamuTrayIcon(QSystemTrayIcon):
             self.on_toggle_window()
 
     def _on_activated(self, reason):
+        # Single-click or double-click on tray icon reveals the floating companion
         if reason in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick):
-            self._trigger_ask_bar()
+            self.on_toggle_window()
 

@@ -45,6 +45,14 @@
 
     switchTab(tabId) {
       this.activeTab = tabId;
+      const tabs = document.querySelectorAll('.ws-tab');
+      tabs.forEach((t) => {
+        if (t.getAttribute('data-tab') === tabId) {
+          t.classList.add('active');
+        } else {
+          t.classList.remove('active');
+        }
+      });
       const panes = document.querySelectorAll('.ws-pane');
       panes.forEach((p) => {
         if (p.id === `pane-${tabId}`) {

@@ -87,11 +87,12 @@ class ShamuDesktopShell(QObject):
 
         # 6. Windows System Tray
         self.tray = ShamuTrayIcon(
-            on_toggle_window=self.toggle_visibility,
+            on_toggle_window=self.reveal_companion,
             on_ptt=self._on_tray_ptt,
             on_quit=self.quit,
             on_toggle_ask_bar=self.toggle_ask_bar,
             on_toggle_workspace=self.toggle_workspace,
+            on_open_settings=self.open_settings,
             parent=self.overlay_view,
         )
         self._init_tray()
@@ -114,8 +115,7 @@ class ShamuDesktopShell(QObject):
         view.setWindowFlags(
             Qt.FramelessWindowHint |
             Qt.WindowStaysOnTopHint |
-            Qt.Tool |
-            Qt.SubWindow
+            Qt.Tool
         )
         view.setAttribute(Qt.WA_TranslucentBackground, True)
         view.setAttribute(Qt.WA_ShowWithoutActivating, True)
@@ -220,6 +220,29 @@ class ShamuDesktopShell(QObject):
         modal.activateWindow()
 
     # ------------------ Public Controls ------------------
+
+    @Slot()
+    def reveal_companion(self) -> None:
+        """Ensures the floating companion overlay is visible and active on desktop."""
+        if not self.overlay_view.isVisible():
+            self.overlay_view.show()
+            self._apply_win32_attributes()
+        self.overlay_view.raise_()
+        self.overlay_view.activateWindow()
+        hwnd = int(self.overlay_view.winId())
+        try:
+            import ctypes
+            user32 = getattr(ctypes, "windll", None).user32 if hasattr(ctypes, "windll") else None
+            if user32 and hasattr(user32, "SetForegroundWindow"):
+                user32.SetForegroundWindow(hwnd)
+        except Exception as e:
+            logger.debug("SetForegroundWindow call failed: %s", e)
+
+    @Slot()
+    def open_settings(self) -> None:
+        """Opens the expanded workspace drawer directly to the Settings tab."""
+        self.reveal_companion()
+        self.ipc.emit_event("workspace.open_settings", {})
 
     @Slot()
     def toggle_ask_bar(self) -> None:
