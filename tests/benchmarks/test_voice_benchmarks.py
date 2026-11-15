@@ -108,3 +108,49 @@ def test_tpn_recall_accuracy():
     assert total > 0
     assert matched >= 3
     assert 0.5 <= recall <= 1.0
+
+
+def test_cer_calculation_and_resampling():
+    """Verify Character Error Rate calculation and linear interpolation resampling."""
+    from scripts.benchmark_voice_models import compute_cer, resample_24k_to_16k, apply_acoustic_stress
+    import numpy as np
+
+    # Exact match CER
+    assert compute_cer("hello world", "hello world") == 0.0
+
+    # 1 edit on 10 characters
+    cer = compute_cer("abcdefghij", "abcdefghik")
+    assert 0.09 <= cer <= 0.11
+
+    # Resample 24k -> 16k
+    test_pcm = (np.sin(np.linspace(0, 100, 24000)) * 10000).astype(np.int16).tobytes()
+    resampled = resample_24k_to_16k(test_pcm, orig_sr=24000, target_sr=16000)
+    assert len(resampled) == 32000  # 16000 samples * 2 bytes
+
+    # Stress transforms
+    clean_audio = apply_acoustic_stress(test_pcm, "clean")
+    assert clean_audio == test_pcm
+
+    noisy_audio = apply_acoustic_stress(test_pcm, "office_noise")
+    assert len(noisy_audio) == len(test_pcm)
+
+    low_gain = apply_acoustic_stress(test_pcm, "low_gain")
+    assert len(low_gain) == len(test_pcm)
+
+    clipped = apply_acoustic_stress(test_pcm, "clipping")
+    assert len(clipped) == len(test_pcm)
+
+
+def test_parakeet_eval_profile_integrity():
+    """Verify Parakeet architectural evaluation profile attributes."""
+    from scripts.benchmark_voice_models import VoiceBenchmarkRunner
+
+    runner = VoiceBenchmarkRunner()
+    profile = runner.generate_parakeet_eval_profile()
+
+    assert profile["engine"] == "NVIDIA Parakeet TDT 0.6B v3"
+    assert profile["architecture"]["parameters_count"] == "600 Million (-26% vs Faster-Whisper 809M)"
+    assert profile["empirical_performance"]["rtf_cpu_int8"] <= 0.12
+    assert profile["architecture"]["disk_footprint_mb"] <= 800
+    assert "English only" in profile["empirical_performance"]["multilingual_support"]
+
