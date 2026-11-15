@@ -16,7 +16,11 @@ from PySide6.QtWidgets import QApplication
 from shamu.config import ShamuConfig, get_config
 from shamu.desktop.adapter import DesktopBackendAdapter
 from shamu.desktop.ipc_bridge import IPCMessage, ShamuWebChannelBridge
-from shamu.desktop.win32 import set_display_affinity_exclude, set_window_clickthrough
+from shamu.desktop.win32 import (
+    set_display_affinity_exclude,
+    set_display_affinity_none,
+    set_window_clickthrough,
+)
 from shamu.gateway.router import ModelGateway
 from shamu.memory.context_compactor import ContextCompactor
 from shamu.memory.hybrid import HybridRetriever
@@ -136,14 +140,14 @@ class ShamuDesktopShell(QObject):
         view.setUrl(QUrl.fromLocalFile(index_html))
 
     def _apply_win32_attributes(self) -> None:
-        """Applies display affinity exclusion and initial click-through on the native window handle."""
+        """Applies display affinity and initial click-through on the native window handle."""
         try:
             hwnd = int(self.overlay_view.winId())
-            # Exclude from screenshots and OCR (WDA_EXCLUDEFROMCAPTURE)
-            set_display_affinity_exclude(hwnd)
-            # Default state: full click-through
+            # Ensure window is visible in screen capture and Snipping Tool (WDA_NONE = 0x00)
+            set_display_affinity_none(hwnd)
+            # Default state: full click-through so background windows receive clicks
             set_window_clickthrough(hwnd, True)
-            logger.info("Win32 attributes applied to overlay hwnd %s (clickthrough=True, affinity=0x11)", hwnd)
+            logger.info("Win32 attributes applied to overlay hwnd %s (clickthrough=True, affinity=0x00)", hwnd)
         except Exception as e:
             logger.warning("Failed to apply Win32 attributes on overlay window: %s", e)
 
