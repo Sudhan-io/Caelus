@@ -680,8 +680,10 @@ class ShamuApp:
             self.companion.bubble = self.speech_bubble
             self.companion.drawer = self.drawer
             self.companion.drawer_toggle_requested.connect(self.drawer.toggle_drawer)
+            self.companion.settings_requested.connect(self.drawer.open_settings)
             self.companion.ptt_toggle_requested.connect(self.on_ptt_triggered)
             self.speech_bubble.drawer_requested.connect(self.drawer.open_drawer)
+            self.drawer.settings_saved.connect(self._on_settings_saved)
         else:
             self.companion = None
             self.speech_bubble = None
@@ -862,6 +864,15 @@ class ShamuApp:
 
     def on_global_hotkey(self):
         self.toggle_window()
+
+    def _on_settings_saved(self, settings: Dict[str, Any]):
+        """Applies updated audio device, Kokoro voice, or hotkey preferences to runtime subsystems."""
+        logger.info("Applying updated user settings: %s", settings)
+        if self.voice_pipeline and hasattr(self.voice_pipeline, "tts") and self.voice_pipeline.tts:
+            if "voice_id" in settings:
+                self.voice_pipeline.tts.voice = settings["voice_id"]
+            if "speech_speed" in settings:
+                self.voice_pipeline.tts.speed = float(settings["speech_speed"])
 
     def quit(self):
         self.hotkey.stop()

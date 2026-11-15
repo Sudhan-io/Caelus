@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 from shamu.ui.theme import FLUENT_DARK_THEME
 from shamu.ui.bridge import UIBridge, CompanionState
 from shamu.ui.window import ChatCard, TaskPlanCard, TaskReportCard
+from shamu.ui.settings_card import CompanionSettingsWidget
 
 
 class CompanionWorkspaceDrawer(QWidget):
@@ -30,10 +31,12 @@ class CompanionWorkspaceDrawer(QWidget):
     - Live voice transcription indicator
     - Command entry field (/plan <objective> or natural prompt)
     - PTT and Send triggers
+    - Audio device & Kokoro neural voice settings panel
     - Smooth slide-out / slide-in animation from screen edge
     """
     closed = Signal()
     opened = Signal()
+    settings_saved = Signal(dict)
 
     def __init__(self, bridge: Optional[UIBridge] = None, width: int = 440, parent=None):
         super().__init__(parent)
@@ -75,6 +78,13 @@ class CompanionWorkspaceDrawer(QWidget):
         self.status_pill.setObjectName("StatusPill")
         header.addWidget(self.status_pill)
 
+        self.settings_btn = QPushButton("⚙", self)
+        self.settings_btn.setFixedSize(28, 24)
+        self.settings_btn.setToolTip("Audio & Voice Settings")
+        self.settings_btn.setAccessibleName("Toggle Settings Panel")
+        self.settings_btn.clicked.connect(self.toggle_settings)
+        header.addWidget(self.settings_btn)
+
         self.pin_btn = QPushButton("📌", self)
         self.pin_btn.setCheckable(True)
         self.pin_btn.setFixedSize(28, 24)
@@ -89,6 +99,13 @@ class CompanionWorkspaceDrawer(QWidget):
         header.addWidget(self.collapse_btn)
 
         main_layout.addLayout(header)
+
+        # Settings Panel (toggled via settings button)
+        self.settings_widget = CompanionSettingsWidget(self)
+        self.settings_widget.closed.connect(self.close_settings)
+        self.settings_widget.settings_saved.connect(self.settings_saved.emit)
+        self.settings_widget.hide()
+        main_layout.addWidget(self.settings_widget, stretch=1)
 
         # Chat / Task History Scroll Area
         self.scroll_area = QScrollArea(self)
@@ -115,26 +132,32 @@ class CompanionWorkspaceDrawer(QWidget):
         self.live_transcript_label.setVisible(False)
         main_layout.addWidget(self.live_transcript_label)
 
-        # Bottom Input Row
+        # Bottom Input Container
+        self.input_container = QWidget(self)
+        input_container_layout = QVBoxLayout(self.input_container)
+        input_container_layout.setContentsMargins(0, 0, 0, 0)
+        input_container_layout.setSpacing(0)
+
         input_row = QHBoxLayout()
-        self.input_field = QLineEdit(self)
+        self.input_field = QLineEdit(self.input_container)
         self.input_field.setPlaceholderText("Message SHAMU or /plan <objective>...")
         self.input_field.returnPressed.connect(self._on_send)
         input_row.addWidget(self.input_field, stretch=1)
 
-        self.ptt_btn = QPushButton("🎤", self)
+        self.ptt_btn = QPushButton("🎤", self.input_container)
         self.ptt_btn.setObjectName("PTTButton")
         self.ptt_btn.setFixedSize(36, 36)
         self.ptt_btn.setToolTip("Push to Talk")
         self.ptt_btn.clicked.connect(self._on_ptt)
         input_row.addWidget(self.ptt_btn)
 
-        self.send_btn = QPushButton("Send", self)
+        self.send_btn = QPushButton("Send", self.input_container)
         self.send_btn.setFixedHeight(36)
         self.send_btn.clicked.connect(self._on_send)
         input_row.addWidget(self.send_btn)
 
-        main_layout.addLayout(input_row)
+        input_container_layout.addLayout(input_row)
+        main_layout.addWidget(self.input_container)
 
     def _init_animation(self):
         self.anim = QPropertyAnimation(self, b"geometry")
@@ -277,6 +300,28 @@ class CompanionWorkspaceDrawer(QWidget):
         else:
             self.expand()
         return self.is_expanded()
+
+    def open_settings(self):
+        """Opens drawer and reveals the settings panel."""
+        if not self._is_open or not self.isVisible():
+            self.open_drawer()
+        self.scroll_area.hide()
+        self.live_transcript_label.hide()
+        self.input_container.hide()
+        self.settings_widget.show()
+
+    def close_settings(self):
+        """Hides settings panel and restores conversation view."""
+        self.settings_widget.hide()
+        self.scroll_area.show()
+        self.input_container.show()
+
+    def toggle_settings(self):
+        """Toggles between conversation view and settings panel."""
+        if self.settings_widget.isVisible():
+            self.close_settings()
+        else:
+            self.open_settings()
 
     def _toggle_always_on_top(self, checked: bool):
         flags = self.windowFlags()

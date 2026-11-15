@@ -35,6 +35,7 @@ class CompanionWindow(QWidget):
     """
     drawer_toggle_requested = Signal()
     ptt_toggle_requested = Signal()
+    settings_requested = Signal()
 
     def __init__(
         self,
@@ -207,6 +208,9 @@ class CompanionWindow(QWidget):
 
         act_drawer = menu.addAction("📂 Open Workspace Drawer")
         act_drawer.triggered.connect(self.drawer_toggle_requested.emit)
+
+        act_settings = menu.addAction("⚙ Audio & Voice Settings")
+        act_settings.triggered.connect(self.settings_requested.emit)
 
         act_ptt = menu.addAction("🎤 Push to Talk")
         act_ptt.triggered.connect(self.ptt_toggle_requested.emit)
