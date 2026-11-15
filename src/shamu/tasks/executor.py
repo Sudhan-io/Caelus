@@ -197,8 +197,10 @@ async def ingest_task_execution_report(
     memory_store: Any,
     plan: Optional[TaskPlan] = None,
     embedding_engine: Optional[Any] = None,
+    deduplicate: bool = True,
+    similarity_threshold: float = 0.92,
 ) -> str:
-    """Ingests a task report into SQLiteMemoryStore with FastEmbed vector embedding."""
+    """Ingests a task report into SQLiteMemoryStore with FastEmbed vector embedding and vector deduplication."""
     record = format_task_episodic_memory(report, plan)
 
     embedding = None
@@ -213,11 +215,22 @@ async def ingest_task_execution_report(
             embedding = None
 
     if hasattr(memory_store, "store"):
-        await memory_store.store(record, embedding=embedding)
+        try:
+            stored_id = await memory_store.store(
+                record,
+                embedding=embedding,
+                deduplicate=deduplicate,
+                similarity_threshold=similarity_threshold,
+            )
+            return stored_id
+        except TypeError:
+            await memory_store.store(record, embedding=embedding)
+            return record.id
     elif hasattr(memory_store, "save"):
         res = memory_store.save(record)
         if inspect.isawaitable(res):
             await res
+        return record.id
     return record.id
 
 

@@ -1,3 +1,6 @@
-"""Compatibility shim for shamu.memory.sqlite -> shamu.memory.sqlite_store."""
+"""SQLite Memory Store module alias for shamu.memory.sqlite."""
 
-from shamu.memory.sqlite_store import *  # noqa: F401, F403
+from shamu.memory.sqlite_store import *
+from shamu.memory.sqlite_store import SQLiteMemoryStore
+
+__all__ = ["SQLiteMemoryStore"]
