@@ -588,7 +588,10 @@ class AgentWorker(QThread):
     def stop(self):
         if self._loop and self._loop.is_running():
             asyncio.run_coroutine_threadsafe(self._queue.put(None), self._loop)
-        self.wait(1000)
+        self.wait(1500)
+        if self.isRunning():
+            self.terminate()
+            self.wait(500)
 
 
 class ShamuApp:
@@ -866,6 +869,12 @@ class ShamuApp:
     def quit(self):
         self.hotkey.stop()
         self.worker.stop()
+        if self.voice_pipeline is not None:
+            try:
+                if hasattr(self.voice_pipeline, "capture") and hasattr(self.voice_pipeline.capture, "cancel"):
+                    self.voice_pipeline.capture.cancel()
+            except Exception:
+                pass
         if self.companion is not None:
             try:
                 self.companion.close()
