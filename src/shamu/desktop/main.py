@@ -48,6 +48,30 @@ def create_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def resolve_installed_ollama_model(ollama_url: str, preferred_model: str) -> str:
+    """Checks Ollama for available models and returns the best match."""
+    try:
+        import urllib.request
+        import json
+        req = urllib.request.Request(f"{ollama_url.rstrip('/')}/api/tags", headers={"User-Agent": "SHAMU-Desktop"})
+        with urllib.request.urlopen(req, timeout=1.5) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            models = [m.get("name") for m in data.get("models", []) if m.get("name")]
+            if preferred_model in models:
+                return preferred_model
+            for target in ["llama3.2:3b", "qwen3.5:4b", "llama3.2", "qwen2.5"]:
+                for m in models:
+                    if m == target or m.startswith(target):
+                        logger.info("Auto-selected installed Ollama model: %s (preferred was %s)", m, preferred_model)
+                        return m
+            if models:
+                logger.info("Using first available Ollama model: %s", models[0])
+                return models[0]
+    except Exception as e:
+        logger.debug("Ollama model auto-detection skipped: %s", e)
+    return preferred_model
+
+
 def main(argv: list[str] | None = None) -> int:
     """Synchronous desktop entry point."""
     parser = create_parser()
@@ -70,12 +94,16 @@ def main(argv: list[str] | None = None) -> int:
 
     logger.info("Initializing S.H.A.M.U. Desktop Companion...")
 
-    # 3. Model override if requested via CLI
-    if args.model:
-        cfg.local_model = args.model
-        logger.info("Local model overridden via CLI: %s", args.model)
     if args.ollama_url:
         cfg.ollama_url = args.ollama_url
+
+    # 3. Model selection & auto-detection
+    if args.model:
+        cfg.local_model = args.model
+        logger.info("Local model explicitly set via CLI: %s", args.model)
+    else:
+        cfg.local_model = resolve_installed_ollama_model(cfg.ollama_url, cfg.local_model)
+        logger.info("Active local model: %s", cfg.local_model)
 
     # 4. QApplication Lifecycle
     app = QApplication.instance()

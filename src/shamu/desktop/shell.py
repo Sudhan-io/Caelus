@@ -90,6 +90,8 @@ class ShamuDesktopShell(QObject):
             on_toggle_window=self.toggle_visibility,
             on_ptt=self._on_tray_ptt,
             on_quit=self.quit,
+            on_toggle_ask_bar=self.toggle_ask_bar,
+            on_toggle_workspace=self.toggle_workspace,
             parent=self.overlay_view,
         )
         self._init_tray()
@@ -152,9 +154,8 @@ class ShamuDesktopShell(QObject):
             logger.warning("Failed to apply Win32 attributes on overlay window: %s", e)
 
     def _init_hotkeys(self) -> None:
-        """Connect global hotkeys to PTT and toggle actions."""
-        self.hotkey_listener.toggle_triggered.connect(self.toggle_visibility)
-        self.hotkey_listener.hotkey_triggered.connect(self.toggle_visibility)
+        """Connect global hotkeys to PTT and Ask Bar toggle actions."""
+        self.hotkey_listener.ask_bar_triggered.connect(self.toggle_ask_bar)
         self.hotkey_listener.ptt_pressed.connect(lambda: self.ipc.postMessage(
             IPCMessage(topic="voice.ptt_press", type="command", source="shell").to_json()
         ))
@@ -219,6 +220,25 @@ class ShamuDesktopShell(QObject):
         modal.activateWindow()
 
     # ------------------ Public Controls ------------------
+
+    @Slot()
+    def toggle_ask_bar(self) -> None:
+        """Summons or toggles the Ask Bar, disabling click-through and focusing the input."""
+        if not self.overlay_view.isVisible():
+            self.overlay_view.show()
+            self._apply_win32_attributes()
+        hwnd = int(self.overlay_view.winId())
+        set_window_clickthrough(hwnd, False)
+        self.overlay_view.raise_()
+        self.overlay_view.activateWindow()
+        try:
+            import ctypes
+            user32 = getattr(ctypes, "windll", None).user32 if hasattr(ctypes, "windll") else None
+            if user32 and hasattr(user32, "SetForegroundWindow"):
+                user32.SetForegroundWindow(hwnd)
+        except Exception as e:
+            logger.debug("SetForegroundWindow call failed: %s", e)
+        self.ipc.emit_event("askbar.toggle", {})
 
     def toggle_visibility(self) -> None:
         """Toggles the visibility of the overlay window."""

@@ -74,11 +74,11 @@ def parse_hotkey_string(hotkey_str: str) -> Tuple[int, int]:
 class GlobalHotkeyListener(QThread):
     """Listens for global Windows hotkey triggers even when window is unfocused.
     
-    Supports both toggle triggers (e.g. Ctrl+Shift+Space) and dedicated Push-to-Talk
-    hotkeys (e.g. Ctrl+Space) with KeyDown and KeyUp tracking.
+    Supports Ask Bar activation (Ctrl+Space default) and Push-to-Talk (Ctrl+Shift+Space default).
     """
     hotkey_triggered = Signal()
     toggle_triggered = Signal()  # Semantic alias for window visibility toggle
+    ask_bar_triggered = Signal() # Dedicated signal to summon/toggle Ask Bar
     ptt_pressed = Signal()       # Push-to-talk KeyDown event
     ptt_released = Signal()      # Push-to-talk KeyUp event
     registration_failed = Signal(str)
@@ -86,10 +86,10 @@ class GlobalHotkeyListener(QThread):
     def __init__(
         self,
         hotkey_id: int = 1,
-        modifiers: int = (MOD_CONTROL | MOD_SHIFT),
+        modifiers: int = MOD_CONTROL,
         vk_code: int = VK_SPACE,
         ptt_hotkey_id: int = 2,
-        ptt_modifiers: int = MOD_CONTROL,
+        ptt_modifiers: int = (MOD_CONTROL | MOD_SHIFT),
         ptt_vk_code: int = VK_SPACE,
         enable_ptt: bool = True,
         bridge=None,
@@ -109,6 +109,7 @@ class GlobalHotkeyListener(QThread):
         self._ptt_active = False
         self.last_error: Optional[int] = None
         self.last_error_message: Optional[str] = None
+        self.registered_hotkey_str: str = "Ctrl+Space"
 
         # Connect registration failure signal to notify the user
         self.registration_failed.connect(self._on_registration_failed)
@@ -184,35 +185,50 @@ class GlobalHotkeyListener(QThread):
             self.registration_failed.emit("Win32 User32 not available for global hotkey registration.")
             return
 
-        # 1. Register visibility toggle hotkey
+        # 1. Register primary Ask Bar activation hotkey (Ctrl+Space default)
+        fallback_ok = False
         toggle_ok = self._register_hotkey_safely(self.hotkey_id, self.modifiers, self.vk_code)
-        if not toggle_ok:
-            err = ctypes.get_last_error()
-            if err == 0 and hasattr(ctypes, "GetLastError"):
-                err = ctypes.GetLastError()
+        if toggle_ok:
+            logger.info("Global hotkey %s successfully registered (ID=%d).", self.registered_hotkey_str, self.hotkey_id)
+        else:
+            err = ctypes.get_last_error() or (ctypes.GetLastError() if hasattr(ctypes, "GetLastError") else 0)
             self.last_error = err
-            err_desc = ""
-            try:
-                if err:
-                    err_desc = f": {ctypes.FormatError(err).strip()}"
-            except Exception:
-                pass
-            self.registration_failed.emit(
-                f"Global hotkey registration failed (Win32 error {err}{err_desc}). Hotkey may be reserved by another application."
+            err_desc = f": {ctypes.FormatError(err).strip()}" if err else ""
+            logger.warning(
+                "Primary global hotkey %s registration failed (Win32 error %d%s). Attempting fallback Alt+Space...",
+                self.registered_hotkey_str,
+                err,
+                err_desc,
             )
-            return
+            # Attempt fallback to Alt+Space
+            fallback_ok = self._register_hotkey_safely(self.hotkey_id, MOD_ALT, VK_SPACE)
+            if fallback_ok:
+                self.registered_hotkey_str = "Alt+Space"
+                logger.info("Fallback global hotkey Alt+Space registered successfully (ID=%d).", self.hotkey_id)
+            else:
+                fallback_err = ctypes.get_last_error() or (ctypes.GetLastError() if hasattr(ctypes, "GetLastError") else 0)
+                self.registration_failed.emit(
+                    f"Global hotkey registration failed for Ctrl+Space (error {err}) and Alt+Space (error {fallback_err}). "
+                    "Shortcuts may be held by another application (e.g. PowerToys, IME, or IDE)."
+                )
 
-        # 2. Register dedicated Push-to-Talk hotkey if enabled and distinct
-        ptt_ok = True
+        # 2. Register secondary Push-to-Talk hotkey if enabled and distinct
+        ptt_ok = False
         if self.enable_ptt and (self.ptt_hotkey_id != self.hotkey_id):
             ptt_ok = self._register_hotkey_safely(self.ptt_hotkey_id, self.ptt_modifiers, self.ptt_vk_code)
-            if not ptt_ok:
-                logger.warning(
-                    "Dedicated Push-to-Talk hotkey registration failed (ID=%d, mods=%d, vk=%d). Fallback to button PTT.",
+            if ptt_ok:
+                logger.info("Dedicated Push-to-Talk hotkey registered (ID=%d, mods=%d, vk=%d).", self.ptt_hotkey_id, self.ptt_modifiers, self.ptt_vk_code)
+            else:
+                logger.debug(
+                    "Dedicated Push-to-Talk hotkey registration skipped or unavailable (ID=%d). Fallback to button PTT.",
                     self.ptt_hotkey_id,
-                    self.ptt_modifiers,
-                    self.ptt_vk_code,
                 )
+
+        if not (toggle_ok or fallback_ok or (self.enable_ptt and ptt_ok)):
+            return
+
+        if user32 is None or not hasattr(user32, "PeekMessageW"):
+            return
 
         msg = wintypes.MSG()
         try:
@@ -221,6 +237,7 @@ class GlobalHotkeyListener(QThread):
                 while user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 1):  # PM_REMOVE
                     if msg.message == WM_HOTKEY:
                         if msg.wParam == self.hotkey_id:
+                            self.ask_bar_triggered.emit()
                             self.hotkey_triggered.emit()
                             self.toggle_triggered.emit()
                         elif self.enable_ptt and msg.wParam == self.ptt_hotkey_id:

@@ -945,12 +945,20 @@ class ShamuApp:
 
 
 def main():
-    try:
-        configure_centralized_logging()
-    except Exception:
-        pass
-    app = ShamuApp()
-    sys.exit(app.run())
+    if "--legacy" in sys.argv or "--classic" in sys.argv:
+        if "--legacy" in sys.argv:
+            sys.argv.remove("--legacy")
+        if "--classic" in sys.argv:
+            sys.argv.remove("--classic")
+        try:
+            configure_centralized_logging()
+        except Exception:
+            pass
+        app = ShamuApp()
+        sys.exit(app.run())
+    else:
+        from shamu.desktop.main import main as desktop_main
+        sys.exit(desktop_main())
 
 
 if __name__ == "__main__":

@@ -155,7 +155,7 @@ class LoggingConfig(BaseModel):
 
 class ShamuConfig(BaseModel):
     """Global SHAMU assistant settings."""
-    local_model: str = Field(default="qwen2.5:7b-instruct-q4_K_M", description="Primary local Ollama model")
+    local_model: str = Field(default="llama3.2:3b", description="Primary local Ollama model")
     fallback_model: str = Field(default="google/gemini-2.5-flash", description="Cloud OpenRouter fallback model")
     ollama_url: str = Field(default="http://localhost:11434", description="Base URL for local Ollama instance")
     timeout_seconds: int = Field(default=30, description="HTTP request timeout in seconds")

@@ -42,6 +42,9 @@
       this.el.classList.add('active');
       this.updatePosition();
       this.input.focus();
+      if (this.host && typeof this.host.send === 'function') {
+        this.host.send('shell.set_hot', { hot: true });
+      }
       if (window.ShamuSFX) window.ShamuSFX.play('pip');
     }
 
@@ -52,6 +55,9 @@
       this.input.value = '';
       this.input.style.height = '24px';
       this.input.blur();
+      if (this.host && typeof this.host.send === 'function') {
+        this.host.send('shell.set_hot', { hot: false });
+      }
     }
 
     toggle(x, y) {

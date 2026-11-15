@@ -90,6 +90,25 @@
         case 'workspace.toggle':
           workspace.toggle();
           break;
+        case 'askbar.toggle':
+          if (askBar.isOpen) {
+            askBar.hide();
+            setHot(false);
+          } else {
+            askBar.show(orb.x - 240, orb.y);
+            setHot(true);
+            setTimeout(() => { if (askBar.input) askBar.input.focus(); }, 40);
+          }
+          break;
+        case 'askbar.show':
+          askBar.show(orb.x - 240, orb.y);
+          setHot(true);
+          setTimeout(() => { if (askBar.input) askBar.input.focus(); }, 40);
+          break;
+        case 'askbar.hide':
+          askBar.hide();
+          setHot(false);
+          break;
         default:
           break;
       }
