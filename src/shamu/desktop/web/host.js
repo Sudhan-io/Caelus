@@ -174,6 +174,13 @@
     cards = new window.ActivityCards();
     workspace = new window.WorkspaceDrawer({ send });
 
+    // Expose on window for runtime control and verification
+    window.orb = orb;
+    window.askBar = askBar;
+    window.bubble = bubble;
+    window.cards = cards;
+    window.workspace = workspace;
+
     // Connect to Qt QWebChannel
     if (typeof QWebChannel !== 'undefined' && window.qt && window.qt.webChannelTransport) {
       new QWebChannel(window.qt.webChannelTransport, (channel) => {

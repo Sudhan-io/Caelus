@@ -68,14 +68,17 @@
     updateAnchor(orbX, orbY, orbRadius) {
       if (!this.isOpen) return;
 
-      const w = 320;
-      const h = this.el.offsetHeight || 120;
-      let x = orbX + orbRadius + 24;
+      const w = 400;
+      const h = this.el.offsetHeight || 130;
+      let x = orbX - orbRadius - w - 24;
       let y = orbY - h / 2;
 
-      // Flip to left if hitting right screen edge
+      // Flip to right if hitting left screen edge
+      if (x < 20) {
+        x = orbX + orbRadius + 24;
+      }
       if (x + w > window.innerWidth - 20) {
-        x = orbX - orbRadius - w - 24;
+        x = window.innerWidth - w - 20;
       }
       if (y < 20) y = 20;
       if (y + h > window.innerHeight - 20) y = window.innerHeight - h - 20;

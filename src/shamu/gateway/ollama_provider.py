@@ -13,8 +13,48 @@ from shamu.protocols import (
 )
 
 
+import os
+import shutil
+import subprocess
+import time
+
+def ensure_ollama_running(base_url: str = "http://localhost:11434") -> bool:
+    """Checks if Ollama is running; if not, attempts to spawn local ollama serve."""
+    try:
+        with httpx.Client(timeout=1.5) as client:
+            resp = client.get(f"{base_url.rstrip('/')}/api/tags")
+            if resp.status_code == 200:
+                return True
+    except Exception:
+        pass
+
+    # Try starting Ollama if binary is present
+    candidates = ["D:\\Ollama\\ollama.exe", shutil.which("ollama")]
+    exe = next((c for c in candidates if c and os.path.exists(c)), None)
+    if exe:
+        try:
+            subprocess.Popen(
+                [exe, "serve"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            for _ in range(6):
+                time.sleep(0.5)
+                try:
+                    with httpx.Client(timeout=1.0) as client:
+                        if client.get(f"{base_url.rstrip('/')}/api/tags").status_code == 200:
+                            return True
+                except Exception:
+                    pass
+        except Exception:
+            pass
+    return False
+
+
 def get_installed_ollama_models(base_url: str = "http://localhost:11434", timeout: float = 3.0) -> List[str]:
     """Queries local Ollama /api/tags to list available installed models."""
+    ensure_ollama_running(base_url)
     try:
         with httpx.Client(timeout=timeout) as client:
             resp = client.get(f"{base_url.rstrip('/')}/api/tags")

@@ -17,34 +17,49 @@
 
   class JarvisOrb {
     constructor() {
-      // Position and physics
-      this.x = window.innerWidth - 180;
-      this.y = 180;
+      // Dimensions: intentional, prominent JARVIS companion size
+      this.baseRadius = 68;
+      this.radius = this.baseRadius;
+
+      // Position and physics: default bottom-right dock over desktop
+      let defaultX = window.innerWidth - 150;
+      let defaultY = window.innerHeight - 180;
+      try {
+        const saved = localStorage.getItem('shamu_orb_pos');
+        if (saved) {
+          const p = JSON.parse(saved);
+          if (p && typeof p.x === 'number' && typeof p.y === 'number') {
+            defaultX = clamp(p.x, this.radius + 20, window.innerWidth - this.radius - 20);
+            defaultY = clamp(p.y, this.radius + 20, window.innerHeight - this.radius - 20);
+          }
+        }
+      } catch (e) {}
+
+      this.x = defaultX;
+      this.y = defaultY;
       this.vx = 0;
       this.vy = 0;
       this.targetX = this.x;
       this.targetY = this.y;
-      this.baseRadius = 46;
-      this.radius = this.baseRadius;
 
       // State machine
       this.state = 'idle'; // idle | attention | listening | thinking | speaking | working | error
       this.audioLevel = 0.0;
       this.spin = 0;
-      this.pitch = -0.35;
+      this.pitch = -0.32;
       this.isDragging = false;
       this.dragOffset = [0, 0];
       this.t = 0;
 
-      // Colors
+      // Distinct, unmistakable visual themes per state
       this.colors = {
-        idle: { primary: '#78ffe2', secondary: '#28c4b8', core: '#e6fffa' },
-        attention: { primary: '#a8ffed', secondary: '#78ffe2', core: '#ffffff' },
-        listening: { primary: '#4fbfa9', secondary: '#1d4a48', core: '#e6fffa' },
-        thinking: { primary: '#78ffe2', secondary: '#0e5c60', core: '#a8ffed' },
-        speaking: { primary: '#e6fffa', secondary: '#78ffe2', core: '#ffffff' },
-        working: { primary: '#28c4b8', secondary: '#0e5c60', core: '#78ffe2' },
-        error: { primary: '#ff8a7a', secondary: '#d9383a', core: '#ffffff' },
+        idle: { primary: '#00ffcc', secondary: '#008877', core: '#ffffff', glow: 'rgba(0, 255, 204, 0.25)' },
+        attention: { primary: '#ffffff', secondary: '#00ffcc', core: '#ffffff', glow: 'rgba(255, 255, 255, 0.5)' },
+        listening: { primary: '#00ff66', secondary: '#006622', core: '#e6fffa', glow: 'rgba(0, 255, 102, 0.35)' },
+        thinking: { primary: '#ffaa00', secondary: '#cc6600', core: '#fff5cc', glow: 'rgba(255, 170, 0, 0.45)' },
+        speaking: { primary: '#00c3ff', secondary: '#0066cc', core: '#ffffff', glow: 'rgba(0, 195, 255, 0.35)' },
+        working: { primary: '#b544fe', secondary: '#6611aa', core: '#f5e8ff', glow: 'rgba(181, 68, 254, 0.35)' },
+        error: { primary: '#ff3344', secondary: '#990011', core: '#ffffff', glow: 'rgba(255, 51, 68, 0.5)' },
       };
     }
 
@@ -84,6 +99,9 @@
 
     stopDrag() {
       this.isDragging = false;
+      try {
+        localStorage.setItem('shamu_orb_pos', JSON.stringify({ x: Math.round(this.targetX), y: Math.round(this.targetY) }));
+      } catch (e) {}
     }
 
     update(dt) {
@@ -99,13 +117,13 @@
       this.y += this.vy * dt;
 
       // Spin velocity based on mode
-      const spinRate = this.state === 'thinking' ? 2.4 : this.state === 'speaking' ? 0.9 : 0.35;
+      const spinRate = this.state === 'thinking' ? 4.8 : this.state === 'speaking' ? 1.4 : this.state === 'working' ? 2.5 : 0.45;
       this.spin += spinRate * dt;
 
       // Jitter in error state
       if (this.state === 'error') {
-        this.x += (Math.random() - 0.5) * 1.5;
-        this.y += (Math.random() - 0.5) * 1.5;
+        this.x += (Math.random() - 0.5) * 2.0;
+        this.y += (Math.random() - 0.5) * 2.0;
       }
     }
 
@@ -179,16 +197,39 @@
       ctx.arc(cx, cy, heartRadius, 0, TAU);
       ctx.fill();
 
-      // 4. Orbiting Scanning HUD Beam during 'thinking'
+      // 4. Orbiting Dual Counter-Rotating Scanning HUD Arcs during 'thinking'
       if (this.state === 'thinking') {
-        ctx.strokeStyle = theme.primary;
-        ctx.lineWidth = 1.8;
+        ctx.save();
         ctx.shadowColor = theme.primary;
-        ctx.shadowBlur = 8;
+        ctx.shadowBlur = 14;
+
+        // Inner fast gold arc
+        ctx.strokeStyle = theme.primary;
+        ctx.lineWidth = 2.4;
         ctx.beginPath();
-        const startAngle = t * 3.5;
-        ctx.arc(cx, cy, effectiveRadius + 8, startAngle, startAngle + 1.2);
+        const startAngle = t * 5.2;
+        ctx.arc(cx, cy, effectiveRadius + 14, startAngle, startAngle + 1.8);
         ctx.stroke();
+
+        // Outer counter-rotating amber arc
+        ctx.strokeStyle = theme.secondary;
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        const startAngle2 = -t * 3.8;
+        ctx.arc(cx, cy, effectiveRadius + 24, startAngle2, startAngle2 + 1.2);
+        ctx.stroke();
+
+        ctx.restore();
+      } else if (this.state === 'listening') {
+        // Listening audio radar ripple
+        ctx.save();
+        ctx.strokeStyle = theme.primary;
+        ctx.lineWidth = 1.5;
+        ctx.globalAlpha = 0.6;
+        ctx.beginPath();
+        ctx.arc(cx, cy, effectiveRadius + 8 + lvl * 20, 0, TAU);
+        ctx.stroke();
+        ctx.restore();
       }
 
       ctx.restore();

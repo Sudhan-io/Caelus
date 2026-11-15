@@ -202,6 +202,18 @@ class AgentWorker(QThread):
             safe_err = sanitize_error_message(e)
             self.bridge.status_updated.emit(f"Voice error: {safe_err}")
 
+    def _is_tool_query(self, text: str) -> bool:
+        """Determines if a chat query requires tool definitions."""
+        low = text.lower()
+        tool_keywords = {
+            "file", "read", "write", "exec", "execute", "run", "list", "dir",
+            "directory", "folder", "search", "grep", "find", "command", "powershell",
+            "bash", "terminal", "python", "script", "curl", "fetch", "git", "delete",
+            "remove", "create", "calc", "calculate", "math", "tool"
+        }
+        words = set(low.replace("?", " ").replace("!", " ").replace(".", " ").replace(",", " ").split())
+        return bool(words & tool_keywords)
+
     async def _process_chat(self, user_text: str):
         session_id = getattr(self, "session_id", "default")
 
@@ -336,6 +348,12 @@ class AgentWorker(QThread):
                 self.last_retrieval_error = str(e)
                 logger.warning("Memory retrieval failed during chat turn: %s", e)
 
+        if not any(m.role == Role.SYSTEM for m in self.history):
+            self.history.insert(0, ChatMessage(
+                role=Role.SYSTEM,
+                content="You are S.H.A.M.U., a personal AI companion. Provide direct, helpful, and concise answers."
+            ))
+
         user_content = assemble_user_message_content(user_text, memories)
         self.history.append(ChatMessage(role=Role.USER, content=user_content))
 
@@ -349,9 +367,10 @@ class AgentWorker(QThread):
         splitter = SentenceSplitter(min_clause_words=4) if self.voice_pipeline else None
         speaking_emitted = False
 
+        turn_tools = None if self._is_tool_query(user_text) else []
         had_turn_error = False
         try:
-            async for event in self.orchestrator.run_turn(self.history, session_id=session_id):
+            async for event in self.orchestrator.run_turn(self.history, session_id=session_id, tools=turn_tools):
                 if isinstance(event, TurnError):
                     had_turn_error = True
                     self._set_companion_state(CompanionState.ERROR)

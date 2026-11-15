@@ -53,6 +53,18 @@ def set_display_affinity_exclude(hwnd: int) -> bool:
         return False
 
 
+def set_display_affinity_none(hwnd: int) -> bool:
+    """Restore normal screen capture visibility using WDA_NONE (0x00)."""
+    if user32 is None or not hasattr(user32, "SetWindowDisplayAffinity"):
+        return False
+    try:
+        res = user32.SetWindowDisplayAffinity(hwnd, WDA_NONE)
+        return bool(res)
+    except Exception as e:
+        logger.warning("Failed to restore display affinity on hwnd %s: %s", hwnd, e)
+        return False
+
+
 def set_window_clickthrough(hwnd: int, clickthrough: bool) -> bool:
     """Toggles WS_EX_TRANSPARENT on a window handle.
     

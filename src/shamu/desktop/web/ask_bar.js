@@ -33,6 +33,10 @@
     show(x = null, y = null) {
       if (x !== null && y !== null) {
         this.cursor = [x, y];
+      } else if (window.orb) {
+        this.cursor = [Math.max(window.innerWidth / 2, window.orb.x - 240), Math.max(100, window.orb.y - 60)];
+      } else {
+        this.cursor = [window.innerWidth / 2, window.innerHeight * 0.45];
       }
       this.isOpen = true;
       this.el.classList.add('active');
@@ -46,7 +50,7 @@
       this.isOpen = false;
       this.el.classList.remove('active');
       this.input.value = '';
-      this.input.style.height = '20px';
+      this.input.style.height = '24px';
       this.input.blur();
     }
 
@@ -56,25 +60,24 @@
     }
 
     setCursor(x, y) {
-      this.cursor = [x, y];
-      if (this.isOpen && document.activeElement !== this.input) {
-        this.updatePosition();
+      if (!this.isOpen) {
+        this.cursor = [x, y];
       }
     }
 
     updatePosition() {
       const [cx, cy] = this.cursor;
-      const w = 340;
-      const h = this.el.offsetHeight || 42;
+      const w = 440;
+      const h = this.el.offsetHeight || 50;
 
-      let x = cx + 20;
-      let y = cy + 12;
+      let x = cx - w / 2;
+      let y = cy - h / 2;
 
       // Screen boundary collision handling
-      if (x + w > window.innerWidth - 16) x = cx - w - 16;
-      if (y + h > window.innerHeight - 16) y = cy - h - 16;
-      if (x < 16) x = 16;
-      if (y < 16) y = 16;
+      if (x + w > window.innerWidth - 20) x = window.innerWidth - w - 20;
+      if (y + h > window.innerHeight - 20) y = window.innerHeight - h - 20;
+      if (x < 20) x = 20;
+      if (y < 20) y = 20;
 
       this.el.style.left = `${Math.round(x)}px`;
       this.el.style.top = `${Math.round(y)}px`;
