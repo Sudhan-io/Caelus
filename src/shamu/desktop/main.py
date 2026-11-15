@@ -77,10 +77,14 @@ def main(argv: list[str] | None = None) -> int:
     parser = create_parser()
     args = parser.parse_args(argv if argv is not None else sys.argv[1:])
 
-    # 1. High-DPI and Windows Display Settings
+    # 1. High-DPI and Windows Display Settings (only if not already set by host/Qt)
     try:
-        # Per-monitor DPI awareness v2 on Windows 10/11
-        ctypes.windll.shcore.SetProcessDpiAwareness(2)
+        shcore = getattr(getattr(ctypes, "windll", None), "shcore", None)
+        if shcore and hasattr(shcore, "GetProcessDpiAwareness") and hasattr(shcore, "SetProcessDpiAwareness"):
+            awareness = ctypes.c_int()
+            hr = shcore.GetProcessDpiAwareness(0, ctypes.byref(awareness))
+            if hr == 0 and awareness.value == 0:
+                shcore.SetProcessDpiAwareness(2)
     except Exception:
         pass
 
@@ -111,6 +115,17 @@ def main(argv: list[str] | None = None) -> int:
         app = QApplication(sys.argv)
     app.setApplicationName("SHAMU Desktop Companion")
     app.setQuitOnLastWindowClosed(False)
+
+    # Normalize default application font to prevent setPointSize <= 0 (-1) warnings
+    try:
+        from PySide6.QtGui import QFont
+        app_font = app.font()
+        if app_font.pointSize() <= 0:
+            app_font.setPointSize(10)
+        app_font.setFamily("Segoe UI")
+        app.setFont(app_font)
+    except Exception:
+        pass
 
     try:
         shell = ShamuDesktopShell(

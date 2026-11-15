@@ -4,9 +4,11 @@ import pytest
 from PySide6.QtWidgets import QApplication
 
 from shamu.config import ShamuConfig, MemoryConfig
-from shamu.desktop.dashboard import ShamuDashboardWindow
+from shamu.desktop.dashboard import ShamuDashboardWindow, VoiceSynthesisTestWorker
 from shamu.memory.sqlite_store import SQLiteMemoryStore
 from shamu.security.firewall import ExecutionFirewall
+from shamu.speech.tts import TextToSpeech
+from shamu.types import MemoryRecord
 
 
 @pytest.fixture(scope="module")
@@ -70,3 +72,44 @@ def test_dashboard_settings_signals(qapp, tmp_path):
 
     store.close()
     dashboard.close()
+
+
+def test_dashboard_memory_inspection(qapp, tmp_path):
+    """Verifies memory records display and inspection in dashboard."""
+    db_path = tmp_path / "test_mem_inspect.db"
+    store = SQLiteMemoryStore(config=MemoryConfig(db_path=str(db_path)))
+    store._sync_store(MemoryRecord(id="mem_1", content="User prefers dark mode", category="preferences", source="user"))
+
+    dashboard = ShamuDashboardWindow(
+        config=ShamuConfig(),
+        memory_store=store,
+    )
+
+    dashboard._refresh_memories()
+    assert dashboard.tbl_memory.rowCount() >= 1
+
+    # Select row 0
+    dashboard.tbl_memory.selectRow(0)
+    dashboard._on_memory_selected()
+    assert "preferences" in dashboard.lbl_mem_detail.text()
+    assert "dark mode" in dashboard.lbl_mem_detail.text()
+
+    store.close()
+    dashboard.close()
+
+
+def test_voice_synthesis_worker_thread_safe(qapp):
+    """Verifies VoiceSynthesisTestWorker runs asynchronously and emits finished signal."""
+    tts = TextToSpeech()
+    worker = VoiceSynthesisTestWorker(tts=tts, voice_pipeline=None, text="Test", engine_override="sapi5")
+
+    results = []
+    worker.finished_signal.connect(lambda ok, msg: results.append((ok, msg)))
+    worker.start()
+    worker.wait(10000)
+    qapp.processEvents()
+
+    assert len(results) == 1
+    ok, msg = results[0]
+    assert ok is True
+    assert "SAPI5" in msg or "succeeded" in msg

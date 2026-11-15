@@ -4,7 +4,7 @@ FLUENT_DARK_THEME = """
 QWidget {
     background-color: #1a1a20;
     color: #f0f0f5;
-    font-family: 'Segoe UI', -apple-system, sans-serif;
+    font-family: 'Segoe UI', sans-serif;
     font-size: 13px;
 }
 

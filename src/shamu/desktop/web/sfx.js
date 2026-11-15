@@ -1,25 +1,57 @@
 // S.H.A.M.U. Web Audio Procedural Audio Synthesizer
 (() => {
   let ctx = null;
+  let userInteracted = false;
 
-  function getAudioContext() {
+  function initAudioContext() {
     if (!ctx) {
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
       if (AudioCtx) {
-        ctx = new AudioCtx();
+        try {
+          ctx = new AudioCtx();
+        } catch (e) {
+          ctx = null;
+        }
       }
     }
     if (ctx && ctx.state === 'suspended') {
-      ctx.resume();
+      ctx.resume().catch(() => {});
     }
     return ctx;
   }
 
+  // Register one-time user interaction listeners to satisfy Chromium autoplay policy
+  function handleUserGesture() {
+    userInteracted = true;
+    initAudioContext();
+    if (ctx && ctx.state === 'running') {
+      ['pointerdown', 'mousedown', 'keydown', 'touchstart'].forEach((ev) => {
+        window.removeEventListener(ev, handleUserGesture, true);
+      });
+    }
+  }
+
+  ['pointerdown', 'mousedown', 'keydown', 'touchstart'].forEach((ev) => {
+    window.addEventListener(ev, handleUserGesture, { capture: true, passive: true });
+  });
+
   const SFX = {
+    unlock() {
+      handleUserGesture();
+    },
+
     play(name) {
       try {
-        const ac = getAudioContext();
-        if (!ac) return;
+        // If user has not yet interacted with the webview, do not attempt to start AudioContext
+        if (!userInteracted && (!ctx || ctx.state !== 'running')) {
+          return;
+        }
+
+        const ac = initAudioContext();
+        if (!ac || ac.state !== 'running') {
+          return;
+        }
+
         const now = ac.currentTime;
 
         if (name === 'boop') {
@@ -69,7 +101,7 @@
           osc.start(now);
           osc.stop(now + 0.26);
         } else if (name === 'whoosh') {
-          const bufferSize = ac.sampleRate * 0.15;
+          const bufferSize = Math.floor(ac.sampleRate * 0.15);
           const buffer = ac.createBuffer(1, bufferSize, ac.sampleRate);
           const data = buffer.getChannelData(0);
           for (let i = 0; i < bufferSize; i++) {
@@ -91,9 +123,9 @@
           noise.stop(now + 0.16);
         }
       } catch (e) {
-        // Audio error suppressed
+        // Audio error suppressed cleanly
       }
-    }
+    },
   };
 
   window.ShamuSFX = SFX;

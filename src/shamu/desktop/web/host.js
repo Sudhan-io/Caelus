@@ -157,6 +157,7 @@
   let orbDownY = 0;
 
   window.addEventListener('mousedown', (e) => {
+    if (window.ShamuSFX) window.ShamuSFX.unlock();
     if (orb.hitTest(e.clientX, e.clientY)) {
       orbDownX = e.clientX;
       orbDownY = e.clientY;

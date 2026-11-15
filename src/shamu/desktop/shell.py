@@ -57,6 +57,17 @@ class ShamuDesktopShell(QObject):
         self.qapp = qapp or QApplication.instance() or QApplication(sys.argv)
         self.qapp.setQuitOnLastWindowClosed(False)
 
+        # Normalize default font point size to prevent setPointSize <= 0 (-1) warnings
+        try:
+            from PySide6.QtGui import QFont
+            app_font = self.qapp.font()
+            if app_font.pointSize() <= 0:
+                app_font.setPointSize(10)
+            app_font.setFamily("Segoe UI")
+            self.qapp.setFont(app_font)
+        except Exception:
+            pass
+
         # 1. Initialize IPC Bridge
         self.ipc = ShamuWebChannelBridge(self)
 
@@ -251,6 +262,8 @@ class ShamuDesktopShell(QObject):
                 memory_store=self.adapter.memory_store,
                 firewall=self.adapter.firewall,
                 voice_pipeline=self.adapter.voice_pipeline,
+                gateway=self.adapter.gateway,
+                adapter=self.adapter,
             )
             self._dashboard_window.settings_changed.connect(self._on_dashboard_settings_changed)
 

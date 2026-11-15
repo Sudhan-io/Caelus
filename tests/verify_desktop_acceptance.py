@@ -214,18 +214,39 @@ def run_acceptance():
     capture_raw_overlay(view, SCREENSHOTS_DIR / "raw_overlay_05_workspace.png")
 
     # -------------------------------------------------------------
-    # 6. Standalone Control Center Dashboard (raw_overlay_06_dashboard.png)
+    # 6. Standalone Control Center Dashboard (8 Tabs)
     # -------------------------------------------------------------
-    print("Opening Standalone Dashboard and capturing raw_overlay_06_dashboard.png...")
+    print("Opening Standalone Dashboard and capturing dashboard tabs...")
     shell.open_dashboard()
     loop = QEventLoop()
     QTimer.singleShot(1000, loop.quit)
     loop.exec()
     if shell._dashboard_window:
-        dash_pixmap = shell._dashboard_window.grab()
+        dash = shell._dashboard_window
+        dash_pixmap = dash.grab()
         dash_file = SCREENSHOTS_DIR / "raw_overlay_06_dashboard.png"
         dash_pixmap.save(str(dash_file), "PNG")
         print(f"[STANDALONE DASHBOARD CAPTURE] Saved: {dash_file.name} ({dash_pixmap.width()}x{dash_pixmap.height()})")
+
+        # Capture specific functional tabs
+        tab_captures = [
+            (2, "dashboard_tab_memory.png", "Memory Store Browser"),
+            (3, "dashboard_tab_models.png", "Model Switcher & Ollama Tags"),
+            (4, "dashboard_tab_voice.png", "Voice & SAPI5 Audio Engine"),
+            (5, "dashboard_tab_tools.png", "Tools Sandbox & Barge-In"),
+            (6, "dashboard_tab_security.png", "PathGuard & Audit Ledger"),
+            (7, "dashboard_tab_settings.png", "Settings & Desktop Adjustments"),
+        ]
+        for tab_idx, filename, label in tab_captures:
+            dash.tabs.setCurrentIndex(tab_idx)
+            loop = QEventLoop()
+            QTimer.singleShot(300, loop.quit)
+            loop.exec()
+            t_pix = dash.grab()
+            t_file = SCREENSHOTS_DIR / filename
+            t_pix.save(str(t_file), "PNG")
+            print(f"[DASHBOARD TAB CAPTURE] Saved {label}: {t_file.name}")
+
         shell._dashboard_window.hide()
 
     # Verify Click-Through

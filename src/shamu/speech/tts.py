@@ -305,10 +305,17 @@ class TextToSpeech(TextToSpeechEngine):
             # Caller explicitly configured Piper (preserves unit test compatibility)
             self.active_engine = "piper"
         else:
-            # Auto-selection: Kokoro 82M ONNX primary default if present
+            # Auto-selection: Kokoro 82M ONNX primary default if present and package installed
+            kokoro_installed = False
+            try:
+                import kokoro_onnx  # noqa: F401
+                kokoro_installed = True
+            except ImportError:
+                kokoro_installed = False
+
             kokoro_m = _find_kokoro_model_path(self.model_path)
             kokoro_v = _find_kokoro_voices_path(self.voices_path)
-            if kokoro_m and kokoro_v:
+            if kokoro_installed and kokoro_m and kokoro_v:
                 self.active_engine = "kokoro"
                 self.model_path = str(kokoro_m)
                 self.voices_path = str(kokoro_v)
@@ -316,8 +323,11 @@ class TextToSpeech(TextToSpeechEngine):
                 self.active_engine = "piper"
             else:
                 self.active_engine = "sapi5"
-                self.last_fallback_reason = "Kokoro 82M ONNX model files and Piper binary not found"
-                logger.info("TextToSpeech: Kokoro ONNX model files not found; defaulting to SAPI5 (%s)", self.last_fallback_reason)
+                if not kokoro_installed:
+                    self.last_fallback_reason = "Kokoro 82M ONNX package not installed ('pip install kokoro-onnx'); using Windows SAPI5"
+                else:
+                    self.last_fallback_reason = "Kokoro 82M ONNX model files and Piper binary not found; using Windows SAPI5"
+                logger.info("TextToSpeech: %s", self.last_fallback_reason)
 
         # Configure sample rate (24000 for Kokoro, 22050 for Piper, or user override)
         if sample_rate is not None:
@@ -360,8 +370,51 @@ class TextToSpeech(TextToSpeechEngine):
                 "language_name": v.language_name,
                 "gender": v.gender,
                 "accent": v.accent,
+                "engine": "kokoro",
             })
         return results
+
+    def list_sapi5_voices(self) -> List[Dict[str, Any]]:
+        """Lists installed Windows SAPI5 system voices."""
+        if sys.platform != "win32":
+            return []
+        voices = []
+        try:
+            import win32com.client
+            sp = win32com.client.Dispatch("SAPI.SpVoice")
+            for v in sp.GetVoices():
+                desc = v.GetDescription()
+                voices.append({
+                    "id": desc,
+                    "display_name": desc,
+                    "language_code": "en",
+                    "language_name": "English",
+                    "gender": "Female" if "zira" in desc.lower() else "Male",
+                    "accent": "US",
+                    "engine": "sapi5",
+                })
+        except Exception:
+            voices = [
+                {
+                    "id": "Microsoft David Desktop",
+                    "display_name": "Microsoft David (Male - English US)",
+                    "language_code": "en-US",
+                    "language_name": "English",
+                    "gender": "Male",
+                    "accent": "US",
+                    "engine": "sapi5",
+                },
+                {
+                    "id": "Microsoft Zira Desktop",
+                    "display_name": "Microsoft Zira (Female - English US)",
+                    "language_code": "en-US",
+                    "language_name": "English",
+                    "gender": "Female",
+                    "accent": "US",
+                    "engine": "sapi5",
+                },
+            ]
+        return voices
 
     def get_voice_info(self, voice_id: str) -> Optional[Dict[str, Any]]:
         """Returns metadata for a specific voice ID."""
@@ -669,12 +722,18 @@ class TextToSpeech(TextToSpeechEngine):
         if not text.strip():
             return b""
 
+        rate_val = int(max(-10, min(10, (self.speed - 1.0) * 10)))
+        voice_str = self.voice if self.voice else ""
+
         # Pass a fixed script that reads text from stdin to prevent PowerShell injection
         ps_cmd = (
             "$ErrorActionPreference = 'Stop'; "
             "[Console]::InputEncoding = [System.Text.Encoding]::UTF8; "
             "Add-Type -AssemblyName System.Speech; "
             "$synth = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+            f"$synth.Rate = {rate_val}; "
+            f"$reqVoice = '{voice_str}'; "
+            "if ($reqVoice) { try { $synth.SelectVoice($reqVoice) } catch {} }; "
             "$synthText = [Console]::In.ReadToEnd(); "
             "if ($synthText) { $synth.Speak($synthText) }"
         )
@@ -793,14 +852,23 @@ class TextToSpeech(TextToSpeechEngine):
         """Provides full diagnostic visibility into TTS engine status, models, and fallback history."""
         m_path = _find_kokoro_model_path(self.model_path)
         v_path = _find_kokoro_voices_path(self.voices_path)
+        kokoro_pkg = False
+        try:
+            import kokoro_onnx  # noqa: F401
+            kokoro_pkg = True
+        except ImportError:
+            kokoro_pkg = False
+
         return {
             "active_engine": self.active_engine,
             "sample_rate": self.sample_rate,
             "voice": self.voice,
             "speed": self.speed,
-            "kokoro_available": bool(m_path and v_path),
+            "kokoro_installed": kokoro_pkg,
+            "kokoro_available": bool(kokoro_pkg and m_path and v_path),
             "kokoro_model_path": str(m_path) if m_path else None,
             "kokoro_voices_path": str(v_path) if v_path else None,
+            "kokoro_install_help": "Run 'pip install kokoro-onnx' and place kokoro-v0_19.onnx + voices.json in ~/.shamu/models/kokoro/",
             "piper_available": self.is_piper_available,
             "piper_path": self.piper_path,
             "sapi5_available": self.is_sapi5_available,
