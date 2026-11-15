@@ -196,7 +196,7 @@ class ApprovalModal(QDialog):
         button_row.addWidget(self.approve_btn)
 
         layout.addLayout(button_row)
-        self.deny_btn.setFocus()
+        self.setTabOrder(self.deny_btn, self.approve_btn)
 
     def _on_confirm_toggled(self, checked: bool):
         self.approve_btn.setEnabled(checked)
