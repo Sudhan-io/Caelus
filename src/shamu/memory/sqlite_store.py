@@ -9,7 +9,7 @@ import struct
 import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from shamu.config import MemoryConfig
 from shamu.types import MemoryRecord, ChatMessage, Role, ToolCall
@@ -146,12 +146,97 @@ class SQLiteMemoryStore:
         formatted = " OR ".join(f'"{term}"*' for term in valid_terms)
         return formatted
 
-    async def store(self, record: MemoryRecord, embedding: Optional[List[float]] = None) -> str:
-        """Stores or updates a memory record and its optional embedding vector."""
-        return await asyncio.to_thread(self._sync_store, record, embedding)
+    async def store(
+        self,
+        record: MemoryRecord,
+        embedding: Optional[List[float]] = None,
+        deduplicate: bool = False,
+        similarity_threshold: float = 0.92,
+    ) -> str:
+        """Stores or updates a memory record and its optional embedding vector.
 
-    def _sync_store(self, record: MemoryRecord, embedding: Optional[List[float]] = None) -> str:
-        metadata_str = json.dumps(record.metadata, ensure_ascii=False)
+        If deduplicate=True and embedding is provided, checks existing records for cosine
+        similarity >= similarity_threshold (default 0.92). If a duplicate is detected,
+        updates and merges with the existing record instead of creating a duplicate.
+        """
+        return await asyncio.to_thread(
+            self._sync_store, record, embedding, deduplicate, similarity_threshold
+        )
+
+    async def store_with_deduplication(
+        self,
+        record: MemoryRecord,
+        embedding: Optional[List[float]] = None,
+        similarity_threshold: float = 0.92,
+    ) -> Tuple[str, bool]:
+        """Stores a memory record with vector similarity deduplication, returning (target_id, is_merged)."""
+        return await asyncio.to_thread(
+            self._sync_store_with_deduplication, record, embedding, similarity_threshold
+        )
+
+    def _sync_store_with_deduplication(
+        self,
+        record: MemoryRecord,
+        embedding: Optional[List[float]] = None,
+        similarity_threshold: float = 0.92,
+    ) -> Tuple[str, bool]:
+        """Synchronously stores with deduplication, returning (target_id, is_merged)."""
+        target_id, is_merged = self._find_deduplication_target(record, embedding, similarity_threshold)
+        stored_id = self._sync_store(
+            record,
+            embedding=embedding,
+            deduplicate=False,
+            _override_target_id=target_id if is_merged else None,
+            _is_merged=is_merged,
+        )
+        return stored_id, is_merged
+
+    def _find_deduplication_target(
+        self,
+        record: MemoryRecord,
+        embedding: Optional[List[float]],
+        similarity_threshold: float = 0.92,
+    ) -> Tuple[str, bool]:
+        """Finds if an existing memory record has cosine similarity >= similarity_threshold."""
+        if embedding is None or len(embedding) == 0:
+            return record.id, False
+
+        top_matches = self._sync_search_vector(embedding, limit=1)
+        if top_matches:
+            best_match = top_matches[0]
+            if best_match.score >= similarity_threshold and best_match.id != record.id:
+                return best_match.id, True
+        return record.id, False
+
+    def _sync_store(
+        self,
+        record: MemoryRecord,
+        embedding: Optional[List[float]] = None,
+        deduplicate: bool = False,
+        similarity_threshold: float = 0.92,
+        _override_target_id: Optional[str] = None,
+        _is_merged: bool = False,
+    ) -> str:
+        target_id = _override_target_id or record.id
+        is_merged = _is_merged
+
+        if deduplicate and not _override_target_id:
+            target_id, is_merged = self._find_deduplication_target(record, embedding, similarity_threshold)
+
+        metadata_dict = dict(record.metadata or {})
+        if is_merged:
+            # Fetch existing metadata to merge
+            existing = self._sync_get(target_id)
+            if existing and existing.metadata:
+                merged_meta = dict(existing.metadata)
+                merged_meta.update(metadata_dict)
+                metadata_dict = merged_meta
+            metadata_dict["deduplicated"] = True
+            metadata_dict["merged_from_id"] = record.id
+            metadata_dict["update_count"] = metadata_dict.get("update_count", 1) + 1
+            metadata_dict["last_merged_at"] = time.time()
+
+        metadata_str = json.dumps(metadata_dict, ensure_ascii=False)
         with self._lock:
             if self._conn is None:
                 raise RuntimeError("Database connection is closed.")
@@ -169,15 +254,15 @@ class SQLiteMemoryStore:
                         metadata=excluded.metadata,
                         created_at=excluded.created_at;
                     """,
-                    (record.id, record.content, record.source, record.category, metadata_str, record.created_at),
+                    (target_id, record.content, record.source, record.category, metadata_str, record.created_at),
                 )
 
                 if self._fts_available:
                     # Update FTS5 index: delete existing then insert
-                    cur.execute("DELETE FROM memories_fts WHERE id = ?;", (record.id,))
+                    cur.execute("DELETE FROM memories_fts WHERE id = ?;", (target_id,))
                     cur.execute(
                         "INSERT INTO memories_fts (id, content) VALUES (?, ?);",
-                        (record.id, record.content),
+                        (target_id, record.content),
                     )
 
                 if embedding is not None and len(embedding) > 0:
@@ -190,7 +275,7 @@ class SQLiteMemoryStore:
                             vector=excluded.vector,
                             dims=excluded.dims;
                         """,
-                        (record.id, blob, len(embedding)),
+                        (target_id, blob, len(embedding)),
                     )
                 cur.execute("COMMIT;")
                 self._write_count += 1
@@ -204,7 +289,7 @@ class SQLiteMemoryStore:
                 raise
             finally:
                 cur.close()
-        return record.id
+        return target_id
 
     async def store_batch(self, records: List[Any]) -> None:
         """Stores multiple memory records in a single database transaction."""
