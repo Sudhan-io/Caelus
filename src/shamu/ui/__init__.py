@@ -5,7 +5,9 @@ from shamu.ui.bridge import CompanionState
 from shamu.ui.companion_window import CompanionWindow
 from shamu.ui.speech_bubble import SpeechBubbleWidget, SpeechBubble
 from shamu.ui.drawer import CompanionWorkspaceDrawer, WorkspaceDrawer
+from shamu.ui.settings_card import CompanionSettingsWidget, query_audio_devices
 from shamu.ui.tray import ShamuTrayIcon
+from shamu.ui import hotkey
 from shamu.ui.hotkey import GlobalHotkeyListener
 from shamu.ui.approval_modal import ApprovalModal
 from shamu.ui.theme import FLUENT_DARK_THEME
@@ -31,6 +33,8 @@ __all__ = [
     "SpeechBubble",
     "CompanionWorkspaceDrawer",
     "WorkspaceDrawer",
+    "CompanionSettingsWidget",
+    "query_audio_devices",
     "ShamuTrayIcon",
     "GlobalHotkeyListener",
     "ApprovalModal",
