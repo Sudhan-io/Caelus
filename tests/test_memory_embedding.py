@@ -4,12 +4,13 @@ from shamu.config import MemoryConfig
 from shamu.memory.embedding import EmbeddingEngine, MockEmbeddingBackend, normalize_vector, cosine_similarity
 
 
-def test_embedding_engine_default_unavailable_without_dependencies():
-    # fastembed is not installed in the current environment
-    cfg = MemoryConfig(embedding_enabled=True)
-    engine = EmbeddingEngine(cfg)
+def test_embedding_engine_default_unavailable_without_dependencies(monkeypatch):
     # If no local model files / fastembed package exists, engine must report unavailable
     # and return None without crashing
+    import sys
+    monkeypatch.setitem(sys.modules, "fastembed", None)
+    cfg = MemoryConfig(embedding_enabled=True)
+    engine = EmbeddingEngine(cfg)
     assert engine.is_available() is False
     assert engine.embed_text("test sentence") is None
 
