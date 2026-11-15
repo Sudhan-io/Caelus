@@ -160,8 +160,8 @@ class ApprovalModal(QDialog):
         button_row.addStretch()
 
         self.deny_btn = QPushButton("Deny Action", self)
-        self.deny_btn.setAutoDefault(True)
-        self.deny_btn.setDefault(True)
+        self.deny_btn.setAutoDefault(False)
+        self.deny_btn.setDefault(False)
         self.deny_btn.setStyleSheet("""
             QPushButton {
                 background-color: #495057;
@@ -196,9 +196,7 @@ class ApprovalModal(QDialog):
         button_row.addWidget(self.approve_btn)
 
         layout.addLayout(button_row)
-        self.setTabOrder(self.deny_btn, self.approve_btn)
-        self.deny_btn.setFocusPolicy(Qt.StrongFocus)
-        self.deny_btn.setFocus(Qt.OtherFocusReason)
+        self.deny_btn.setFocus()
 
     def _on_confirm_toggled(self, checked: bool):
         self.approve_btn.setEnabled(checked)
@@ -282,7 +280,7 @@ class ApprovalModal(QDialog):
         self.raise_()
         self.activateWindow()
         if hasattr(self, "deny_btn"):
-            self.deny_btn.setFocus(Qt.OtherFocusReason)
+            self.deny_btn.setFocus()
 
     def exec(self) -> int:
         """Executes modal while raising above companion windows and defaulting focus safely."""
@@ -306,6 +304,8 @@ class ApprovalModal(QDialog):
             focus_w = self.focusWidget()
             if (self.approve_btn.hasFocus() or focus_w is self.approve_btn) and self.approve_btn.isEnabled():
                 self._on_approve()
+            elif self.deny_btn.hasFocus() or focus_w is self.deny_btn:
+                self._on_deny()
             else:
                 event.ignore()
             return
