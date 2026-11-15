@@ -11,10 +11,12 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
+from enum import Enum
+
 try:
     from shamu.ui.bridge import CompanionState
-except ImportError:
-    class CompanionState:  # type: ignore
+except Exception:
+    class CompanionState(str, Enum):  # type: ignore
         IDLE = "idle"
         LISTENING = "listening"
         THINKING = "thinking"
