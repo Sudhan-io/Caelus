@@ -13,6 +13,20 @@ from shamu.protocols import (
 )
 
 
+def get_installed_ollama_models(base_url: str = "http://localhost:11434", timeout: float = 3.0) -> List[str]:
+    """Queries local Ollama /api/tags to list available installed models."""
+    try:
+        with httpx.Client(timeout=timeout) as client:
+            resp = client.get(f"{base_url.rstrip('/')}/api/tags")
+            if resp.status_code == 200:
+                data = resp.json()
+                models = data.get("models", [])
+                return [m.get("name") for m in models if m.get("name")]
+    except Exception:
+        pass
+    return []
+
+
 class OllamaProvider(ModelProvider):
     """Integrates with local Ollama instance via OpenAI-compatible endpoints."""
 
@@ -92,6 +106,13 @@ class OllamaProvider(ModelProvider):
                         decoded_error = error_text.decode("utf-8", errors="replace")
                         if "out of memory" in decoded_error.lower() or "cuda" in decoded_error.lower():
                             raise ContextWindowExceededError(f"Ollama GPU Out of Memory: {decoded_error}")
+                        if response.status_code == 404:
+                            installed = get_installed_ollama_models(self.base_url)
+                            hint = f" Locally installed models: {', '.join(installed)}." if installed else ""
+                            raise ShamuError(
+                                f"Ollama model '{self.model}' not found (HTTP 404).{hint} "
+                                f"Please specify an installed model using --model or configure 'local_model' in ~/.shamu/config.json."
+                            )
                         if response.status_code >= 500:
                             raise ProviderUnavailableError(f"Ollama server error (HTTP {response.status_code}): {decoded_error}", provider="ollama")
                         raise ShamuError(f"Ollama returned HTTP {response.status_code}: {decoded_error}")

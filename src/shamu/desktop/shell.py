@@ -37,6 +37,7 @@ class ShamuDesktopShell(QObject):
     def __init__(
         self,
         config: Optional[ShamuConfig] = None,
+        model_name: Optional[str] = None,
         gateway: Optional[ModelGateway] = None,
         voice_pipeline: Optional[VoicePipeline] = None,
         firewall: Optional[ExecutionFirewall] = None,
@@ -47,6 +48,8 @@ class ShamuDesktopShell(QObject):
     ):
         super().__init__()
         self.config = config or get_config()
+        if model_name:
+            self.config.local_model = model_name
         self.qapp = qapp or QApplication.instance() or QApplication(sys.argv)
         self.qapp.setQuitOnLastWindowClosed(False)
 
@@ -56,6 +59,7 @@ class ShamuDesktopShell(QObject):
         # 2. Initialize Backend Adapter
         self.adapter = DesktopBackendAdapter(
             bridge=self.ipc,
+            config=self.config,
             gateway=gateway,
             firewall=firewall,
             voice_pipeline=voice_pipeline,

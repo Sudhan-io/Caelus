@@ -14,12 +14,14 @@ from PySide6.QtCore import QObject, Slot
 
 from shamu.agent.orchestrator import AgentOrchestrator
 from shamu.app import AgentWorker, sanitize_error_message
+from shamu.config import ShamuConfig, get_config
 from shamu.desktop.ipc_bridge import IPCMessage, ShamuWebChannelBridge
 from shamu.gateway.router import ModelGateway
 from shamu.memory.context_compactor import ContextCompactor
+from shamu.memory.embedding import EmbeddingEngine
 from shamu.memory.hybrid import HybridRetriever
 from shamu.memory.sqlite_store import SQLiteMemoryStore
-from shamu.security.approval_manager import ApprovalResponse
+from shamu.security.approval_manager import ApprovalRequest, ApprovalResponse
 from shamu.security.firewall import ExecutionFirewall
 from shamu.speech.pipeline import VoicePipeline
 from shamu.ui.bridge import CompanionState, UIBridge
@@ -33,6 +35,7 @@ class DesktopBackendAdapter(QObject):
     def __init__(
         self,
         bridge: ShamuWebChannelBridge,
+        config: Optional[ShamuConfig] = None,
         gateway: Optional[ModelGateway] = None,
         firewall: Optional[ExecutionFirewall] = None,
         voice_pipeline: Optional[VoicePipeline] = None,
@@ -43,16 +46,61 @@ class DesktopBackendAdapter(QObject):
     ):
         super().__init__(parent)
         self.ipc = bridge
+        self.config = config or get_config()
         self.gateway = gateway or ModelGateway()
+
+        # Initialize Memory Subsystem if not provided
+        self.memory_store = memory_store
+        self.embedding_engine = None
         self.retriever = retriever
-        self.memory_store = memory_store or getattr(retriever, "store", None)
-        self.firewall = firewall or ExecutionFirewall(memory_store=self.memory_store, retriever=self.retriever)
         self.compactor = compactor
-        self.voice_pipeline = voice_pipeline
+
+        if self.memory_store is None and getattr(self.config, "memory", None):
+            try:
+                self.memory_store = SQLiteMemoryStore(self.config.memory)
+                self.embedding_engine = EmbeddingEngine(self.config.memory)
+                if self.retriever is None:
+                    self.retriever = HybridRetriever(
+                        store=self.memory_store,
+                        embedding_engine=self.embedding_engine,
+                        config=self.config.memory,
+                    )
+                if self.compactor is None:
+                    self.compactor = ContextCompactor(
+                        store=self.memory_store,
+                        config=self.config.memory,
+                    )
+            except Exception as e:
+                logger.warning("Memory subsystem initialization failed: %s", e)
+
+        # Initialize ExecutionFirewall
+        self.firewall = firewall or ExecutionFirewall(
+            memory_store=self.memory_store,
+            retriever=self.retriever,
+        )
 
         # Use an internal UIBridge to maintain full compatibility with AgentWorker signals
         self.ui_bridge = UIBridge()
-        
+
+        # Initialize Voice Pipeline if not provided
+        self.voice_pipeline = voice_pipeline
+        if self.voice_pipeline is None:
+            try:
+                self.voice_pipeline = VoicePipeline(
+                    gateway=self.gateway,
+                    retriever=self.retriever,
+                    compactor=self.compactor,
+                    firewall=self.firewall,
+                )
+            except Exception as e:
+                logger.info("Voice pipeline unavailable or audio dependencies missing: %s", e)
+                self.voice_pipeline = None
+
+        if self.voice_pipeline and hasattr(self.voice_pipeline, "bridge"):
+            self.voice_pipeline.bridge = self.ui_bridge
+
+        self._setup_approval_handler()
+
         self.worker = AgentWorker(
             gateway=self.gateway,
             bridge=self.ui_bridge,
@@ -63,21 +111,52 @@ class DesktopBackendAdapter(QObject):
             memory_store=self.memory_store,
         )
 
+        # Restore previous active session history into worker
+        if self.memory_store:
+            try:
+                saved = self.memory_store._sync_load_session("default")
+                if saved:
+                    self.worker.history = list(saved)
+                    logger.info("Restored %d history messages into desktop adapter.", len(saved))
+            except Exception as e:
+                logger.debug("Session restore: %s", e)
+
         self._pending_approvals: Dict[str, Any] = {}
 
         self._connect_signals()
         self._register_ipc_handlers()
+
+    def _setup_approval_handler(self) -> None:
+        """Wires up the firewall approval manager to the UI bridge."""
+        async def ui_approval_handler(req: ApprovalRequest) -> ApprovalResponse:
+            loop = asyncio.get_running_loop()
+            future = loop.create_future()
+            if hasattr(self.ui_bridge, "companion_state_changed"):
+                try:
+                    self.ui_bridge.companion_state_changed.emit(CompanionState.WAITING_APPROVAL.value)
+                except Exception:
+                    pass
+            self.ui_bridge.approval_requested.emit(req, future)
+            return await future
+
+        if hasattr(self.firewall, "approval_manager") and self.firewall.approval_manager:
+            self.firewall.approval_manager.register_handler(ui_approval_handler)
 
     def start(self) -> None:
         """Start the background worker thread."""
         self.worker.start()
 
     def stop(self) -> None:
-        """Stop worker thread and voice capture."""
+        """Stop worker thread, voice pipeline, and close resources."""
         self.worker.stop()
         if self.voice_pipeline and hasattr(self.voice_pipeline, "capture"):
             try:
                 self.voice_pipeline.capture.cancel()
+            except Exception:
+                pass
+        if self.memory_store:
+            try:
+                self.memory_store.close()
             except Exception:
                 pass
 

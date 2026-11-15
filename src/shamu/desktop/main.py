@@ -1,0 +1,110 @@
+"""S.H.A.M.U. Desktop Experience Main Entry Point.
+
+Initializes the transparent click-through HUD desktop companion,
+connects the full Python intelligence backend, and runs the Qt event loop.
+"""
+
+from __future__ import annotations
+
+import argparse
+import ctypes
+import logging
+import os
+import sys
+from typing import Optional
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QApplication, QMessageBox
+
+from shamu.config import ShamuConfig, get_config, setup_logging
+from shamu.desktop.shell import ShamuDesktopShell
+
+logger = logging.getLogger(__name__)
+
+
+def create_parser() -> argparse.ArgumentParser:
+    """Creates the desktop CLI parser."""
+    parser = argparse.ArgumentParser(
+        prog="python -m shamu.desktop",
+        description="S.H.A.M.U. — Roamies-inspired JARVIS Desktop AI Companion for Windows 11",
+    )
+    parser.add_argument(
+        "--model", "-m",
+        type=str,
+        default=None,
+        help="Local Ollama model name (e.g. llama3.2:3b, qwen3.5:4b)",
+    )
+    parser.add_argument(
+        "--ollama-url",
+        type=str,
+        default=None,
+        help="Base URL for local Ollama instance (default: http://localhost:11434)",
+    )
+    parser.add_argument(
+        "--debug", "-d",
+        action="store_true",
+        help="Enable debug logging",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Synchronous desktop entry point."""
+    parser = create_parser()
+    args = parser.parse_args(argv if argv is not None else sys.argv[1:])
+
+    # 1. High-DPI and Windows Display Settings
+    try:
+        # Per-monitor DPI awareness v2 on Windows 10/11
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)
+    except Exception:
+        pass
+
+    # 2. Centralized logging setup
+    cfg = get_config()
+    log_level = "DEBUG" if args.debug else "INFO"
+    try:
+        setup_logging(level=log_level)
+    except Exception as e:
+        print(f"[SHAMU] Warning: Centralized logging setup deferred: {e}", file=sys.stderr)
+
+    logger.info("Initializing S.H.A.M.U. Desktop Companion...")
+
+    # 3. Model override if requested via CLI
+    if args.model:
+        cfg.local_model = args.model
+        logger.info("Local model overridden via CLI: %s", args.model)
+    if args.ollama_url:
+        cfg.ollama_url = args.ollama_url
+
+    # 4. QApplication Lifecycle
+    app = QApplication.instance()
+    if app is None:
+        app = QApplication(sys.argv)
+    app.setApplicationName("SHAMU Desktop Companion")
+    app.setQuitOnLastWindowClosed(False)
+
+    try:
+        shell = ShamuDesktopShell(
+            config=cfg,
+            model_name=args.model,
+            qapp=app,
+        )
+        return shell.run()
+    except Exception as e:
+        logger.exception("Fatal error launching S.H.A.M.U. Desktop Shell: %s", e)
+        # Display graphical error dialog so failure is visible
+        try:
+            msg_box = QMessageBox()
+            msg_box.setIcon(QMessageBox.Critical)
+            msg_box.setWindowTitle("S.H.A.M.U. Desktop Startup Error")
+            msg_box.setText("Failed to start S.H.A.M.U. Desktop Companion.")
+            msg_box.setInformativeText(str(e))
+            msg_box.exec()
+        except Exception:
+            pass
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -338,6 +338,7 @@ class TextToSpeech(TextToSpeechEngine):
         self._active_process: Optional[asyncio.subprocess.Process] = None
         self._stopped = False
         self._job_handle: Optional[Any] = job_handle
+        self._kokoro_failed: bool = False
 
     @classmethod
     def get_voice_catalog(cls) -> Dict[str, KokoroVoice]:
@@ -403,6 +404,8 @@ class TextToSpeech(TextToSpeechEngine):
         """Lazy-loads and caches Kokoro ONNX inference engine."""
         if self._kokoro_instance is not None:
             return self._kokoro_instance
+        if self._kokoro_failed:
+            return None
         try:
             import kokoro_onnx
             m_path = _find_kokoro_model_path(self.model_path)
@@ -411,6 +414,8 @@ class TextToSpeech(TextToSpeechEngine):
                 reason = f"Kokoro ONNX model files missing (model={m_path}, voices={v_path})"
                 logger.warning("TextToSpeech: %s", reason)
                 self.last_fallback_reason = reason
+                self._kokoro_failed = True
+                self.active_engine = "sapi5"
                 return None
             self._kokoro_instance = kokoro_onnx.Kokoro(str(m_path), str(v_path))
             self.model_path = str(m_path)
@@ -418,8 +423,10 @@ class TextToSpeech(TextToSpeechEngine):
             logger.info("TextToSpeech: Kokoro 82M ONNX initialized successfully (model=%s, voices=%s)", m_path, v_path)
             return self._kokoro_instance
         except Exception as e:
+            self._kokoro_failed = True
+            self.active_engine = "sapi5"
             reason = f"Kokoro ONNX initialization error: {e}"
-            logger.warning("TextToSpeech: %s", reason)
+            logger.warning("TextToSpeech: %s; falling back to SAPI5 for remainder of session", reason)
             self.last_fallback_reason = reason
             return None
 

@@ -1,5 +1,6 @@
 """Unified Model Gateway and dynamic failover router."""
 
+import logging
 from enum import Enum
 from typing import AsyncIterator, Callable, List, Optional, Any
 from shamu.types import ChatMessage, ToolDefinition, ChatChunk, ChatResponse
@@ -9,9 +10,11 @@ from shamu.protocols import (
     ContextWindowExceededError,
     ShamuError,
 )
-from shamu.gateway.ollama_provider import OllamaProvider
+from shamu.gateway.ollama_provider import OllamaProvider, get_installed_ollama_models
 from shamu.gateway.openrouter_provider import OpenRouterProvider
 from shamu.config import get_config
+
+logger = logging.getLogger(__name__)
 
 
 class RoutingPolicy(str, Enum):
@@ -33,12 +36,28 @@ class ModelGateway(ModelProvider):
         emit_notice: bool = True,
     ):
         cfg = get_config()
-        self.ollama = ollama_provider or OllamaProvider(
-            base_url=cfg.ollama_url,
-            model=cfg.local_model,
-            timeout=float(cfg.timeout_seconds),
-            inference_config=cfg.inference,
-        )
+        local_model = cfg.local_model
+        if ollama_provider is None:
+            installed = get_installed_ollama_models(cfg.ollama_url)
+            if installed:
+                installed_clean = [m.split(":")[0] for m in installed]
+                cfg_clean = local_model.split(":")[0]
+                if local_model not in installed and cfg_clean not in installed_clean:
+                    logger.info(
+                        "Configured local model '%s' not found in Ollama. Auto-selecting installed model '%s'",
+                        local_model,
+                        installed[0],
+                    )
+                    local_model = installed[0]
+
+            self.ollama = OllamaProvider(
+                base_url=cfg.ollama_url,
+                model=local_model,
+                timeout=float(cfg.timeout_seconds),
+                inference_config=cfg.inference,
+            )
+        else:
+            self.ollama = ollama_provider
         self.openrouter = openrouter_provider or OpenRouterProvider(
             model=cfg.fallback_model,
             timeout=float(cfg.timeout_seconds),
