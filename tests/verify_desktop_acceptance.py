@@ -213,6 +213,21 @@ def run_acceptance():
     loop.exec()
     capture_raw_overlay(view, SCREENSHOTS_DIR / "raw_overlay_05_workspace.png")
 
+    # -------------------------------------------------------------
+    # 6. Standalone Control Center Dashboard (raw_overlay_06_dashboard.png)
+    # -------------------------------------------------------------
+    print("Opening Standalone Dashboard and capturing raw_overlay_06_dashboard.png...")
+    shell.open_dashboard()
+    loop = QEventLoop()
+    QTimer.singleShot(1000, loop.quit)
+    loop.exec()
+    if shell._dashboard_window:
+        dash_pixmap = shell._dashboard_window.grab()
+        dash_file = SCREENSHOTS_DIR / "raw_overlay_06_dashboard.png"
+        dash_pixmap.save(str(dash_file), "PNG")
+        print(f"[STANDALONE DASHBOARD CAPTURE] Saved: {dash_file.name} ({dash_pixmap.width()}x{dash_pixmap.height()})")
+        shell._dashboard_window.hide()
+
     # Verify Click-Through
     print("Verifying Win32 click-through toggling...")
     set_window_clickthrough(hwnd, True)

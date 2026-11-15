@@ -93,6 +93,7 @@ class ShamuDesktopShell(QObject):
             on_toggle_ask_bar=self.toggle_ask_bar,
             on_toggle_workspace=self.toggle_workspace,
             on_open_settings=self.open_settings,
+            on_open_dashboard=self.open_dashboard,
             parent=self.overlay_view,
         )
         self._init_tray()
@@ -101,10 +102,12 @@ class ShamuDesktopShell(QObject):
         self.ipc.register_handler("shell.set_hot", self._on_set_hot)
         self.ipc.register_handler("shell.quit", lambda msg: self.quit())
         self.ipc.register_handler("shell.toggle_workspace", lambda msg: self.toggle_workspace())
+        self.ipc.register_handler("shell.open_dashboard", lambda msg: self.open_dashboard())
         self.ipc.register_handler("security.approval_request", self._on_approval_request_from_core)
 
         # Pending approval tracking
         self._active_modal: Optional[ApprovalModal] = None
+        self._dashboard_window: Optional[Any] = None
 
     def _init_overlay_window(self) -> None:
         """Configures the full-screen transparent click-through QWebEngineView."""
@@ -239,8 +242,35 @@ class ShamuDesktopShell(QObject):
             logger.debug("SetForegroundWindow call failed: %s", e)
 
     @Slot()
+    def open_dashboard(self, initial_tab: int = 0) -> None:
+        """Opens or reveals the standalone S.H.A.M.U. Dashboard window."""
+        if self._dashboard_window is None:
+            from shamu.desktop.dashboard import ShamuDashboardWindow
+            self._dashboard_window = ShamuDashboardWindow(
+                config=self.config,
+                memory_store=self.adapter.memory_store,
+                firewall=self.adapter.firewall,
+                voice_pipeline=self.adapter.voice_pipeline,
+            )
+            self._dashboard_window.settings_changed.connect(self._on_dashboard_settings_changed)
+
+        if initial_tab > 0 and hasattr(self._dashboard_window, "tabs"):
+            self._dashboard_window.tabs.setCurrentIndex(initial_tab)
+
+        self._dashboard_window.show()
+        self._dashboard_window.raise_()
+        self._dashboard_window.activateWindow()
+
+    def _on_dashboard_settings_changed(self, data: Dict[str, Any]) -> None:
+        """Handles settings modifications from Dashboard."""
+        if "orb_size" in data:
+            self.ipc.emit_event("companion.set_size", {"size": data["orb_size"]})
+        if data.get("reset_orb_position"):
+            self.ipc.emit_event("companion.reset_position", {})
+
+    @Slot()
     def open_settings(self) -> None:
-        """Opens the expanded workspace drawer directly to the Settings tab."""
+        """Opens settings in both workspace drawer and dashboard."""
         self.reveal_companion()
         self.ipc.emit_event("workspace.open_settings", {})
 
@@ -291,6 +321,11 @@ class ShamuDesktopShell(QObject):
         if self._active_modal:
             try:
                 self._active_modal.reject()
+            except Exception:
+                pass
+        if self._dashboard_window:
+            try:
+                self._dashboard_window.close()
             except Exception:
                 pass
         self.hotkey_listener.stop()

@@ -54,7 +54,14 @@
 
       switch (topic) {
         case 'agent.state':
+        case 'companion.state_changed':
           if (p.state) orb.setState(p.state);
+          break;
+        case 'companion.set_size':
+          if (p.size) orb.setSize(p.size);
+          break;
+        case 'companion.reset_position':
+          orb.resetPosition();
           break;
         case 'agent.status':
           if (p.status) {
@@ -179,6 +186,8 @@
   window.addEventListener('keydown', (e) => {
     if (e.ctrlKey && e.code === 'Space') {
       askBar.toggle(orb.x, orb.y);
+    } else if (e.key === 'Escape') {
+      send('agent.cancel', {});
     }
   });
 

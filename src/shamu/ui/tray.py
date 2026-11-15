@@ -40,6 +40,7 @@ class ShamuTrayIcon(QSystemTrayIcon):
         on_toggle_ask_bar: Optional[Callable[[], None]] = None,
         on_toggle_workspace: Optional[Callable[[], None]] = None,
         on_open_settings: Optional[Callable[[], None]] = None,
+        on_open_dashboard: Optional[Callable[[], None]] = None,
         parent=None,
     ):
         super().__init__(create_default_icon(), parent)
@@ -51,6 +52,7 @@ class ShamuTrayIcon(QSystemTrayIcon):
         self.on_toggle_ask_bar = on_toggle_ask_bar
         self.on_toggle_workspace = on_toggle_workspace
         self.on_open_settings = on_open_settings
+        self.on_open_dashboard = on_open_dashboard
 
         self._init_menu()
         self.activated.connect(self._on_activated)
@@ -90,17 +92,22 @@ class ShamuTrayIcon(QSystemTrayIcon):
         ask_act = menu.addAction("Open Ask Bar (Ctrl+Space)")
         ask_act.triggered.connect(self._trigger_ask_bar)
 
-        # 3. Workspace
+        # 3. Control Center / Dashboard
+        if self.on_open_dashboard:
+            dash_act = menu.addAction("Open Dashboard...")
+            dash_act.triggered.connect(self.on_open_dashboard)
+
+        # 4. Workspace
         if self.on_toggle_workspace:
             ws_act = menu.addAction("Toggle Workspace")
             ws_act.triggered.connect(self.on_toggle_workspace)
 
-        # 4. Settings
+        # 5. Settings
         if self.on_open_settings:
             settings_act = menu.addAction("Settings")
             settings_act.triggered.connect(self.on_open_settings)
 
-        # 5. Push to talk
+        # 6. Push to talk
         ptt_act = menu.addAction("Push to Talk (Mic)")
         ptt_act.triggered.connect(self.on_ptt)
 

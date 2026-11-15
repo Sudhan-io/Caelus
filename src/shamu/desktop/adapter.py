@@ -176,6 +176,8 @@ class DesktopBackendAdapter(QObject):
     def _register_ipc_handlers(self) -> None:
         """Register handlers for commands received from the frontend."""
         self.ipc.register_handler("agent.prompt", self._handle_prompt)
+        self.ipc.register_handler("agent.cancel", self._handle_cancel)
+        self.ipc.register_handler("agent.barge_in", self._handle_cancel)
         self.ipc.register_handler("voice.ptt_press", self._handle_ptt_press)
         self.ipc.register_handler("voice.ptt_release", self._handle_ptt_release)
         self.ipc.register_handler("security.approval_response", self._handle_approval_response)
@@ -188,6 +190,11 @@ class DesktopBackendAdapter(QObject):
             return
         logger.info("Desktop prompt received: %s", text[:80])
         self.worker.submit_user_message(text)
+
+    def _handle_cancel(self, msg: IPCMessage) -> None:
+        logger.info("Cancellation / Barge-in requested from frontend")
+        if hasattr(self.worker, "barge_in"):
+            self.worker.barge_in()
 
     def _handle_ptt_press(self, msg: IPCMessage) -> None:
         logger.debug("PTT press received from frontend")

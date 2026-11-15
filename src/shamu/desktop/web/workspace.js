@@ -17,6 +17,15 @@
         closeBtn.addEventListener('click', () => this.hide());
       }
 
+      const dashBtn = document.getElementById('ws-btn-open-dashboard');
+      if (dashBtn) {
+        dashBtn.addEventListener('click', () => {
+          if (this.host && this.host.send) {
+            this.host.send('shell.open_dashboard', {});
+          }
+        });
+      }
+
       const tabs = document.querySelectorAll('.ws-tab');
       tabs.forEach((tab) => {
         tab.addEventListener('click', (e) => {

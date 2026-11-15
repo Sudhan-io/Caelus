@@ -6,12 +6,55 @@
       this.content = document.getElementById('sb-content');
       this.title = document.getElementById('sb-title');
       this.isOpen = false;
+      this.isPinned = false;
       this.text = '';
       this.lingerTimer = null;
 
+      this._initListeners();
+    }
+
+    _initListeners() {
       const closeBtn = document.getElementById('sb-close');
       if (closeBtn) {
-        closeBtn.addEventListener('click', () => this.hide());
+        closeBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          this.hide();
+        });
+      }
+
+      const pinBtn = document.getElementById('sb-pin');
+      if (pinBtn) {
+        pinBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          this.togglePin();
+        });
+      }
+
+      const expandBtn = document.getElementById('sb-expand');
+      if (expandBtn) {
+        expandBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          if (window.workspace) {
+            window.workspace.show();
+            window.workspace.switchTab('chat');
+          }
+        });
+      }
+    }
+
+    togglePin() {
+      this.isPinned = !this.isPinned;
+      const pinBtn = document.getElementById('sb-pin');
+      if (pinBtn) {
+        if (this.isPinned) {
+          pinBtn.classList.add('pinned');
+          pinBtn.title = 'Unpin bubble';
+          this.cancelLinger();
+        } else {
+          pinBtn.classList.remove('pinned');
+          pinBtn.title = 'Pin bubble';
+          this.startLinger();
+        }
       }
     }
 
@@ -24,10 +67,50 @@
 
     hide() {
       this.isOpen = false;
+      this.isPinned = false;
+      const pinBtn = document.getElementById('sb-pin');
+      if (pinBtn) {
+        pinBtn.classList.remove('pinned');
+      }
       this.el.classList.remove('active');
       this.text = '';
-      if (this.content) this.content.textContent = '';
+      if (this.content) this.content.innerHTML = '';
       this.cancelLinger();
+    }
+
+    _renderText() {
+      if (!this.content) return;
+      this.content.innerHTML = this._formatMarkdown(this.text);
+      this.content.scrollTop = this.content.scrollHeight;
+    }
+
+    _formatMarkdown(text) {
+      if (!text) return '';
+      // Escape HTML special characters
+      let escaped = text
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+
+      // Code blocks (```lang ... ```)
+      escaped = escaped.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, (_, lang, code) => {
+        return `<pre class="sb-code-block"><code>${code.trim()}</code></pre>`;
+      });
+
+      // Inline code (`...`)
+      escaped = escaped.replace(/`([^`]+)`/g, '<code class="sb-inline-code">$1</code>');
+
+      // Bold (**...**)
+      escaped = escaped.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+
+      // Italic (*...*)
+      escaped = escaped.replace(/\*([^*]+)\*/g, '<em>$1</em>');
+
+      // Paragraphs & line breaks
+      escaped = escaped.replace(/\n\n+/g, '</p><p>');
+      escaped = escaped.replace(/\n/g, '<br>');
+
+      return `<p>${escaped}</p>`;
     }
 
     appendToken(token) {
@@ -35,27 +118,32 @@
         this.show();
       }
       this.text += token;
-      if (this.content) {
-        this.content.textContent = this.text;
-        this.content.scrollTop = this.content.scrollHeight;
-      }
+      this._renderText();
       this.cancelLinger();
     }
 
     setText(text, title = 'SHAMU') {
       this.show(title);
       this.text = text;
-      if (this.content) {
-        this.content.textContent = text;
-      }
+      this._renderText();
       this.startLinger();
     }
 
-    startLinger(seconds = 6) {
+    startLinger(explicitSeconds = null) {
+      if (this.isPinned) return;
       this.cancelLinger();
+
+      let durationSec = explicitSeconds;
+      if (!durationSec) {
+        const words = (this.text || '').trim().split(/\s+/).length;
+        durationSec = Math.max(7, Math.min(35, Math.round(words * 0.35)));
+      }
+
       this.lingerTimer = setTimeout(() => {
-        this.hide();
-      }, seconds * 1000);
+        if (!this.isPinned) {
+          this.hide();
+        }
+      }, durationSec * 1000);
     }
 
     cancelLinger() {
@@ -68,20 +156,28 @@
     updateAnchor(orbX, orbY, orbRadius) {
       if (!this.isOpen) return;
 
-      const w = 400;
-      const h = this.el.offsetHeight || 130;
+      const w = 420;
+      const h = this.el.offsetHeight || 140;
+
+      // Prefer placing to the left of the orb
       let x = orbX - orbRadius - w - 24;
       let y = orbY - h / 2;
 
-      // Flip to right if hitting left screen edge
-      if (x < 20) {
+      // If near left screen edge, flip to right of the orb
+      if (x < 24) {
         x = orbX + orbRadius + 24;
       }
-      if (x + w > window.innerWidth - 20) {
-        x = window.innerWidth - w - 20;
+
+      // If bottom edge touches Windows taskbar area (bottom 65px), reposition above orb
+      if (y + h > window.innerHeight - 65) {
+        y = orbY - orbRadius - h - 16;
       }
-      if (y < 20) y = 20;
-      if (y + h > window.innerHeight - 20) y = window.innerHeight - h - 20;
+      if (y < 24) {
+        y = 24;
+      }
+      if (x + w > window.innerWidth - 24) {
+        x = window.innerWidth - w - 24;
+      }
 
       this.el.style.left = `${Math.round(x)}px`;
       this.el.style.top = `${Math.round(y)}px`;

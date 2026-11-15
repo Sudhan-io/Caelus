@@ -68,3 +68,15 @@ def test_desktop_shell_clean_shutdown(qapp):
     assert shell.overlay_view.isVisible() is True
     shell.quit()
     assert shell.overlay_view.isVisible() is False
+
+
+def test_desktop_shell_open_dashboard(qapp):
+    shell = ShamuDesktopShell(qapp=qapp)
+    try:
+        assert shell._dashboard_window is None
+        shell.open_dashboard()
+        assert shell._dashboard_window is not None
+        assert shell._dashboard_window.isVisible() is True
+        assert shell._dashboard_window.tabs.count() == 8
+    finally:
+        shell.quit()

@@ -767,7 +767,9 @@ class TextToSpeech(TextToSpeechEngine):
                         return
                 except Exception as e:
                     self.last_fallback_reason = f"Kokoro ONNX synthesis failed: {e}"
-                    logger.warning("TextToSpeech: %s", self.last_fallback_reason)
+                    self._kokoro_failed = True
+                    self.active_engine = "sapi5"
+                    logger.warning("TextToSpeech: %s; falling back to SAPI5 for remainder of session", self.last_fallback_reason)
 
         # 2. Piper Secondary Synthesis
         if self.active_engine == "piper" or self.is_piper_available:

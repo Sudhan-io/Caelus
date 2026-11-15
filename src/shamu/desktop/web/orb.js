@@ -17,8 +17,13 @@
 
   class JarvisOrb {
     constructor() {
-      // Dimensions: intentional, prominent JARVIS companion size
-      this.baseRadius = 68;
+      // Dimensions: intentional, prominent JARVIS companion size (configurable)
+      let savedSize = 68;
+      try {
+        const s = parseInt(localStorage.getItem('shamu_orb_size'), 10);
+        if (!isNaN(s) && s >= 40 && s <= 120) savedSize = s;
+      } catch (e) {}
+      this.baseRadius = savedSize;
       this.radius = this.baseRadius;
 
       // Position and physics: default bottom-right dock over desktop
@@ -64,14 +69,46 @@
     }
 
     setState(newState) {
-      if (this.state !== newState) {
-        this.state = newState;
+      const stateMap = {
+        'idle': 'idle',
+        'ready': 'idle',
+        'listening': 'listening',
+        'thinking': 'thinking',
+        'processing': 'thinking',
+        'speaking': 'speaking',
+        'working': 'working',
+        'tool_executing': 'working',
+        'waiting_approval': 'attention',
+        'attention': 'attention',
+        'error': 'error',
+      };
+      const mapped = stateMap[newState] || 'idle';
+      if (this.state !== mapped) {
+        this.state = mapped;
         if (window.ShamuSFX) {
-          if (newState === 'error') window.ShamuSFX.play('error');
-          else if (newState === 'attention') window.ShamuSFX.play('pip');
-          else if (newState === 'thinking') window.ShamuSFX.play('whoosh');
+          if (mapped === 'error') window.ShamuSFX.play('error');
+          else if (mapped === 'attention') window.ShamuSFX.play('pip');
+          else if (mapped === 'thinking') window.ShamuSFX.play('whoosh');
         }
       }
+    }
+
+    setSize(size) {
+      this.baseRadius = clamp(size, 40, 120);
+      this.radius = this.baseRadius;
+      try {
+        localStorage.setItem('shamu_orb_size', this.baseRadius.toString());
+      } catch (e) {}
+    }
+
+    resetPosition() {
+      this.targetX = window.innerWidth - 150;
+      this.targetY = window.innerHeight - 180;
+      this.vx = 0;
+      this.vy = 0;
+      try {
+        localStorage.removeItem('shamu_orb_pos');
+      } catch (e) {}
     }
 
     setAudioLevel(lvl) {
