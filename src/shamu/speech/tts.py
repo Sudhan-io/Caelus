@@ -13,6 +13,17 @@ from typing import Any, AsyncIterator, Dict, List, Optional
 
 import numpy as np
 
+# NumPy 2.x hygiene (HYG-P2-01): ensure sounddevice._array uses safe np.reshape instead of deprecated data.shape = -1, channels
+try:
+    import sounddevice as _sd
+    if hasattr(_sd, "_array"):
+        def _safe_sd_array(buffer, channels, dtype):
+            data = np.frombuffer(buffer, dtype=dtype)
+            return data.reshape(-1, channels)
+        _sd._array = _safe_sd_array
+except Exception:
+    pass
+
 from shamu.protocols import TextToSpeechEngine, SpeechProcessingError
 
 logger = logging.getLogger(__name__)

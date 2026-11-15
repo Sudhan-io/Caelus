@@ -56,6 +56,6 @@ asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
 pythonpath = ["src", "."]
 filterwarnings = [
-    "ignore:Setting the shape on a NumPy array has been deprecated in NumPy 2.5:DeprecationWarning:sounddevice",
+    "ignore:Setting the shape on a NumPy array has been deprecated.*:DeprecationWarning",
 ]
 
