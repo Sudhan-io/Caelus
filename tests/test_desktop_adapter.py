@@ -1,13 +1,13 @@
-"""Integration Tests for S.H.A.M.U. Desktop Backend Adapter."""
+"""Integration Tests for Caelus Desktop Backend Adapter."""
 
 import asyncio
 import pytest
 from PySide6.QtWidgets import QApplication
 
-from shamu.desktop.adapter import DesktopBackendAdapter
-from shamu.desktop.ipc_bridge import IPCMessage, ShamuWebChannelBridge
-from shamu.gateway.router import ModelGateway
-from shamu.security.approval_manager import ApprovalRequest, ApprovalResponse, PermissionTier
+from caelus.desktop.adapter import DesktopBackendAdapter
+from caelus.desktop.ipc_bridge import IPCMessage, CaelusWebChannelBridge
+from caelus.gateway.router import ModelGateway
+from caelus.security.approval_manager import ApprovalRequest, ApprovalResponse, PermissionTier
 
 
 @pytest.fixture(scope="session")
@@ -19,7 +19,7 @@ def qapp():
 
 
 def test_adapter_initialization_and_signal_forwarding(qapp):
-    bridge = ShamuWebChannelBridge()
+    bridge = CaelusWebChannelBridge()
     adapter = DesktopBackendAdapter(bridge=bridge)
 
     emitted_events = []
@@ -65,7 +65,7 @@ def test_adapter_initialization_and_signal_forwarding(qapp):
 
 
 def test_adapter_prompt_submission(qapp, monkeypatch):
-    bridge = ShamuWebChannelBridge()
+    bridge = CaelusWebChannelBridge()
     adapter = DesktopBackendAdapter(bridge=bridge)
 
     submitted = []
@@ -84,7 +84,7 @@ def test_adapter_prompt_submission(qapp, monkeypatch):
 
 
 def test_adapter_approval_roundtrip(qapp):
-    bridge = ShamuWebChannelBridge()
+    bridge = CaelusWebChannelBridge()
     adapter = DesktopBackendAdapter(bridge=bridge)
 
     emitted_events = []

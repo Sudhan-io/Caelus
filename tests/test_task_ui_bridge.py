@@ -5,11 +5,11 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from rich.console import Console
 
-from shamu.app import UIBridge
-from shamu.cli import ShamuREPL
-from shamu.gateway.router import ModelGateway, RoutingPolicy
-from shamu.security.approval_manager import ApprovalResponse
-from shamu.tasks.models import (
+from caelus.app import UIBridge
+from caelus.cli import CaelusREPL
+from caelus.gateway.router import ModelGateway, RoutingPolicy
+from caelus.security.approval_manager import ApprovalResponse
+from caelus.tasks.models import (
     PlanCompletedEvent,
     PlanStartedEvent,
     StepCompletedEvent,
@@ -23,9 +23,9 @@ from shamu.tasks.models import (
     TaskStep,
     VerificationType,
 )
-from shamu.tasks.storage import TaskStorage
-from shamu.tasks.ui_bridge import TaskUIBridge
-from shamu.types import ChatChunk
+from caelus.tasks.storage import TaskStorage
+from caelus.tasks.ui_bridge import TaskUIBridge
+from caelus.types import ChatChunk
 
 
 def make_sample_plan() -> TaskPlan:
@@ -225,7 +225,7 @@ async def test_cli_plan_command_missing_objective():
     """Verifies /plan without objective prints usage instructions."""
     console = Console(record=True)
     mock_gateway = MagicMock()
-    repl = ShamuREPL(gateway=mock_gateway, console=console)
+    repl = CaelusREPL(gateway=mock_gateway, console=console)
 
     should_exit = repl.handle_slash_command("/plan")
     if asyncio.iscoroutine(should_exit):
@@ -256,7 +256,7 @@ async def test_cli_plan_command_user_cancelled():
     mock_gateway.openrouter = MagicMock(model="fallback-model")
     mock_gateway.policy = RoutingPolicy.AUTO_FALLBACK
 
-    repl = ShamuREPL(gateway=mock_gateway, console=console)
+    repl = CaelusREPL(gateway=mock_gateway, console=console)
 
     with patch("builtins.input", return_value="n"):
         res = repl.handle_slash_command("/plan Create testfile")
@@ -294,7 +294,7 @@ async def test_cli_plan_command_user_approved_execution(tmp_path):
     mock_gateway.openrouter = MagicMock(model="fallback-model")
     mock_gateway.policy = RoutingPolicy.AUTO_FALLBACK
 
-    repl = ShamuREPL(gateway=mock_gateway, console=console)
+    repl = CaelusREPL(gateway=mock_gateway, console=console)
     repl._auto_approve_plan = True
     if repl.firewall and repl.firewall.approval_manager:
         repl.firewall.approval_manager.register_handler(

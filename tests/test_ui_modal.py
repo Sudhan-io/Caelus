@@ -5,7 +5,7 @@ import pytest
 from PySide6.QtCore import Qt, QEvent
 from PySide6.QtGui import QKeyEvent, QCloseEvent
 from PySide6.QtWidgets import QApplication
-from shamu.ui.modal import ApprovalModal
+from caelus.ui.modal import ApprovalModal
 
 
 @pytest.fixture(scope="session")
@@ -212,7 +212,7 @@ def test_approval_modal_clean_normal_formatting(qapp):
     )
 
     label_text = modal.desc_label.text()
-    assert f"SHAMU is requesting to execute <b>{tool_name}</b>.<br><span style='color: #adb5bd;'>{reason}</span>" == label_text
+    assert f"Caelus is requesting to execute <b>{tool_name}</b>.<br><span style='color: #adb5bd;'>{reason}</span>" == label_text
     assert modal.approve_btn.isEnabled() is True
     assert modal.deny_btn.isEnabled() is True
     assert modal.timeout_remaining in (30, 60)

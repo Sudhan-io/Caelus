@@ -2,7 +2,7 @@ import os
 import sys
 import pytest
 from pathlib import Path
-from shamu.security.path_guard import WindowsPathGuard, PathSecurityViolationError
+from caelus.security.path_guard import WindowsPathGuard, PathSecurityViolationError
 
 # Real WinAPI junction support
 try:
@@ -218,30 +218,30 @@ def test_reject_clock_dos_device(workspace_dirs):
 # CANON-P0-02 Secret Protection & Protected Directory Tests
 # ==============================================================================
 
-def test_reject_dot_shamu_directory_and_contents(workspace_dirs):
-    """CANON-P0-02: .shamu application state and all nested files must be blocked."""
+def test_reject_dot_caelus_directory_and_contents(workspace_dirs):
+    """CANON-P0-02: .caelus application state and all nested files must be blocked."""
     ws, _ = workspace_dirs
     guard = WindowsPathGuard(workspace_root=ws)
 
-    shamu_dir = ws / ".shamu"
-    shamu_dir.mkdir()
-    (shamu_dir / "master.key").write_bytes(b"SUPER_SECRET_KEY")
-    (shamu_dir / "audit.db").write_text("sqlite format")
-    nested_dir = shamu_dir / "checkpoints"
+    caelus_dir = ws / ".caelus"
+    caelus_dir.mkdir()
+    (caelus_dir / "master.key").write_bytes(b"SUPER_SECRET_KEY")
+    (caelus_dir / "audit.db").write_text("sqlite format")
+    nested_dir = caelus_dir / "checkpoints"
     nested_dir.mkdir()
     (nested_dir / "state.json").write_text("{}")
 
-    shamu_targets = [
-        str(shamu_dir),
-        str(shamu_dir / "master.key"),
-        str(shamu_dir / "audit.db"),
+    caelus_targets = [
+        str(caelus_dir),
+        str(caelus_dir / "master.key"),
+        str(caelus_dir / "audit.db"),
         str(nested_dir / "state.json"),
-        ".shamu",
-        r".shamu\master.key",
-        ".shamu/audit.db",
-        r"subdir\..\.shamu\master.key",
+        ".caelus",
+        r".caelus\master.key",
+        ".caelus/audit.db",
+        r"subdir\..\.caelus\master.key",
     ]
-    for target in shamu_targets:
+    for target in caelus_targets:
         with pytest.raises(PathSecurityViolationError, match="protected"):
             guard.authorize_path(target, mode="read")
         assert guard.is_safe_path(target, mode="read") is False
@@ -373,8 +373,8 @@ def test_case_variance_defense_in_depth(workspace_dirs):
         ".eNv.LoCaL",
         ".GIT/config",
         ".Git/HEAD",
-        ".SHAMU/MASTER.KEY",
-        ".sHaMu/audit.db",
+        ".CAELUS/MASTER.KEY",
+        ".CaElUs/audit.db",
         "ID_RSA",
         "Id_Ed25519",
         "MASTER.KEY",
@@ -393,7 +393,7 @@ def test_nonexistent_sensitive_targets_rejected_fail_closed(workspace_dirs):
 
     future_secrets = [
         ws / ".env",
-        ws / ".shamu" / "future.key",
+        ws / ".caelus" / "future.key",
         ws / ".git" / "hooks" / "evil.ps1",
         ws / "stolen_id_rsa",
         ws / "new_master.key",
@@ -407,18 +407,18 @@ def test_nonexistent_sensitive_targets_rejected_fail_closed(workspace_dirs):
 
 @pytest.mark.skipif(not (sys.platform == "win32" and HAS_WINAPI), reason="Real Windows NTFS junction test")
 def test_junction_to_protected_directory_blocked(workspace_dirs):
-    """CANON-P0-02: NTFS junction to .shamu or .git must resolve physically and be blocked."""
+    """CANON-P0-02: NTFS junction to .caelus or .git must resolve physically and be blocked."""
     ws, _ = workspace_dirs
     guard = WindowsPathGuard(workspace_root=ws)
 
-    real_shamu = ws / ".shamu"
-    real_shamu.mkdir()
-    secret_key = real_shamu / "master.key"
+    real_caelus = ws / ".caelus"
+    real_caelus.mkdir()
+    secret_key = real_caelus / "master.key"
     secret_key.write_bytes(b"SECRET_KEY_123")
 
     junction_alias = ws / "innocent_folder"
     try:
-        _winapi.CreateJunction(str(real_shamu), str(junction_alias))
+        _winapi.CreateJunction(str(real_caelus), str(junction_alias))
     except (OSError, NotImplementedError) as e:
         pytest.skip(f"Junction creation not supported: {e}")
 

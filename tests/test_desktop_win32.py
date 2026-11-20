@@ -1,10 +1,10 @@
-"""Unit Tests for S.H.A.M.U. Desktop Win32 Native Integration."""
+"""Unit Tests for Caelus Desktop Win32 Native Integration."""
 
 import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QWidget
 
-from shamu.desktop.win32 import (
+from caelus.desktop.win32 import (
     get_cursor_pos,
     is_window_clickthrough,
     set_display_affinity_exclude,

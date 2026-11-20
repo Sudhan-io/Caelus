@@ -1,6 +1,6 @@
 import pytest
-from shamu.protocols import (
-    ShamuError,
+from caelus.protocols import (
+    CaelusError,
     AudioDeviceError,
     SpeechProcessingError,
     SpeechToTextEngine,
@@ -11,11 +11,11 @@ from shamu.protocols import (
 
 def test_speech_exceptions():
     err1 = AudioDeviceError("Microphone not found")
-    assert isinstance(err1, ShamuError)
+    assert isinstance(err1, CaelusError)
     assert "Microphone not found" in str(err1)
 
     err2 = SpeechProcessingError("Transcription failed")
-    assert isinstance(err2, ShamuError)
+    assert isinstance(err2, CaelusError)
 
 
 def test_speech_protocols_runtime_checkable():

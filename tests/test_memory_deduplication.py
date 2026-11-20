@@ -5,13 +5,13 @@ from pathlib import Path
 import pytest
 from unittest.mock import AsyncMock, MagicMock
 
-from shamu.config import MemoryConfig
-from shamu.memory.sqlite import SQLiteMemoryStore as SQLiteStoreAlias
-from shamu.memory.store import SQLiteMemoryStore as StoreAlias
-from shamu.memory.sqlite_store import SQLiteMemoryStore
-from shamu.tasks.executor import ingest_task_execution_report
-from shamu.tasks.models import TaskExecutionReport, TaskPlan, TaskStatus, TaskStep
-from shamu.types import MemoryRecord
+from caelus.config import MemoryConfig
+from caelus.memory.sqlite import SQLiteMemoryStore as SQLiteStoreAlias
+from caelus.memory.store import SQLiteMemoryStore as StoreAlias
+from caelus.memory.sqlite_store import SQLiteMemoryStore
+from caelus.tasks.executor import ingest_task_execution_report
+from caelus.tasks.models import TaskExecutionReport, TaskPlan, TaskStatus, TaskStep
+from caelus.types import MemoryRecord
 
 
 def normalize(vec):
@@ -28,7 +28,7 @@ def temp_store(tmp_path: Path):
 
 
 def test_memory_module_aliases():
-    """Verify shamu.memory.sqlite and shamu.memory.store export SQLiteMemoryStore."""
+    """Verify memory modules export SQLiteMemoryStore."""
     assert SQLiteStoreAlias is SQLiteMemoryStore
     assert StoreAlias is SQLiteMemoryStore
 

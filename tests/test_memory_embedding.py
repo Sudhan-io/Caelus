@@ -1,7 +1,7 @@
 import math
 import pytest
-from shamu.config import MemoryConfig
-from shamu.memory.embedding import EmbeddingEngine, MockEmbeddingBackend, normalize_vector, cosine_similarity
+from caelus.config import MemoryConfig
+from caelus.memory.embedding import EmbeddingEngine, MockEmbeddingBackend, normalize_vector, cosine_similarity
 
 
 def test_embedding_engine_default_unavailable_without_dependencies(monkeypatch):

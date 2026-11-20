@@ -5,7 +5,7 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 import pytest
 
-from shamu.config import LoggingConfig, setup_logging, ShamuConfig
+from caelus.config import LoggingConfig, setup_logging, CaelusConfig
 
 
 def test_logging_config_defaults_and_paths(tmp_path: Path):
@@ -13,7 +13,7 @@ def test_logging_config_defaults_and_paths(tmp_path: Path):
     cfg = LoggingConfig(log_dir=str(tmp_path / "custom_logs"))
     assert cfg.max_bytes == 10 * 1024 * 1024
     assert cfg.backup_count == 5
-    assert cfg.resolved_log_path == (tmp_path / "custom_logs" / "shamu.log").resolve()
+    assert cfg.resolved_log_path == (tmp_path / "custom_logs" / "caelus.log").resolve()
 
 
 def test_setup_logging_creates_rotating_file_handler(tmp_path: Path):
@@ -31,7 +31,7 @@ def test_setup_logging_creates_rotating_file_handler(tmp_path: Path):
     for h in logging.getLogger().handlers:
         h.flush()
 
-    log_file = log_dir / "shamu.log"
+    log_file = log_dir / "caelus.log"
     assert log_file.is_file()
 
     content = log_file.read_text(encoding="utf-8")
@@ -76,7 +76,7 @@ def test_setup_logging_rotation_trigger(tmp_path: Path):
     for h in logging.getLogger().handlers:
         h.flush()
 
-    # Backup file shamu.log.1 should exist
-    backup_file = log_dir / "shamu.log.1"
-    assert (log_dir / "shamu.log").is_file()
+    # Backup file caelus.log.1 should exist
+    backup_file = log_dir / "caelus.log.1"
+    assert (log_dir / "caelus.log").is_file()
     assert backup_file.is_file()

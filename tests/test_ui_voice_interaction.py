@@ -15,11 +15,11 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from PySide6.QtCore import QCoreApplication
 from PySide6.QtWidgets import QApplication
 
-from shamu.ui.bridge import UIBridge, CompanionState
-from shamu.types import ChatMessage, Role
-from shamu.speech.pipeline import VoicePipeline
-from shamu.agent.orchestrator import TokenChunk, TurnReset, StatusUpdate
-from shamu.app import AgentWorker
+from caelus.ui.bridge import UIBridge, CompanionState
+from caelus.types import ChatMessage, Role
+from caelus.speech.pipeline import VoicePipeline
+from caelus.agent.orchestrator import TokenChunk, TurnReset, StatusUpdate
+from caelus.app import AgentWorker
 
 
 @pytest.fixture(scope="session")

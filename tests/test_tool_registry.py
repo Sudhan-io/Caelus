@@ -1,5 +1,5 @@
 import pytest
-from shamu.security.tool_registry import (
+from caelus.security.tool_registry import (
     ToolRegistry,
     ToolCapability,
     PermissionTier,
@@ -121,7 +121,7 @@ def test_validate_call_rejects_non_dict_arguments():
 
 
 def test_synchronized_builtin_tools_match_firewall_tiers():
-    from shamu.security.firewall import TIER_1_TOOLS, TIER_2_TOOLS, TIER_3_TOOLS
+    from caelus.security.firewall import TIER_1_TOOLS, TIER_2_TOOLS, TIER_3_TOOLS
 
     reg = ToolRegistry()
     expected_all_builtins = {
@@ -165,11 +165,11 @@ def test_synchronized_builtin_tools_match_firewall_tiers():
 
 def test_permission_tier_single_authoritative_source():
     """Verify PermissionTier is unified into a single authoritative class across all modules."""
-    from shamu.types import PermissionTier as TypesTier
-    from shamu.security.tool_registry import PermissionTier as RegistryTier
-    from shamu.security.firewall import PermissionTier as FirewallTier
-    from shamu.security import PermissionTier as SecurityTier
-    from shamu.protocols import PermissionTier as ProtocolsTier
+    from caelus.types import PermissionTier as TypesTier
+    from caelus.security.tool_registry import PermissionTier as RegistryTier
+    from caelus.security.firewall import PermissionTier as FirewallTier
+    from caelus.security import PermissionTier as SecurityTier
+    from caelus.protocols import PermissionTier as ProtocolsTier
 
     assert TypesTier is RegistryTier
     assert TypesTier is FirewallTier
@@ -218,7 +218,7 @@ def test_permission_tier_backward_compatibility_and_equivalence():
 
 def test_registry_and_firewall_tier_alignment(tmp_path):
     """Verify that all capabilities in ToolRegistry align with ExecutionFirewall evaluation."""
-    from shamu.security.firewall import ExecutionFirewall
+    from caelus.security.firewall import ExecutionFirewall
 
     fw = ExecutionFirewall(workspace_root=tmp_path)
     reg = ToolRegistry.create_default()

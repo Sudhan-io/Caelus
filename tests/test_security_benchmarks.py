@@ -1,9 +1,9 @@
 import time
 from pathlib import Path
 import pytest
-from shamu.security.path_guard import WindowsPathGuard
-from shamu.security.audit_ledger import AuditLedger
-from shamu.security.tool_registry import PermissionTier
+from caelus.security.path_guard import WindowsPathGuard
+from caelus.security.audit_ledger import AuditLedger
+from caelus.security.tool_registry import PermissionTier
 
 
 def test_path_canonicalization_benchmark(tmp_path: Path):

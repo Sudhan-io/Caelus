@@ -1,9 +1,9 @@
 import asyncio
 import time
 import pytest
-from shamu.protocols import PermissionDeniedError
-from shamu.security.tool_registry import PermissionTier
-from shamu.security.approval_manager import (
+from caelus.protocols import PermissionDeniedError
+from caelus.security.tool_registry import PermissionTier
+from caelus.security.approval_manager import (
     ApprovalManager,
     ApprovalRequest,
     ApprovalResponse,

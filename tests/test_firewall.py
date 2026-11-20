@@ -1,7 +1,7 @@
 from pathlib import Path
 import pytest
-from shamu.security.firewall import SecurityFirewall, PermissionTier, PermissionDecision
-from shamu.security.audit import AuditLogger
+from caelus.security.firewall import SecurityFirewall, PermissionTier, PermissionDecision
+from caelus.security.audit import AuditLogger
 
 
 def test_permission_tier_classification(tmp_path: Path):
@@ -69,10 +69,10 @@ async def test_toctou_junction_race_condition_blocked(tmp_path: Path):
     except ImportError:
         has_junction = False
 
-    from shamu.protocols import PermissionDeniedError
-    from shamu.security.approval_manager import ApprovalManager, ApprovalResponse
-    from shamu.security.audit_ledger import AuditLedger
-    from shamu.security.firewall import ExecutionFirewall
+    from caelus.protocols import PermissionDeniedError
+    from caelus.security.approval_manager import ApprovalManager, ApprovalResponse
+    from caelus.security.audit_ledger import AuditLedger
+    from caelus.security.firewall import ExecutionFirewall
 
     ws = tmp_path / "workspace"
     ws.mkdir()
@@ -82,8 +82,8 @@ async def test_toctou_junction_race_condition_blocked(tmp_path: Path):
     sub = ws / "sub"
     sub.mkdir()
 
-    audit_dir = ws / ".shamu" / "audit"
-    cp_dir = ws / ".shamu" / "checkpoints"
+    audit_dir = ws / ".caelus" / "audit"
+    cp_dir = ws / ".caelus" / "checkpoints"
     audit_dir.mkdir(parents=True)
     cp_dir.mkdir(parents=True)
     ledger = AuditLedger(
@@ -130,7 +130,7 @@ async def test_toctou_junction_race_condition_blocked(tmp_path: Path):
             nonlocal call_count
             call_count += 1
             if call_count >= 2:
-                from shamu.security.path_guard import PathSecurityViolationError
+                from caelus.security.path_guard import PathSecurityViolationError
                 raise PathSecurityViolationError("Simulated TOCTOU junction flip to outside root")
             return original_auth(path_str, mode=mode)
 
@@ -147,12 +147,12 @@ async def test_toctou_junction_race_condition_blocked(tmp_path: Path):
 
 
 def _create_test_firewall(ws: Path, memory_store=None):
-    from shamu.security.approval_manager import ApprovalManager, ApprovalResponse
-    from shamu.security.audit_ledger import AuditLedger
-    from shamu.security.firewall import ExecutionFirewall
+    from caelus.security.approval_manager import ApprovalManager, ApprovalResponse
+    from caelus.security.audit_ledger import AuditLedger
+    from caelus.security.firewall import ExecutionFirewall
 
-    audit_dir = ws / ".shamu" / "audit"
-    cp_dir = ws / ".shamu" / "checkpoints"
+    audit_dir = ws / ".caelus" / "audit"
+    cp_dir = ws / ".caelus" / "checkpoints"
     audit_dir.mkdir(parents=True, exist_ok=True)
     cp_dir.mkdir(parents=True, exist_ok=True)
     ledger = AuditLedger(
@@ -179,8 +179,8 @@ async def test_kill_process_protection_and_execution(tmp_path: Path):
     import sys
     import subprocess
     import time
-    from shamu.protocols import PermissionDeniedError, ToolExecutionError
-    from shamu.security.firewall import ProcessProtectionError
+    from caelus.protocols import PermissionDeniedError, ToolExecutionError
+    from caelus.security.firewall import ProcessProtectionError
 
     firewall = _create_test_firewall(tmp_path)
 
@@ -246,7 +246,7 @@ async def test_focus_application(tmp_path: Path):
     # Test existing window focus if available
     res_existing = await firewall.execute_tool(
         "focus_application",
-        {"window_title": "S.H.A.M.U"},
+        {"window_title": "Caelus"},
     )
     assert isinstance(res_existing, str)
 

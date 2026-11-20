@@ -1,4 +1,4 @@
-"""End-to-End (E2E) integration tests for S.H.A.M.U. Milestone 3: Task Planning & Execution.
+"""End-to-End (E2E) integration tests for Caelus Milestone 3: Task Planning & Execution.
 
 Verifies the entire lifecycle:
 Objective -> Planning (LLM extraction) -> Storage -> Approval Gating ->
@@ -14,13 +14,13 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from rich.console import Console
 
-from shamu.cli import ShamuREPL
-from shamu.protocols import PermissionDeniedError
-from shamu.security.approval_manager import ApprovalManager, ApprovalRequest, ApprovalResponse
-from shamu.security.firewall import ExecutionFirewall
-from shamu.security.tool_registry import PermissionTier, ToolRegistry
-from shamu.tasks.executor import TaskExecutor
-from shamu.tasks.models import (
+from caelus.cli import CaelusREPL
+from caelus.protocols import PermissionDeniedError
+from caelus.security.approval_manager import ApprovalManager, ApprovalRequest, ApprovalResponse
+from caelus.security.firewall import ExecutionFirewall
+from caelus.security.tool_registry import PermissionTier, ToolRegistry
+from caelus.tasks.executor import TaskExecutor
+from caelus.tasks.models import (
     PlanCompletedEvent,
     PlanStartedEvent,
     StepCompletedEvent,
@@ -33,15 +33,15 @@ from shamu.tasks.models import (
     TaskStep,
     VerificationType,
 )
-from shamu.tasks.planner import (
+from caelus.tasks.planner import (
     PlanValidationError,
     TaskPlanner,
     get_execution_order,
     validate_plan_dag,
 )
-from shamu.tasks.storage import TaskStorage
-from shamu.tasks.ui_bridge import TaskUIBridge
-from shamu.types import ChatChunk
+from caelus.tasks.storage import TaskStorage
+from caelus.tasks.ui_bridge import TaskUIBridge
+from caelus.types import ChatChunk
 
 
 @pytest.mark.asyncio
@@ -378,14 +378,14 @@ async def test_e2e_cli_plan_command_workflow():
 
         mock_gateway.stream_chat = fake_stream
 
-        repl = ShamuREPL(gateway=mock_gateway, console=console)
+        repl = CaelusREPL(gateway=mock_gateway, console=console)
         repl.firewall = MagicMock()
         repl.firewall.approval_manager = None
 
         # Simulate user approving plan with 'y'
         store_instance = TaskStorage(db_path=db_path)
         try:
-            with patch("shamu.cli.TaskStorage", return_value=store_instance):
+            with patch("caelus.cli.TaskStorage", return_value=store_instance):
                 # Mock executor loop input to return 'y'
                 loop = asyncio.get_running_loop()
                 with patch.object(loop, "run_in_executor", AsyncMock(return_value="y")):
@@ -416,8 +416,8 @@ async def test_real_multistep_task_acceptance_inspect_and_report():
         workspace_dir = Path(tmp_dir) / "workspace"
         workspace_dir.mkdir(parents=True, exist_ok=True)
         db_path = Path(tmp_dir) / "task_acceptance.db"
-        audit_dir = workspace_dir / ".shamu" / "audit"
-        checkpoint_dir = workspace_dir / ".shamu" / "checkpoints"
+        audit_dir = workspace_dir / ".caelus" / "audit"
+        checkpoint_dir = workspace_dir / ".caelus" / "checkpoints"
         audit_dir.mkdir(parents=True, exist_ok=True)
         checkpoint_dir.mkdir(parents=True, exist_ok=True)
 
@@ -513,7 +513,7 @@ async def test_real_multistep_task_acceptance_inspect_and_report():
                                 "- target_docs/beta_notes.txt (Firewall containment)\n\n"
                                 "### Non-Text Files Excluded:\n"
                                 "- target_docs/binary_data.bin\n\n"
-                                "Report generated and verified by S.H.A.M.U."
+                                "Report generated and verified by Caelus"
                             ),
                         },
                         "dependencies": ["step-2-read-alpha", "step-3-read-beta"],
@@ -666,7 +666,7 @@ async def test_real_multistep_task_acceptance_inspect_and_report():
 async def test_real_multistep_task_acceptance_firewall_safeguards():
     """Verify M0, M1, M2 safeguards remain intact during task plan execution:
     - Path traversal attempts outside workspace are strictly blocked fail-closed.
-    - Protected secret paths (.shamu/audit, .env) are blocked fail-closed.
+    - Protected secret paths (.caelus/audit, .env) are blocked fail-closed.
     - Rejection by human approval handler halts execution cleanly.
     - All blocked attempts are recorded in the HMAC-verified audit trail.
     """

@@ -18,14 +18,14 @@ from PySide6.QtCore import Qt, QPoint, QEvent, QTimer
 from PySide6.QtGui import QMouseEvent
 from PySide6.QtWidgets import QApplication, QWidget, QLabel, QVBoxLayout, QFrame
 
-from shamu.ui.bridge import UIBridge, CompanionState
-from shamu.ui.speech_bubble import SpeechBubbleWidget
-from shamu.ui.drawer import CompanionWorkspaceDrawer
-from shamu.ui.approval_modal import ApprovalModal
+from caelus.ui.bridge import UIBridge, CompanionState
+from caelus.ui.speech_bubble import SpeechBubbleWidget
+from caelus.ui.drawer import CompanionWorkspaceDrawer
+from caelus.ui.approval_modal import ApprovalModal
 
 # Dynamic import with reference implementations if swarm-f has not landed files in this worktree yet
 try:
-    from shamu.ui.companion_window import CompanionWindow
+    from caelus.ui.companion_window import CompanionWindow
 except ImportError:
     class CompanionWindow(QWidget):
         """Reference/fallback implementation matching Swarm F specification."""
@@ -84,7 +84,7 @@ except ImportError:
             event.accept()
 
 try:
-    from shamu.ui.speech_bubble import SpeechBubble
+    from caelus.ui.speech_bubble import SpeechBubble
 except ImportError:
     class SpeechBubble(QFrame):
         """Reference/fallback implementation matching Swarm F speech bubble specification."""
@@ -120,7 +120,7 @@ except ImportError:
             event.accept()
 
 try:
-    from shamu.ui.drawer import WorkspaceDrawer
+    from caelus.ui.drawer import WorkspaceDrawer
 except ImportError:
     class WorkspaceDrawer(QWidget):
         """Reference/fallback implementation matching Swarm F drawer specification."""
@@ -263,8 +263,8 @@ def test_speech_bubble_streaming_and_dismiss(qapp):
         assert bubble.dismiss_timer.isActive() is True
 
         # Append streaming token
-        bubble.append_token(", S.H.A.M.U.!")
-        assert bubble.label.text() == "Hello, S.H.A.M.U.!"
+        bubble.append_token(", Caelus!")
+        assert bubble.label.text() == "Hello, Caelus!"
 
         # Dismiss
         bubble.dismiss()
@@ -421,17 +421,18 @@ def test_workspace_drawer_chat_and_task_integration(qapp):
         drawer.close()
 
 
-def test_shamu_app_companion_wiring(qapp, monkeypatch):
-    """Verifies ShamuApp initialization with companion mode enabled and disabled."""
-    from shamu.app import ShamuApp
+def test_caelus_app_companion_wiring(qapp, monkeypatch):
+    """Verifies CaelusApp initialization with companion mode enabled and disabled."""
+    from caelus.app import CaelusApp
 
-    monkeypatch.setattr("shamu.ui.hotkey.GlobalHotkeyListener.start", lambda self: None)
-    monkeypatch.setattr("shamu.app.AgentWorker.start", lambda self: None)
+    monkeypatch.setattr("caelus.ui.hotkey.GlobalHotkeyListener.start", lambda self: None)
+    monkeypatch.setattr("caelus.app.AgentWorker.start", lambda self: None)
 
-    # 1. Companion mode enabled (default)
-    app = ShamuApp(use_companion=True)
+    # 1. Companion mode enabled (explicit activation via canonical flags)
+    app = CaelusApp(enable_companion_overlay=True, enable_workspace_drawer=True)
     try:
-        assert app.use_companion is True
+        assert app.enable_companion_overlay is True
+        assert app.enable_workspace_drawer is True
         assert app.companion is not None
         assert app.speech_bubble is not None
         assert app.drawer is not None
@@ -446,9 +447,10 @@ def test_shamu_app_companion_wiring(qapp, monkeypatch):
         app.quit()
 
     # 2. Companion mode disabled (fallback to standard window only)
-    app_no_comp = ShamuApp(use_companion=False)
+    app_no_comp = CaelusApp(enable_companion_overlay=False, enable_workspace_drawer=False)
     try:
-        assert app_no_comp.use_companion is False
+        assert app_no_comp.enable_companion_overlay is False
+        assert app_no_comp.enable_workspace_drawer is False
         assert app_no_comp.companion is None
         assert app_no_comp.speech_bubble is None
         assert app_no_comp.drawer is None

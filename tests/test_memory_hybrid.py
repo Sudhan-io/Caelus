@@ -1,11 +1,11 @@
 import math
 import pytest
 from pathlib import Path
-from shamu.config import MemoryConfig
-from shamu.types import MemoryRecord
-from shamu.memory.sqlite_store import SQLiteMemoryStore
-from shamu.memory.embedding import EmbeddingEngine, MockEmbeddingBackend
-from shamu.memory.hybrid import HybridRetriever, reciprocal_rank_fusion, format_retrieved_context
+from caelus.config import MemoryConfig
+from caelus.types import MemoryRecord
+from caelus.memory.sqlite_store import SQLiteMemoryStore
+from caelus.memory.embedding import EmbeddingEngine, MockEmbeddingBackend
+from caelus.memory.hybrid import HybridRetriever, reciprocal_rank_fusion, format_retrieved_context
 
 
 def test_reciprocal_rank_fusion_math():

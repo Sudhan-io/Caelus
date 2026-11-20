@@ -3,9 +3,9 @@
 import time
 import numpy as np
 import pytest
-from shamu.speech.lexicon import DynamicLexicon
-from shamu.speech.sentence_splitter import SentenceSplitter
-from shamu.speech.audio_capture import PushToTalkCapture
+from caelus.speech.lexicon import DynamicLexicon
+from caelus.speech.sentence_splitter import SentenceSplitter
+from caelus.speech.audio_capture import PushToTalkCapture
 
 
 def test_benchmark_lexicon_prompt_generation_latency():

@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 from pathlib import Path
 
-from shamu.speech.stt import FasterWhisperSTT, SherpaParakeetEngine
+from caelus.speech.stt import FasterWhisperSTT, SherpaParakeetEngine
 from tests.benchmarks.test_voice_benchmarks import compute_wer, compute_tpn_recall, normalize_transcript
 
 

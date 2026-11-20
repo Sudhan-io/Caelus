@@ -13,8 +13,8 @@ import pytest
 
 from PySide6.QtCore import QCoreApplication
 
-from shamu.app import AgentWorker, ShamuApp
-from shamu.agent.orchestrator import (
+from caelus.app import AgentWorker, CaelusApp
+from caelus.agent.orchestrator import (
     AgentOrchestrator,
     StatusUpdate,
     TokenChunk,
@@ -23,9 +23,9 @@ from shamu.agent.orchestrator import (
     TurnCompleted,
     TurnReset,
 )
-from shamu.gateway.router import ModelGateway
-from shamu.security.approval_manager import ApprovalRequest, ApprovalResponse
-from shamu.tasks.models import (
+from caelus.gateway.router import ModelGateway
+from caelus.security.approval_manager import ApprovalRequest, ApprovalResponse
+from caelus.tasks.models import (
     PlanCompletedEvent,
     PlanStartedEvent,
     StepCompletedEvent,
@@ -36,9 +36,9 @@ from shamu.tasks.models import (
     TaskStatus,
     TaskStep,
 )
-from shamu.tasks.ui_bridge import TaskUIBridge
-from shamu.types import ChatChunk, ChatMessage, Role, ToolCall
-from shamu.ui.bridge import CompanionState, UIBridge
+from caelus.tasks.ui_bridge import TaskUIBridge
+from caelus.types import ChatChunk, ChatMessage, Role, ToolCall
+from caelus.ui.bridge import CompanionState, UIBridge
 
 
 class MockStreamingGateway:
@@ -223,9 +223,9 @@ async def test_agent_worker_planning_workflow_states(qapp):
         ],
     )
 
-    with patch("shamu.tasks.planner.TaskPlanner.create_plan", new_callable=AsyncMock) as mock_plan, \
-         patch("shamu.tasks.executor.TaskExecutor.run_plan") as mock_run, \
-         patch("shamu.tasks.storage.TaskStorage.save_plan"):
+    with patch("caelus.tasks.planner.TaskPlanner.create_plan", new_callable=AsyncMock) as mock_plan, \
+         patch("caelus.tasks.executor.TaskExecutor.run_plan") as mock_run, \
+         patch("caelus.tasks.storage.TaskStorage.save_plan"):
 
         mock_plan.return_value = sample_plan
 
@@ -323,8 +323,8 @@ def test_push_to_talk_helpers(qapp):
 
 def test_zero_business_logic_duplication_contract():
     """Verifies CLI, MainWindow, and Companion share the same core orchestrator and bridge interfaces."""
-    from shamu.cli import ShamuREPL
-    from shamu.ui.window import MainWindow
+    from caelus.cli import CaelusREPL
+    from caelus.ui.window import MainWindow
 
     # Check that AgentOrchestrator is the single source of truth for turns
     assert hasattr(AgentOrchestrator, "run_turn")

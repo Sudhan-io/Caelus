@@ -1,6 +1,6 @@
 import pytest
 from PySide6.QtWidgets import QApplication
-from shamu.ui.modal import ApprovalModal
+from caelus.ui.modal import ApprovalModal
 
 
 @pytest.fixture(scope="session")

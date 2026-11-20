@@ -1,6 +1,6 @@
 import pytest
 from PySide6.QtWidgets import QApplication
-from shamu.ui.window import MainWindow, UIBridge, ChatCard
+from caelus.ui.window import MainWindow, UIBridge, ChatCard
 
 
 @pytest.fixture(scope="session")
@@ -30,7 +30,7 @@ def test_main_window_structure(qapp):
     bridge = UIBridge()
     window = MainWindow(bridge=bridge)
 
-    assert "SHAMU" in window.windowTitle()
+    assert "Caelus" in window.windowTitle()
     assert window.input_field is not None
     assert window.ptt_btn is not None
     assert window.status_pill.text() == "● Ready"
@@ -123,10 +123,10 @@ def test_main_window_on_send(qapp):
     emitted = []
     bridge.user_message_sent.connect(lambda text: emitted.append(text))
 
-    window.input_field.setText("Hello SHAMU")
+    window.input_field.setText("Hello Caelus")
     window._on_send()
 
-    assert emitted == ["Hello SHAMU"]
+    assert emitted == ["Hello Caelus"]
     assert window.input_field.text() == ""
 
 
@@ -137,11 +137,11 @@ def test_chat_card_debouncing_and_progressive_update(qapp):
     assert not card._render_timer.isActive()
 
     # Append fast tokens simulating streaming
-    for token in ["Hello", " **world**", ", welcome", " to", " SHAMU!"]:
+    for token in ["Hello", " **world**", ", welcome", " to", " Caelus!"]:
         card.append_text(token)
 
     # Progressive plain text is updated immediately
-    assert "Hello **world**, welcome to SHAMU!" in card.label.text()
+    assert "Hello **world**, welcome to Caelus!" in card.label.text()
     # Timer is scheduled (debouncing markdown parsing)
     assert card._render_timer.isActive() is True
     assert card._pending_markdown is True
@@ -150,7 +150,7 @@ def test_chat_card_debouncing_and_progressive_update(qapp):
     card.flush()
     assert card._render_timer.isActive() is False
     assert card._pending_markdown is False
-    assert "SHAMU!" in card._raw_text
+    assert "Caelus!" in card._raw_text
 
 
 def test_window_stream_finished_finalizes_assistant_card(qapp):
@@ -168,7 +168,7 @@ def test_window_stream_finished_finalizes_assistant_card(qapp):
 
 def test_window_connect_hotkey_failure_notification(qapp):
     """UI-09: MainWindow.connect_hotkey connects registration failure signal."""
-    from shamu.ui.hotkey import GlobalHotkeyListener
+    from caelus.ui.hotkey import GlobalHotkeyListener
     window = MainWindow()
     listener = GlobalHotkeyListener()
     window.connect_hotkey(listener)
@@ -197,7 +197,7 @@ def test_ui_bridge_approval_responded_signal(qapp):
 
 def test_ui_suppression_during_approval_modal(qapp):
     """WP-2.1.7: MainWindow yields focus and suppresses UI bubbles during active approval modal."""
-    from shamu.ui.bridge import CompanionState
+    from caelus.ui.bridge import CompanionState
     bridge = UIBridge()
     window = MainWindow(bridge=bridge)
 

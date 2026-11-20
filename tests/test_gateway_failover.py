@@ -5,10 +5,11 @@ import asyncio
 from typing import AsyncIterator, List, Optional
 from PySide6.QtWidgets import QApplication
 
-from shamu.types import ChatMessage, Role, ChatChunk, ToolCall, ToolDefinition
-from shamu.protocols import ModelProvider, ProviderUnavailableError, ContextWindowExceededError
-from shamu.gateway.router import ModelGateway, RoutingPolicy
-from shamu.ui.window import MainWindow, UIBridge, ChatCard
+from caelus.types import ChatMessage, Role, ChatChunk, ToolCall, ToolDefinition
+from caelus.protocols import ModelProvider, ProviderUnavailableError, ContextWindowExceededError
+from caelus.gateway.router import ModelGateway, RoutingPolicy
+from caelus.ui.window import MainWindow, UIBridge, ChatCard
+from caelus.app import CaelusApp
 
 
 @pytest.fixture(scope="session")
@@ -52,7 +53,10 @@ class MockStreamingProvider(ModelProvider):
             raise self.exc_to_raise
 
     async def complete_chat(self, messages, tools=None, temperature=0.7, max_tokens=None):
-        raise NotImplementedError()
+        self.call_count += 1
+        if self.fail_mid_stream or self.exc_to_raise:
+            raise self.exc_to_raise
+        return ChatMessage(role=Role.ASSISTANT, content="Done")
 
 
 def test_ui_window_clears_partial_tokens_on_turn_reset_signal(qapp):
@@ -266,3 +270,38 @@ async def test_regression_simulated_local_failure_cloud_failover_leaves_clean_ui
 
     # Assert clean final output is present
     assert card_text == "Paris is the capital of France."
+
+
+@pytest.mark.asyncio
+async def test_tier1_cloud_egress_blocked_when_local_unavailable(qapp):
+    """In Tier 1, CaelusApp must enforce LOCAL_ONLY on its gateway, blocking OpenRouter calls if local fails."""
+    local_mock = MockStreamingProvider(
+        fail_mid_stream=True,
+        fail_after_chunks=0,
+        exc_to_raise=ProviderUnavailableError("Local Ollama is offline", provider="ollama"),
+    )
+    cloud_mock = MockStreamingProvider(
+        chunks=[ChatChunk(text_delta="Cloud leaked response", finish_reason="stop")]
+    )
+
+    injected_gateway = ModelGateway(
+        ollama_provider=local_mock,
+        openrouter_provider=cloud_mock,
+        policy=RoutingPolicy.AUTO_FALLBACK,
+    )
+
+    app = CaelusApp(gateway=injected_gateway)
+
+    # Injected AUTO_FALLBACK policy must be pinned to LOCAL_ONLY
+    assert app.gateway.policy == RoutingPolicy.LOCAL_ONLY
+
+    # 1. Verify stream_chat blocks cloud egress
+    with pytest.raises(ProviderUnavailableError):
+        async for _ in app.gateway.stream_chat([ChatMessage(role=Role.USER, content="Hello")]):
+            pass
+    assert cloud_mock.call_count == 0
+
+    # 2. Verify complete_chat blocks cloud egress
+    with pytest.raises(ProviderUnavailableError):
+        await app.gateway.complete_chat([ChatMessage(role=Role.USER, content="Hello")])
+    assert cloud_mock.call_count == 0

@@ -7,17 +7,17 @@ Verifies:
 4. Accessibility attributes (accessible names, descriptions, and keyboard tab focus).
 5. Drawer settings panel navigation (open_settings, close_settings, toggle_settings).
 6. Companion mascot right-click settings request signal and context menu.
-7. Runtime settings propagation to VoicePipeline TTS parameters in ShamuApp.
+7. Runtime settings propagation to VoicePipeline TTS parameters in CaelusApp.
 """
 
 import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 
-from shamu.ui.bridge import UIBridge
-from shamu.ui.companion_window import CompanionWindow
-from shamu.ui.drawer import CompanionWorkspaceDrawer
-from shamu.ui.settings_card import CompanionSettingsWidget, query_audio_devices
+from caelus.ui.bridge import UIBridge
+from caelus.ui.companion_window import CompanionWindow
+from caelus.ui.drawer import CompanionWorkspaceDrawer
+from caelus.ui.settings_card import CompanionSettingsWidget, query_audio_devices
 
 
 @pytest.fixture(scope="session")
@@ -210,14 +210,18 @@ def test_companion_settings_requested_signal_and_context_menu(qapp):
         window.close()
 
 
-def test_shamu_app_settings_propagation(qapp, monkeypatch):
-    """Verifies ShamuApp propagates drawer settings to VoicePipeline TTS."""
-    from shamu.app import ShamuApp
+def test_caelus_app_settings_propagation(qapp, monkeypatch):
+    """Verifies CaelusApp propagates drawer settings to VoicePipeline TTS."""
+    from caelus.app import CaelusApp
 
-    monkeypatch.setattr("shamu.ui.hotkey.GlobalHotkeyListener.start", lambda self: None)
-    monkeypatch.setattr("shamu.app.AgentWorker.start", lambda self: None)
+    monkeypatch.setattr("caelus.ui.hotkey.GlobalHotkeyListener.start", lambda self: None)
+    monkeypatch.setattr("caelus.app.AgentWorker.start", lambda self: None)
 
-    app = ShamuApp(use_companion=True)
+    app = CaelusApp(
+        enable_companion_overlay=True,
+        enable_workspace_drawer=True,
+        enable_voice=True,
+    )
     try:
         assert app.drawer is not None
         assert app.companion is not None

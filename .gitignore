@@ -19,9 +19,10 @@ dist/
 *.egg-info/
 *.egg
 
-# SHAMU Local User Data & Secrets
-.shamu/
+# Local User Data & Secrets
+.caelus/
 data/
+docs/
 *.db
 *.sqlite
 *.sqlite3

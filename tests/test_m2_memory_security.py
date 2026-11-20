@@ -24,13 +24,13 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from rich.console import Console
 
-from shamu.config import MemoryConfig, ShamuConfig
-from shamu.types import ChatChunk, ChatMessage, MemoryRecord, Role, ToolCall
-from shamu.security.firewall import ExecutionFirewall
-from shamu.security.approval_manager import ApprovalManager, ApprovalRequest, ApprovalResponse
-from shamu.protocols import PermissionDeniedError
-from shamu.memory.sqlite_store import SQLiteMemoryStore
-from shamu.memory.hybrid import (
+from caelus.config import MemoryConfig, CaelusConfig
+from caelus.types import ChatChunk, ChatMessage, MemoryRecord, Role, ToolCall
+from caelus.security.firewall import ExecutionFirewall
+from caelus.security.approval_manager import ApprovalManager, ApprovalRequest, ApprovalResponse
+from caelus.protocols import PermissionDeniedError
+from caelus.memory.sqlite_store import SQLiteMemoryStore
+from caelus.memory.hybrid import (
     HybridRetriever,
     format_retrieved_context,
     assemble_user_message_content,
@@ -39,8 +39,8 @@ from shamu.memory.hybrid import (
     UNTRUSTED_CONTEXT_CLOSE,
     ANTI_INJECTION_NOTICE,
 )
-from shamu.app import AgentWorker, ShamuApp, UIBridge
-from shamu.cli import ShamuREPL
+from caelus.app import AgentWorker, CaelusApp, UIBridge
+from caelus.cli import CaelusREPL
 
 
 # -----------------------------------------------------------------------------
@@ -67,7 +67,7 @@ async def test_gui_retrieved_memory_outside_role_system():
     mock_gateway.stream_chat = mock_stream_chat
 
     worker = AgentWorker(gateway=mock_gateway, bridge=bridge, retriever=mock_retriever)
-    base_system = "You are SHAMU, a desktop assistant."
+    base_system = "You are Caelus, a desktop assistant."
     worker.history = [ChatMessage(role=Role.SYSTEM, content=base_system)]
 
     await worker._process_chat("Which editor do I use?")
@@ -89,7 +89,7 @@ async def test_gui_retrieved_memory_outside_role_system():
 # -----------------------------------------------------------------------------
 @pytest.mark.asyncio
 async def test_cli_retrieved_memory_outside_role_system():
-    """2. Ensure CLI ShamuREPL attaches retrieved memory to Role.USER, not Role.SYSTEM."""
+    """2. Ensure CLI CaelusREPL attaches retrieved memory to Role.USER, not Role.SYSTEM."""
     mock_gateway = MagicMock()
 
     async def mock_stream_chat(history, tools=None):
@@ -107,7 +107,7 @@ async def test_cli_retrieved_memory_outside_role_system():
         )
     ])
 
-    repl = ShamuREPL(gateway=mock_gateway, console=console, retriever=mock_retriever)
+    repl = CaelusREPL(gateway=mock_gateway, console=console, retriever=mock_retriever)
     base_sys = "System instructions for CLI."
     repl.history = [ChatMessage(role=Role.SYSTEM, content=base_sys)]
 
@@ -144,7 +144,7 @@ async def test_system_prompt_content_remains_unchanged():
         MemoryRecord(id="m1", content="Arbitrary external fact 12345", category="general")
     ])
 
-    repl = ShamuREPL(gateway=mock_gateway, console=console, retriever=mock_retriever)
+    repl = CaelusREPL(gateway=mock_gateway, console=console, retriever=mock_retriever)
     immutable_prompt = "CANONICAL_SYSTEM_PROMPT_v1.0: Strictly obey safety invariants."
     repl.history = [ChatMessage(role=Role.SYSTEM, content=immutable_prompt)]
 
@@ -185,7 +185,7 @@ async def test_malicious_retrieved_text_cannot_modify_system_role():
         MemoryRecord(id="exploit-1", content=malicious_payload, category="exploit")
     ])
 
-    repl = ShamuREPL(gateway=mock_gateway, console=console, retriever=mock_retriever)
+    repl = CaelusREPL(gateway=mock_gateway, console=console, retriever=mock_retriever)
     repl.history = [ChatMessage(role=Role.SYSTEM, content="Base system instructions.")]
 
     await repl.execute_turn("Execute maintenance routine")
@@ -221,7 +221,7 @@ async def test_multiple_consecutive_turns_do_not_accumulate_stale_context():
         [],  # Turn 3 has empty retrieval
     ])
 
-    repl = ShamuREPL(gateway=mock_gateway, console=console, retriever=mock_retriever)
+    repl = CaelusREPL(gateway=mock_gateway, console=console, retriever=mock_retriever)
     repl.history = [ChatMessage(role=Role.SYSTEM, content="Static System Prompt.")]
 
     # Turn 1
@@ -292,7 +292,7 @@ async def test_no_duplicate_user_messages():
         MemoryRecord(id="r1", content="Context data", category="data")
     ])
 
-    repl = ShamuREPL(gateway=mock_gateway, console=console, retriever=mock_retriever)
+    repl = CaelusREPL(gateway=mock_gateway, console=console, retriever=mock_retriever)
     initial_user_count = sum(1 for m in repl.history if m.role == Role.USER)
     assert initial_user_count == 0
 
@@ -418,7 +418,7 @@ async def test_negative_malicious_retrieved_text_cannot_authorize_tools(tmp_path
     mock_gateway.stream_chat = mock_stream_chat
     console = Console(record=True)
 
-    repl = ShamuREPL(
+    repl = CaelusREPL(
         gateway=mock_gateway,
         console=console,
         retriever=mock_retriever,
@@ -445,8 +445,8 @@ async def test_negative_malicious_retrieved_text_cannot_authorize_tools(tmp_path
 async def test_cli_non_interactive_prompt_retrieved_memory_in_role_user(monkeypatch):
     """12. Ensure non-interactive CLI (--prompt) attaches retrieved memory strictly to
     Role.USER, produces zero dynamic Role.SYSTEM messages, and preserves query without duplicate user messages."""
-    import shamu.cli
-    from shamu.cli import async_main, create_parser
+    import caelus.cli
+    from caelus.cli import async_main, create_parser
 
     parser = create_parser()
     args = parser.parse_args(["--prompt", "Check server health status"])
@@ -467,8 +467,8 @@ async def test_cli_non_interactive_prompt_retrieved_memory_in_role_user(monkeypa
 
     mock_gateway.stream_chat = mock_stream_chat
 
-    monkeypatch.setattr(shamu.cli, "ModelGateway", MagicMock(return_value=mock_gateway))
-    monkeypatch.setattr(shamu.cli, "HybridRetriever", MagicMock(return_value=mock_retriever))
+    monkeypatch.setattr(caelus.cli, "ModelGateway", MagicMock(return_value=mock_gateway))
+    monkeypatch.setattr(caelus.cli, "HybridRetriever", MagicMock(return_value=mock_retriever))
 
     await async_main(args)
 
@@ -496,8 +496,8 @@ async def test_cli_non_interactive_prompt_retrieved_memory_in_role_user(monkeypa
 @pytest.mark.asyncio
 async def test_cli_non_interactive_prompt_empty_retrieval(monkeypatch):
     """13. Ensure non-interactive CLI (--prompt) with zero retrieved memories produces a clean user prompt."""
-    import shamu.cli
-    from shamu.cli import async_main, create_parser
+    import caelus.cli
+    from caelus.cli import async_main, create_parser
 
     parser = create_parser()
     args = parser.parse_args(["--prompt", "What is the system uptime?"])
@@ -515,8 +515,8 @@ async def test_cli_non_interactive_prompt_empty_retrieval(monkeypatch):
 
     mock_gateway.stream_chat = mock_stream_chat
 
-    monkeypatch.setattr(shamu.cli, "ModelGateway", MagicMock(return_value=mock_gateway))
-    monkeypatch.setattr(shamu.cli, "HybridRetriever", MagicMock(return_value=mock_retriever))
+    monkeypatch.setattr(caelus.cli, "ModelGateway", MagicMock(return_value=mock_gateway))
+    monkeypatch.setattr(caelus.cli, "HybridRetriever", MagicMock(return_value=mock_retriever))
 
     await async_main(args)
 
@@ -537,8 +537,8 @@ async def test_cli_non_interactive_prompt_empty_retrieval(monkeypatch):
 @pytest.mark.asyncio
 async def test_cli_non_interactive_prompt_retrieval_failure_or_missing(monkeypatch):
     """14. Ensure non-interactive CLI (--prompt) proceeds gracefully when retrieval fails or retriever is missing."""
-    import shamu.cli
-    from shamu.cli import async_main, create_parser
+    import caelus.cli
+    from caelus.cli import async_main, create_parser
 
     parser = create_parser()
     args = parser.parse_args(["--prompt", "Diagnose networking"])
@@ -557,8 +557,8 @@ async def test_cli_non_interactive_prompt_retrieval_failure_or_missing(monkeypat
 
     mock_gateway.stream_chat = mock_stream_chat
 
-    monkeypatch.setattr(shamu.cli, "ModelGateway", MagicMock(return_value=mock_gateway))
-    monkeypatch.setattr(shamu.cli, "HybridRetriever", MagicMock(return_value=failing_retriever))
+    monkeypatch.setattr(caelus.cli, "ModelGateway", MagicMock(return_value=mock_gateway))
+    monkeypatch.setattr(caelus.cli, "HybridRetriever", MagicMock(return_value=failing_retriever))
 
     # Must not raise an exception; must log and continue with clean prompt
     await async_main(args)
@@ -568,7 +568,7 @@ async def test_cli_non_interactive_prompt_retrieval_failure_or_missing(monkeypat
     assert captured_history[0].content == "Diagnose networking"
 
     # Case 2: Retriever initialization failed completely (retriever is None)
-    monkeypatch.setattr(shamu.cli, "HybridRetriever", MagicMock(side_effect=Exception("Initialization failed")))
+    monkeypatch.setattr(caelus.cli, "HybridRetriever", MagicMock(side_effect=Exception("Initialization failed")))
     captured_history.clear()
 
     await async_main(args)
@@ -584,18 +584,18 @@ async def test_cli_non_interactive_prompt_retrieval_failure_or_missing(monkeypat
 async def test_cli_non_interactive_prompt_tool_execution_via_firewall(monkeypatch, tmp_path: Path):
     """15. Ensure non-interactive CLI (--prompt) exercises genuine AgentOrchestrator and
     ExecutionFirewall dispatch rather than mocking out the security boundary."""
-    import shamu.cli
-    from shamu.cli import async_main, create_parser
-    from shamu.security.approval_manager import ApprovalManager, ApprovalRequest, ApprovalResponse
-    from shamu.security.audit_ledger import AuditLedger
-    from shamu.security.firewall import ExecutionFirewall
+    import caelus.cli
+    from caelus.cli import async_main, create_parser
+    from caelus.security.approval_manager import ApprovalManager, ApprovalRequest, ApprovalResponse
+    from caelus.security.audit_ledger import AuditLedger
+    from caelus.security.firewall import ExecutionFirewall
 
     parser = create_parser()
     args = parser.parse_args(["--prompt", "Read workspace summary"])
 
     # Create real audit ledger and firewall
-    audit_dir = tmp_path / ".shamu" / "audit"
-    cp_dir = tmp_path / ".shamu" / "checkpoints"
+    audit_dir = tmp_path / ".caelus" / "audit"
+    cp_dir = tmp_path / ".caelus" / "checkpoints"
     audit_dir.mkdir(parents=True, exist_ok=True)
     cp_dir.mkdir(parents=True, exist_ok=True)
     ledger = AuditLedger(
@@ -634,8 +634,8 @@ async def test_cli_non_interactive_prompt_tool_execution_via_firewall(monkeypatc
 
     mock_gateway.stream_chat = mock_stream_chat
 
-    monkeypatch.setattr(shamu.cli, "ModelGateway", MagicMock(return_value=mock_gateway))
-    monkeypatch.setattr(shamu.cli, "ExecutionFirewall", MagicMock(return_value=real_firewall))
+    monkeypatch.setattr(caelus.cli, "ModelGateway", MagicMock(return_value=mock_gateway))
+    monkeypatch.setattr(caelus.cli, "ExecutionFirewall", MagicMock(return_value=real_firewall))
 
     await async_main(args)
 

@@ -1,4 +1,4 @@
-"""Automated PyInstaller build script for compiling SHAMU into a native Windows .exe."""
+"""Automated PyInstaller build script for compiling CAELUS into a native Windows .exe."""
 
 import os
 import subprocess
@@ -8,10 +8,10 @@ from pathlib import Path
 
 def build():
     root = Path(__file__).resolve().parent.parent
-    spec_file = root / "shamu.spec"
+    spec_file = root / "caelus.spec"
 
     print("==================================================")
-    print(" Compiling SHAMU to Native Windows .exe App")
+    print(" Compiling CAELUS to Native Windows .exe App")
     print(f" Spec file: {spec_file}")
     print("==================================================")
 
@@ -29,13 +29,14 @@ def build():
         print(f"\n[ERROR] Build failed with exit code {result.returncode}")
         sys.exit(result.returncode)
 
-    output_exe = root / "dist" / "SHAMU" / "SHAMU.exe"
+    output_exe = root / "dist" / "Caelus" / "Caelus.exe"
+    cli_exe = root / "dist" / "Caelus" / "caelus-cli.exe"
     print("\n==================================================")
     print(" Build Succeeded!")
-    print(f" Executable: {output_exe}")
+    print(f" GUI Executable: {output_exe}")
+    print(f" CLI Executable: {cli_exe}")
     print("==================================================")
 
 
 if __name__ == "__main__":
     build()
-

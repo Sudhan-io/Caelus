@@ -1,8 +1,8 @@
 import pytest
 from pathlib import Path
-from shamu.config import MemoryConfig
-from shamu.types import MemoryRecord
-from shamu.memory.sqlite_store import SQLiteMemoryStore
+from caelus.config import MemoryConfig
+from caelus.types import MemoryRecord
+from caelus.memory.sqlite_store import SQLiteMemoryStore
 
 
 @pytest.fixture

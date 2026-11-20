@@ -1,8 +1,8 @@
 import json
 from pathlib import Path
 import pytest
-from shamu.security.tool_registry import PermissionTier
-from shamu.security.audit_ledger import (
+from caelus.security.tool_registry import PermissionTier
+from caelus.security.audit_ledger import (
     AuditLedger,
     AuditRecord,
     AuditVerificationResult,
@@ -261,11 +261,16 @@ def test_dpapi_master_key_retrieval(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(keyring, "get_password", mock_get_password)
     monkeypatch.setattr(keyring, "set_password", mock_set_password)
 
+    assert AuditLedger.KEYRING_SERVICE == "caelus_audit_ledger"
+    assert AuditLedger.KEYRING_USERNAME == "master_key"
+
     # First instance creates key
     ledger1 = AuditLedger(log_path=log_file, checkpoint_path=cp_file)
     key1 = ledger1.master_key
 
     assert len(key1) == 32
+    assert "caelus_audit_ledger:master_key" in fake_vault
+    assert fake_vault["caelus_audit_ledger:master_key"] == key1.hex()
 
     # Second instance retrieves existing key
     ledger2 = AuditLedger(log_path=log_file, checkpoint_path=cp_file)
@@ -337,7 +342,7 @@ def test_sensitive_argument_sanitization(tmp_path: Path):
                 },
                 "headers": [
                     {"Authorization": "Bearer secret-token-value-99999"},
-                    {"User-Agent": "ShamuBot/1.0"},
+                    {"User-Agent": "CaelusBot/1.0"},
                 ],
                 "cmd": "curl -H 'Authorization: Bearer sk-secretkey1234567890abcdef12345' https://api.example.com",
             },
@@ -354,7 +359,7 @@ def test_sensitive_argument_sanitization(tmp_path: Path):
 
         # List of dicts sensitive key redacted
         assert sanitized["headers"][0]["Authorization"] == "[REDACTED]"
-        assert sanitized["headers"][1]["User-Agent"] == "ShamuBot/1.0"
+        assert sanitized["headers"][1]["User-Agent"] == "CaelusBot/1.0"
 
         # Secret regex pattern inside string redacted
         assert "sk-secretkey1234567890abcdef12345" not in sanitized["cmd"]
@@ -386,7 +391,7 @@ def test_audit_checkpoint_directory_segregation(tmp_path: Path):
 
 def test_dpapi_protect_and_unprotect_roundtrip():
     """Verify Windows DPAPI CryptProtectData and CryptUnprotectData direct roundtrip."""
-    from shamu.security.audit_ledger import _dpapi_protect, _dpapi_unprotect
+    from caelus.security.audit_ledger import _dpapi_protect, _dpapi_unprotect
 
     original_secret = b"\x01\x02\x03\x04" * 8
     encrypted_blob = _dpapi_protect(original_secret)
@@ -398,12 +403,12 @@ def test_dpapi_protect_and_unprotect_roundtrip():
 
 def test_dpapi_master_key_file_fallback_on_keyring_failure(tmp_path: Path, monkeypatch):
     """Regression test: when keyring fails/unavailable, DPAPI stores/loads master.key persistently."""
-    from shamu.security import audit_ledger
+    from caelus.security import audit_ledger
 
     # Simulate keyring failure
     monkeypatch.setattr(audit_ledger, "keyring", None)
 
-    key_file = tmp_path / ".shamu" / "master.key"
+    key_file = tmp_path / ".caelus" / "master.key"
     log_file = tmp_path / "audit" / "audit.jsonl"
     cp_file = tmp_path / "checkpoints" / "checkpoints.db"
 

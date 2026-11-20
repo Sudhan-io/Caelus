@@ -1,6 +1,6 @@
 import pytest
-from shamu.speech.sentence_splitter import SentenceSplitter
-from shamu.speech.tts import TextToSpeech
+from caelus.speech.sentence_splitter import SentenceSplitter
+from caelus.speech.tts import TextToSpeech
 
 
 def test_sentence_splitter_basic():
@@ -81,7 +81,7 @@ async def test_windows_sapi_safety_and_no_shell_injection(monkeypatch):
             return 0
 
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-secret-token-12345")
-    monkeypatch.setenv("SHAMU_SECRET", "super-secret-password")
+    monkeypatch.setenv("CAELUS_SECRET", "super-secret-password")
 
     async def mock_exec(*args, **kwargs):
         return MockSapiProcess(*args, **kwargs)
@@ -102,7 +102,7 @@ async def test_windows_sapi_safety_and_no_shell_injection(monkeypatch):
     # 2. Verify sensitive environment variables were stripped (NEW-SEC-02)
     assert captured_env is not None
     assert "OPENROUTER_API_KEY" not in captured_env
-    assert "SHAMU_SECRET" not in captured_env
+    assert "CAELUS_SECRET" not in captured_env
     # Safe system keys should be retained
     assert any(k in captured_env for k in ("SYSTEMROOT", "SystemRoot", "PATH", "Path"))
 
@@ -303,7 +303,7 @@ async def test_tts_stop_barge_in_cleans_up_process(monkeypatch):
 async def test_tts_piper_timeout_cleans_up_and_raises(monkeypatch):
     """CANON-P1-02: Verify Piper synthesis timeout terminates child process and cleans pipes."""
     import asyncio
-    from shamu.protocols import SpeechProcessingError
+    from caelus.protocols import SpeechProcessingError
 
     terminated = False
     waited = False
@@ -563,7 +563,7 @@ async def test_tts_real_kokoro_synthesis_if_models_present():
 
     assert tts.active_engine == "kokoro"
     chunks = []
-    async for chunk in tts.synthesize_stream("SHAMU voice synthesis active."):
+    async for chunk in tts.synthesize_stream("Caelus voice synthesis active."):
         chunks.append(chunk)
 
     assert len(chunks) >= 1

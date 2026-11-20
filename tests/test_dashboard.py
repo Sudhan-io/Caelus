@@ -1,14 +1,14 @@
-"""Tests for S.H.A.M.U. Standalone Desktop Dashboard."""
+"""Tests for Caelus Standalone Desktop Dashboard."""
 
 import pytest
 from PySide6.QtWidgets import QApplication
 
-from shamu.config import ShamuConfig, MemoryConfig
-from shamu.desktop.dashboard import ShamuDashboardWindow, VoiceSynthesisTestWorker
-from shamu.memory.sqlite_store import SQLiteMemoryStore
-from shamu.security.firewall import ExecutionFirewall
-from shamu.speech.tts import TextToSpeech
-from shamu.types import MemoryRecord
+from caelus.config import CaelusConfig, MemoryConfig
+from caelus.desktop.dashboard import CaelusDashboardWindow, VoiceSynthesisTestWorker
+from caelus.memory.sqlite_store import SQLiteMemoryStore
+from caelus.security.firewall import ExecutionFirewall
+from caelus.speech.tts import TextToSpeech
+from caelus.types import MemoryRecord
 
 
 @pytest.fixture(scope="module")
@@ -18,13 +18,13 @@ def qapp():
 
 
 def test_dashboard_initialization_all_tabs(qapp, tmp_path):
-    """Verifies that ShamuDashboardWindow instantiates with all 8 operational tabs."""
+    """Verifies that CaelusDashboardWindow instantiates with all 8 operational tabs."""
     db_path = tmp_path / "test_memory.db"
     store = SQLiteMemoryStore(config=MemoryConfig(db_path=str(db_path)))
     firewall = ExecutionFirewall()
-    config = ShamuConfig()
+    config = CaelusConfig()
 
-    dashboard = ShamuDashboardWindow(
+    dashboard = CaelusDashboardWindow(
         config=config,
         memory_store=store,
         firewall=firewall,
@@ -53,8 +53,8 @@ def test_dashboard_settings_signals(qapp, tmp_path):
     """Verifies settings signal emission from dashboard."""
     db_path = tmp_path / "test_memory_settings.db"
     store = SQLiteMemoryStore(config=MemoryConfig(db_path=str(db_path)))
-    dashboard = ShamuDashboardWindow(
-        config=ShamuConfig(),
+    dashboard = CaelusDashboardWindow(
+        config=CaelusConfig(),
         memory_store=store,
     )
 
@@ -80,8 +80,8 @@ def test_dashboard_memory_inspection(qapp, tmp_path):
     store = SQLiteMemoryStore(config=MemoryConfig(db_path=str(db_path)))
     store._sync_store(MemoryRecord(id="mem_1", content="User prefers dark mode", category="preferences", source="user"))
 
-    dashboard = ShamuDashboardWindow(
-        config=ShamuConfig(),
+    dashboard = CaelusDashboardWindow(
+        config=CaelusConfig(),
         memory_store=store,
     )
 

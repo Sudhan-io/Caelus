@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 from pathlib import Path
-from shamu.speech.vad import VoiceActivityDetector, VADState
+from caelus.speech.vad import VoiceActivityDetector, VADState
 
 
 class MockNode:

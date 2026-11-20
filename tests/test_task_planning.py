@@ -3,20 +3,20 @@
 import pytest
 from unittest.mock import AsyncMock, MagicMock
 
-from shamu.tasks.models import (
+from caelus.tasks.models import (
     StepVerification,
     TaskPlan,
     TaskStatus,
     TaskStep,
     VerificationType,
 )
-from shamu.tasks.planner import (
+from caelus.tasks.planner import (
     PlanValidationError,
     TaskPlanner,
     get_execution_order,
     validate_plan_dag,
 )
-from shamu.types import ChatChunk
+from caelus.types import ChatChunk
 
 
 def test_validate_plan_dag_empty():

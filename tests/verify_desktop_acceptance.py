@@ -1,4 +1,4 @@
-"""S.H.A.M.U. Phase 3 Visual Acceptance & Verification Suite (Genuine Capture Mode).
+"""Caelus Phase 3 Visual Acceptance & Verification Suite (Genuine Capture Mode).
 
 Launches the actual graphical desktop application on Windows,
 interacts with the real Ollama local model (llama3.2:3b),
@@ -23,18 +23,18 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QApplication
 
-from shamu.config import ShamuConfig, get_config
-from shamu.desktop.adapter import DesktopBackendAdapter
-from shamu.desktop.ipc_bridge import IPCMessage
-from shamu.desktop.shell import ShamuDesktopShell
-from shamu.desktop.win32 import (
+from caelus.config import CaelusConfig, get_config
+from caelus.desktop.adapter import DesktopBackendAdapter
+from caelus.desktop.ipc_bridge import IPCMessage
+from caelus.desktop.shell import CaelusDesktopShell
+from caelus.desktop.win32 import (
     is_window_clickthrough,
     set_display_affinity_none,
     set_window_clickthrough,
 )
-from shamu.gateway.ollama_provider import ensure_ollama_running
+from caelus.gateway.ollama_provider import ensure_ollama_running
 
-SCREENSHOTS_DIR = Path(r"D:\PROJECTS\S.H.A.M.U_SWARM_CONTROL\PHASE_3\screenshots")
+SCREENSHOTS_DIR = Path(r"D:\PROJECTS\CAELUS_SWARM_CONTROL\PHASE_3\screenshots")
 
 
 def capture_raw_overlay(view, filepath: Path) -> None:
@@ -72,7 +72,7 @@ def capture_raw_overlay(view, filepath: Path) -> None:
 
 def run_acceptance():
     print("=" * 70)
-    print("S.H.A.M.U. PHASE 3 VISUAL ACCEPTANCE VERIFICATION RUNNER")
+    print("Caelus PHASE 3 VISUAL ACCEPTANCE VERIFICATION RUNNER")
     print("=" * 70)
 
     # 1. Ensure Ollama local service is up
@@ -84,8 +84,8 @@ def run_acceptance():
     cfg = get_config()
     cfg.local_model = "llama3.2:3b"
 
-    print(f"[2/7] Initializing ShamuDesktopShell with local model: {cfg.local_model}...")
-    shell = ShamuDesktopShell(config=cfg, model_name=cfg.local_model, qapp=app)
+    print(f"[2/7] Initializing CaelusDesktopShell with local model: {cfg.local_model}...")
+    shell = CaelusDesktopShell(config=cfg, model_name=cfg.local_model, qapp=app)
     view = shell.overlay_view
 
     # Show overlay window and enable screen capture visibility

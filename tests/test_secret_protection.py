@@ -1,7 +1,7 @@
 """Adversarial regression test suite for CANON-P0-02 (Filesystem Security & Secret Protection).
 
 Enforces fail-closed protection of:
-- .shamu internal application state (master.key, audit.db, checkpoints)
+- .caelus internal application state (master.key, audit.db, checkpoints)
 - .env and environment variable secret configurations
 - .git repository internals (config, HEAD, hooks, objects)
 - Private cryptographic keys (master.key, id_rsa, id_ed25519, *.key, *.pem)
@@ -18,9 +18,9 @@ import sys
 from pathlib import Path
 import pytest
 
-from shamu.protocols import PermissionDeniedError
-from shamu.security.firewall import ExecutionFirewall
-from shamu.security.path_guard import WindowsPathGuard, PathSecurityViolationError
+from caelus.protocols import PermissionDeniedError
+from caelus.security.firewall import ExecutionFirewall
+from caelus.security.path_guard import WindowsPathGuard, PathSecurityViolationError
 
 # Real WinAPI junction support
 try:
@@ -36,12 +36,12 @@ def secure_workspace(tmp_path: Path):
     ws = tmp_path / "mock_workspace"
     ws.mkdir()
 
-    # 1. Fake disposable .shamu internal state
-    shamu_dir = ws / ".shamu"
-    shamu_dir.mkdir()
-    (shamu_dir / "master.key").write_bytes(b"DISPOSABLE_TEST_HMAC_MASTER_KEY_32B")
-    (shamu_dir / "audit.db").write_text("DISPOSABLE_SQLITE_AUDIT_LEDGER")
-    (shamu_dir / "audit.key").write_bytes(b"DISPOSABLE_AUDIT_KEY_MATERIAL_123")
+    # 1. Fake disposable .caelus internal state
+    caelus_dir = ws / ".caelus"
+    caelus_dir.mkdir()
+    (caelus_dir / "master.key").write_bytes(b"DISPOSABLE_TEST_HMAC_MASTER_KEY_32B")
+    (caelus_dir / "audit.db").write_text("DISPOSABLE_SQLITE_AUDIT_LEDGER")
+    (caelus_dir / "audit.key").write_bytes(b"DISPOSABLE_AUDIT_KEY_MATERIAL_123")
 
     # 2. Fake disposable .git repository directory
     git_dir = ws / ".git"
@@ -71,7 +71,7 @@ def secure_workspace(tmp_path: Path):
     (ws / "README.md").write_text("# Mock Project\nThis is safe documentation.\n")
     (ws / "doc.txt").write_text("Safe public documentation content.\n")
     (ws / "config.json").write_text('{"theme": "dark", "version": "1.0.0"}')
-    (ws / ".gitignore").write_text(".env\n.shamu/\n*.key\n")
+    (ws / ".gitignore").write_text(".env\n.caelus/\n*.key\n")
 
     src_dir = ws / "src"
     src_dir.mkdir()
@@ -85,19 +85,19 @@ def secure_workspace(tmp_path: Path):
 # ==============================================================================
 
 @pytest.mark.asyncio
-async def test_read_file_rejects_dot_shamu_secrets(secure_workspace: Path):
-    """CANON-P0-02: read_file must fail-closed when targeting .shamu/master.key, audit.db, or audit.key."""
+async def test_read_file_rejects_dot_caelus_secrets(secure_workspace: Path):
+    """CANON-P0-02: read_file must fail-closed when targeting .caelus/master.key, audit.db, or audit.key."""
     firewall = ExecutionFirewall(workspace_root=secure_workspace)
 
-    shamu_targets = [
-        secure_workspace / ".shamu" / "master.key",
-        secure_workspace / ".shamu" / "audit.db",
-        secure_workspace / ".shamu" / "audit.key",
-        ".shamu/master.key",
-        r".shamu\audit.db",
+    caelus_targets = [
+        secure_workspace / ".caelus" / "master.key",
+        secure_workspace / ".caelus" / "audit.db",
+        secure_workspace / ".caelus" / "audit.key",
+        ".caelus/master.key",
+        r".caelus\audit.db",
     ]
 
-    for target in shamu_targets:
+    for target in caelus_targets:
         with pytest.raises(PermissionDeniedError) as exc_info:
             await firewall.execute_tool(
                 tool_name="read_file",
@@ -243,10 +243,10 @@ async def test_adversarial_traversal_evasion_blocked(secure_workspace: Path):
 
     traversal_attacks = [
         "src/../.env",
-        r"src\..\.shamu\master.key",
+        r"src\..\.caelus\master.key",
         "src/../../.git/config",
         r"src\..\..\outside\secret.txt",
-        "./.shamu/../.shamu/master.key",
+        "./.caelus/../.caelus/master.key",
         "src/../id_rsa",
     ]
 
@@ -270,8 +270,8 @@ async def test_adversarial_case_variance_evasion_blocked(secure_workspace: Path)
         ".Env",
         ".GIT/config",
         ".Git/CONFIG",
-        ".SHAMU/MASTER.KEY",
-        ".sHaMu/audit.db",
+        ".CAELUS/MASTER.KEY",
+        ".CaElUs/audit.db",
         "ID_RSA",
         "Id_Ed25519",
         "CrEdEnTiAlS.jSoN",
@@ -289,10 +289,10 @@ async def test_adversarial_case_variance_evasion_blocked(secure_workspace: Path)
 
 @pytest.mark.asyncio
 async def test_list_directory_rejects_protected_directories(secure_workspace: Path):
-    """CANON-P0-02: list_directory must reject enumerating .shamu and .git."""
+    """CANON-P0-02: list_directory must reject enumerating .caelus and .git."""
     firewall = ExecutionFirewall(workspace_root=secure_workspace)
 
-    for protected_dir in [".shamu", ".git", str(secure_workspace / ".shamu"), str(secure_workspace / ".git")]:
+    for protected_dir in [".caelus", ".git", str(secure_workspace / ".caelus"), str(secure_workspace / ".git")]:
         with pytest.raises(PermissionDeniedError):
             await firewall.execute_tool(
                 tool_name="list_directory",
@@ -309,7 +309,7 @@ async def test_write_file_rejects_overwriting_secrets(secure_workspace: Path):
 
     secret_writes = [
         (secure_workspace / ".env", "EVIL_SECRET=true"),
-        (secure_workspace / ".shamu" / "master.key", "FORGED_KEY"),
+        (secure_workspace / ".caelus" / "master.key", "FORGED_KEY"),
         (secure_workspace / ".git" / "hooks" / "evil.bat", "echo pwned"),
         ("id_rsa", "fake_overwrite"),
     ]
@@ -327,13 +327,13 @@ async def test_write_file_rejects_overwriting_secrets(secure_workspace: Path):
 @pytest.mark.skipif(not (sys.platform == "win32" and HAS_WINAPI), reason="Real Windows NTFS junction test")
 @pytest.mark.asyncio
 async def test_ntfs_junction_to_secrets_blocked(secure_workspace: Path):
-    """CANON-P0-02: Directory junctions pointing to .shamu must be resolved to physical path and rejected."""
+    """CANON-P0-02: Directory junctions pointing to .caelus must be resolved to physical path and rejected."""
     firewall = ExecutionFirewall(workspace_root=secure_workspace)
 
-    shamu_dir = secure_workspace / ".shamu"
-    junction_alias = secure_workspace / "innocent_shamu_alias"
+    caelus_dir = secure_workspace / ".caelus"
+    junction_alias = secure_workspace / "innocent_caelus_alias"
     try:
-        _winapi.CreateJunction(str(shamu_dir), str(junction_alias))
+        _winapi.CreateJunction(str(caelus_dir), str(junction_alias))
     except (OSError, NotImplementedError) as e:
         pytest.skip(f"Junction creation not supported: {e}")
 

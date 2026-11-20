@@ -1,7 +1,7 @@
 """Tests for enhanced sub-sentence clause splitting in SentenceSplitter."""
 
 import pytest
-from shamu.speech.sentence_splitter import SentenceSplitter
+from caelus.speech.sentence_splitter import SentenceSplitter
 
 
 def test_clause_splitting_early_emits_for_fast_ttfa():

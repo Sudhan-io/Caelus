@@ -1,8 +1,8 @@
 import pytest
 from typing import AsyncIterator, List, Optional
-from shamu.types import ChatMessage, Role, ChatChunk, ChatResponse, ToolDefinition
-from shamu.protocols import ModelProvider, ProviderUnavailableError
-from shamu.gateway.router import ModelGateway, RoutingPolicy
+from caelus.types import ChatMessage, Role, ChatChunk, ChatResponse, ToolDefinition
+from caelus.protocols import ModelProvider, ProviderUnavailableError
+from caelus.gateway.router import ModelGateway, RoutingPolicy
 
 
 class MockProvider(ModelProvider):

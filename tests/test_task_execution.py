@@ -5,9 +5,9 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 import pytest
 
-from shamu.protocols import PermissionDeniedError
-from shamu.tasks.executor import TaskExecutor, verify_postcondition
-from shamu.tasks.models import (
+from caelus.protocols import PermissionDeniedError
+from caelus.tasks.executor import TaskExecutor, verify_postcondition
+from caelus.tasks.models import (
     PlanCompletedEvent,
     PlanStartedEvent,
     StepCompletedEvent,

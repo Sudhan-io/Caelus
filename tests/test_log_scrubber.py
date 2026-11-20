@@ -6,21 +6,21 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 import pytest
 
-from shamu.protocols import PermissionDeniedError
-from shamu.security.approval_manager import ApprovalManager, ApprovalResponse
-from shamu.security.audit_ledger import AuditLedger
-from shamu.security.firewall import ExecutionFirewall
-from shamu.security.tool_registry import PermissionTier
-from shamu.security.log_scrubber import (
+from caelus.protocols import PermissionDeniedError
+from caelus.security.approval_manager import ApprovalManager, ApprovalResponse
+from caelus.security.audit_ledger import AuditLedger
+from caelus.security.firewall import ExecutionFirewall
+from caelus.security.tool_registry import PermissionTier
+from caelus.security.log_scrubber import (
     LogSecretScrubber,
     attach_scrubber_to_logger,
     configure_centralized_logging,
     scrub_secrets_from_string,
     scrub_secrets_recursive,
 )
-from shamu.speech.pipeline import VoicePipeline
-from shamu.agent.orchestrator import AgentOrchestrator, ToolExecuted
-from shamu.types import ChatChunk, ChatMessage, Role, ToolCall
+from caelus.speech.pipeline import VoicePipeline
+from caelus.agent.orchestrator import AgentOrchestrator, ToolExecuted
+from caelus.types import ChatChunk, ChatMessage, Role, ToolCall
 
 
 # ==============================================================================
@@ -95,18 +95,18 @@ def test_centralized_logging_disk_scrubbing(tmp_path: Path):
     log_dir = tmp_path / "logs"
     logger, file_handler = configure_centralized_logging(
         log_dir=log_dir,
-        log_filename="test_shamu.log",
+        log_filename="test_caelus.log",
         level=logging.DEBUG,
     )
 
-    test_logger = logging.getLogger("shamu.security.test")
+    test_logger = logging.getLogger("caelus.security.test")
     test_logger.info("Initializing gateway with key sk-test-12345678901234567890.")
     test_logger.warning("Failed login with password: 'SuperSecretPassword999'.")
     test_logger.debug("Active user credentials ghp_111122223333444455556666777788889999.")
 
     file_handler.flush()
 
-    log_file = log_dir / "test_shamu.log"
+    log_file = log_dir / "test_caelus.log"
     assert log_file.exists()
     content = log_file.read_text(encoding="utf-8")
 
@@ -128,8 +128,8 @@ def test_centralized_logging_disk_scrubbing(tmp_path: Path):
 @pytest.mark.asyncio
 async def test_voice_and_text_firewall_permission_parity(tmp_path: Path):
     """Verify voice execution pathway enforces identical security tiers and policies as text execution."""
-    audit_dir = tmp_path / ".shamu" / "audit"
-    cp_dir = tmp_path / ".shamu" / "checkpoints"
+    audit_dir = tmp_path / ".caelus" / "audit"
+    cp_dir = tmp_path / ".caelus" / "checkpoints"
     audit_dir.mkdir(parents=True, exist_ok=True)
     cp_dir.mkdir(parents=True, exist_ok=True)
 

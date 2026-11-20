@@ -7,10 +7,10 @@ from PySide6.QtCore import Qt, QEvent
 from PySide6.QtGui import QKeyEvent, QCloseEvent, QFocusEvent
 from PySide6.QtWidgets import QApplication
 
-from shamu.protocols import PermissionDeniedError
-from shamu.security.tool_registry import PermissionTier
-from shamu.security.firewall import ExecutionFirewall
-from shamu.ui.approval_modal import ApprovalModal
+from caelus.protocols import PermissionDeniedError
+from caelus.security.tool_registry import PermissionTier
+from caelus.security.firewall import ExecutionFirewall
+from caelus.ui.approval_modal import ApprovalModal
 
 
 @pytest.fixture(scope="session")

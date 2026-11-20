@@ -1,10 +1,10 @@
 import asyncio
 from pathlib import Path
 import pytest
-from shamu.protocols import PermissionDeniedError
-from shamu.security.firewall import ExecutionFirewall
-from shamu.security.approval_manager import ApprovalRequest, ApprovalResponse
-from shamu.security.audit_ledger import AuditIntegrityError
+from caelus.protocols import PermissionDeniedError
+from caelus.security.firewall import ExecutionFirewall
+from caelus.security.approval_manager import ApprovalRequest, ApprovalResponse
+from caelus.security.audit_ledger import AuditIntegrityError
 
 
 @pytest.mark.asyncio

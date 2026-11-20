@@ -1,6 +1,6 @@
 import pytest
-from shamu.cli import create_parser, parse_cli_policy
-from shamu.gateway.router import RoutingPolicy
+from caelus.cli import create_parser, parse_cli_policy
+from caelus.gateway.router import RoutingPolicy
 
 
 def test_cli_parser_defaults():
@@ -9,6 +9,7 @@ def test_cli_parser_defaults():
     assert args.model is None
     assert args.offline is False
     assert args.cloud is False
+    assert args.allow_cloud_fallback is False
     assert args.voice is False
     assert args.prompt is None
 
@@ -18,24 +19,217 @@ def test_cli_parser_custom_args():
     args = parser.parse_args(["--model", "llama3.2:3b", "--offline", "--voice", "--prompt", "Hello"])
     assert args.model == "llama3.2:3b"
     assert args.offline is True
+    assert args.allow_cloud_fallback is False
     assert args.voice is True
     assert args.prompt == "Hello"
 
 
 def test_parse_cli_policy():
     parser = create_parser()
+    # 1. No routing flags -> LOCAL_ONLY (default)
+    assert parse_cli_policy(parser.parse_args([])) == RoutingPolicy.LOCAL_ONLY
+    # 2. --offline -> LOCAL_ONLY
     assert parse_cli_policy(parser.parse_args(["--offline"])) == RoutingPolicy.LOCAL_ONLY
+    # 3. --cloud -> CLOUD_ONLY
     assert parse_cli_policy(parser.parse_args(["--cloud"])) == RoutingPolicy.CLOUD_ONLY
-    assert parse_cli_policy(parser.parse_args([])) == RoutingPolicy.AUTO_FALLBACK
+    # 4. --allow-cloud-fallback -> AUTO_FALLBACK
+    assert parse_cli_policy(parser.parse_args(["--allow-cloud-fallback"])) == RoutingPolicy.AUTO_FALLBACK
+
+
+def test_parse_cli_policy_conflicts():
+    """Verify that conflicting routing flags are rejected by parser and policy resolver."""
+    import argparse
+    parser = create_parser()
+    with pytest.raises(SystemExit):
+        parser.parse_args(["--offline", "--cloud"])
+    with pytest.raises(SystemExit):
+        parser.parse_args(["--offline", "--allow-cloud-fallback"])
+    with pytest.raises(SystemExit):
+        parser.parse_args(["--cloud", "--allow-cloud-fallback"])
+
+    # Direct namespace validation
+    with pytest.raises(ValueError, match="Conflicting routing options"):
+        parse_cli_policy(argparse.Namespace(offline=True, cloud=True, allow_cloud_fallback=False))
+    with pytest.raises(ValueError, match="Conflicting routing options"):
+        parse_cli_policy(argparse.Namespace(offline=False, cloud=True, allow_cloud_fallback=True))
+
+
+@pytest.mark.asyncio
+async def test_local_provider_unavailable_default_no_fallback():
+    """Under default LOCAL_ONLY settings, local failure must NOT fall back to cloud."""
+    from unittest.mock import AsyncMock, MagicMock
+    from caelus.gateway.router import ModelGateway, RoutingPolicy
+    from caelus.protocols import ProviderUnavailableError
+    from caelus.types import ChatMessage, Role
+
+    mock_ollama = MagicMock()
+    mock_openrouter = MagicMock()
+
+    async def ollama_failing_stream(*args, **kwargs):
+        raise ProviderUnavailableError("Local Ollama connection refused")
+        yield  # unreachable
+
+    mock_ollama.stream_chat = ollama_failing_stream
+    mock_openrouter.stream_chat = AsyncMock()
+
+    gateway = ModelGateway(
+        ollama_provider=mock_ollama,
+        openrouter_provider=mock_openrouter,
+        policy=RoutingPolicy.LOCAL_ONLY,
+    )
+
+    messages = [ChatMessage(role=Role.USER, content="Hello")]
+    with pytest.raises(ProviderUnavailableError, match="Local Ollama connection refused"):
+        async for _ in gateway.stream_chat(messages):
+            pass
+
+    assert not mock_openrouter.stream_chat.called
+
+
+@pytest.mark.asyncio
+async def test_explicit_cloud_fallback_when_authorized():
+    """Explicit fallback authorized via AUTO_FALLBACK falls over to OpenRouter."""
+    from unittest.mock import MagicMock
+    from caelus.gateway.router import ModelGateway, RoutingPolicy
+    from caelus.protocols import ProviderUnavailableError
+    from caelus.types import ChatMessage, Role, ChatChunk
+
+    mock_ollama = MagicMock()
+    mock_openrouter = MagicMock()
+
+    async def ollama_failing_stream(*args, **kwargs):
+        raise ProviderUnavailableError("Local Ollama connection refused")
+        yield
+
+    async def openrouter_stream(*args, **kwargs):
+        yield ChatChunk(text_delta="Cloud fallback response")
+
+    mock_ollama.stream_chat = ollama_failing_stream
+    mock_openrouter.stream_chat = openrouter_stream
+
+    fallback_notices = []
+    gateway = ModelGateway(
+        ollama_provider=mock_ollama,
+        openrouter_provider=mock_openrouter,
+        policy=RoutingPolicy.AUTO_FALLBACK,
+        on_fallback=lambda msg, exc: fallback_notices.append(msg),
+    )
+
+    messages = [ChatMessage(role=Role.USER, content="Hello")]
+    chunks = []
+    async for chunk in gateway.stream_chat(messages):
+        chunks.append(chunk.text_delta)
+
+    full_response = "".join(chunks)
+    assert "Cloud fallback response" in full_response
+    assert "Failing over to cloud provider" in full_response
+    assert len(fallback_notices) == 1
+    assert "Local Ollama failed" in fallback_notices[0]
+
+
+@pytest.mark.asyncio
+async def test_warning_displayed_when_fallback_enabled(monkeypatch):
+    """Notice must be printed to console when --allow-cloud-fallback is enabled."""
+    import argparse
+    from unittest.mock import MagicMock, AsyncMock
+    import caelus.cli
+    from rich.panel import Panel
+
+    printed_objects = []
+    mock_console = MagicMock()
+    def mock_print(*args, **kwargs):
+        printed_objects.extend(args)
+    mock_console.print = mock_print
+
+    monkeypatch.setattr(caelus.cli, "Console", lambda: mock_console)
+    mock_cfg = MagicMock()
+    mock_cfg.memory = None
+    mock_cfg.local_model = "llama3.2:3b"
+    mock_cfg.fallback_model = "google/gemini-2.5-flash"
+    mock_cfg.ollama_url = "http://localhost:11434"
+    mock_cfg.timeout_seconds = 30
+    monkeypatch.setattr(caelus.cli, "get_config", lambda: mock_cfg)
+    monkeypatch.setattr(caelus.cli, "OllamaProvider", MagicMock())
+    monkeypatch.setattr(caelus.cli, "OpenRouterProvider", MagicMock())
+    monkeypatch.setattr(caelus.cli, "ModelGateway", MagicMock())
+
+    mock_repl = MagicMock()
+    mock_repl.run = AsyncMock()
+    monkeypatch.setattr(caelus.cli, "CaelusREPL", lambda *args, **kwargs: mock_repl)
+
+    args = argparse.Namespace(
+        model=None,
+        fallback=None,
+        offline=False,
+        cloud=False,
+        allow_cloud_fallback=True,
+        voice=False,
+        prompt=None,
+    )
+    await caelus.cli.async_main(args)
+
+    panels = [p for p in printed_objects if isinstance(p, Panel)]
+    assert len(panels) >= 1
+    panel_title = str(panels[0].title)
+    panel_renderable = str(panels[0].renderable)
+    assert "Privacy Notice" in panel_title or "WARNING" in panel_renderable
+
+
+@pytest.mark.asyncio
+async def test_cli_local_unavailable_diagnostic():
+    """Verify clear diagnostic is printed when local Ollama is down under LOCAL_ONLY."""
+    from unittest.mock import MagicMock
+    from caelus.cli import CaelusREPL
+    from caelus.gateway.router import RoutingPolicy
+    from caelus.protocols import ProviderUnavailableError
+
+    printed = []
+    mock_console = MagicMock()
+    mock_console.print = lambda *args, **kwargs: printed.extend(str(a) for a in args)
+
+    mock_gateway = MagicMock()
+    mock_gateway.policy = RoutingPolicy.LOCAL_ONLY
+    mock_orch = MagicMock()
+
+    async def failing_run_turn(*args, **kwargs):
+        raise ProviderUnavailableError("Ollama connection error: Connection refused")
+        yield
+
+    mock_orch.run_turn = failing_run_turn
+
+    repl = CaelusREPL(
+        gateway=mock_gateway,
+        console=mock_console,
+        orchestrator=mock_orch,
+    )
+    await repl.execute_turn("Test query")
+
+    output = " ".join(printed)
+    assert "Local Provider Unavailable" in output
+    assert "LOCAL_ONLY" in output
+    assert "--allow-cloud-fallback" in output
+
+
+def test_gui_enforces_local_only_policy():
+    """Ensure desktop GUI unconditionally enforces RoutingPolicy.LOCAL_ONLY."""
+    from PySide6.QtWidgets import QApplication
+    _ = QApplication.instance() or QApplication([])
+    from unittest.mock import MagicMock
+    from caelus.app import CaelusApp
+    from caelus.gateway.router import RoutingPolicy
+
+    mock_gateway = MagicMock()
+    app = CaelusApp(gateway=mock_gateway)
+    assert app.gateway.policy == RoutingPolicy.LOCAL_ONLY
 
 
 @pytest.mark.asyncio
 async def test_cli_repl_executes_tool_via_firewall(monkeypatch):
-    """CLI-01: Ensure ShamuREPL passes tools, executes via ExecutionFirewall, and updates history."""
+    """CLI-01: Ensure CaelusREPL passes tools, executes via ExecutionFirewall, and updates history."""
     from rich.console import Console
-    from shamu.cli import ShamuREPL
-    from shamu.types import ChatChunk, ToolCall, Role
-    from shamu.security.firewall import ExecutionFirewall
+    from caelus.cli import CaelusREPL
+    from caelus.types import ChatChunk, ToolCall, Role
+    from caelus.security.firewall import ExecutionFirewall
     from unittest.mock import AsyncMock, MagicMock
 
     mock_gateway = MagicMock()
@@ -73,7 +267,7 @@ async def test_cli_repl_executes_tool_via_firewall(monkeypatch):
     mock_gateway.stream_chat = mock_stream_chat
     console = Console(record=True)
 
-    repl = ShamuREPL(gateway=mock_gateway, console=console, firewall=mock_firewall)
+    repl = CaelusREPL(gateway=mock_gateway, console=console, firewall=mock_firewall)
     await repl.execute_turn("Read data.txt")
 
     # Verify tool was executed via firewall
@@ -98,18 +292,18 @@ async def test_cli_repl_executes_tool_via_firewall(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_cli_repl_async_input_reading(monkeypatch):
-    """Ensure ShamuREPL.run() uses loop.run_in_executor with sys.stdin.readline."""
+    """Ensure CaelusREPL.run() uses loop.run_in_executor with sys.stdin.readline."""
     import asyncio
     import sys
     from rich.console import Console
-    from shamu.cli import ShamuREPL
+    from caelus.cli import CaelusREPL
     from unittest.mock import MagicMock
 
     mock_gateway = MagicMock()
     mock_firewall = MagicMock()
     mock_firewall.approval_manager = MagicMock()
     console = Console(record=True)
-    repl = ShamuREPL(gateway=mock_gateway, console=console, firewall=mock_firewall)
+    repl = CaelusREPL(gateway=mock_gateway, console=console, firewall=mock_firewall)
 
     loop = asyncio.get_running_loop()
     readline_calls = 0
@@ -132,9 +326,9 @@ async def test_cli_approval_handler_non_interactive_tty(monkeypatch):
     """Ensure cli_approval_handler rejects immediately when sys.stdin is not a TTY."""
     import sys
     from rich.console import Console
-    from shamu.cli import ShamuREPL
-    from shamu.security.approval_manager import ApprovalRequest, ApprovalManager
-    from shamu.security.tool_registry import PermissionTier
+    from caelus.cli import CaelusREPL
+    from caelus.security.approval_manager import ApprovalRequest, ApprovalManager
+    from caelus.security.tool_registry import PermissionTier
     from unittest.mock import MagicMock
 
     mock_gateway = MagicMock()
@@ -143,7 +337,7 @@ async def test_cli_approval_handler_non_interactive_tty(monkeypatch):
     mock_firewall.approval_manager = appr_mgr
 
     console = Console(record=True)
-    _ = ShamuREPL(gateway=mock_gateway, console=console, firewall=mock_firewall)
+    _ = CaelusREPL(gateway=mock_gateway, console=console, firewall=mock_firewall)
 
     # Force non-interactive stdin
     monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
@@ -171,9 +365,9 @@ async def test_cli_approval_handler_timeout(monkeypatch):
     import asyncio
     import sys
     from rich.console import Console
-    from shamu.cli import ShamuREPL
-    from shamu.security.approval_manager import ApprovalRequest, ApprovalManager
-    from shamu.security.tool_registry import PermissionTier
+    from caelus.cli import CaelusREPL
+    from caelus.security.approval_manager import ApprovalRequest, ApprovalManager
+    from caelus.security.tool_registry import PermissionTier
     from unittest.mock import MagicMock
 
     mock_gateway = MagicMock()
@@ -182,7 +376,7 @@ async def test_cli_approval_handler_timeout(monkeypatch):
     mock_firewall.approval_manager = appr_mgr
 
     console = Console(record=True)
-    _ = ShamuREPL(gateway=mock_gateway, console=console, firewall=mock_firewall)
+    _ = CaelusREPL(gateway=mock_gateway, console=console, firewall=mock_firewall)
 
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
 
@@ -209,8 +403,8 @@ async def test_cli_approval_handler_timeout(monkeypatch):
 async def test_single_prompt_tool_execution_loop(monkeypatch):
     """Ensure single prompt mode runs multi-turn tool execution loop via firewall."""
     from unittest.mock import MagicMock, AsyncMock
-    import shamu.cli
-    from shamu.types import ChatChunk, ToolCall
+    import caelus.cli
+    from caelus.types import ChatChunk, ToolCall
 
     mock_gateway = MagicMock()
     mock_firewall = MagicMock()
@@ -229,13 +423,18 @@ async def test_single_prompt_tool_execution_loop(monkeypatch):
 
     mock_gateway.stream_chat = mock_stream_chat
 
-    monkeypatch.setattr(shamu.cli, "ModelGateway", lambda *args, **kwargs: mock_gateway)
-    monkeypatch.setattr(shamu.cli, "ExecutionFirewall", lambda *args, **kwargs: mock_firewall)
+    import caelus.cli
 
-    parser = shamu.cli.create_parser()
+
+    monkeypatch.setattr(caelus.cli, "ModelGateway", lambda *args, **kwargs: mock_gateway)
+    import caelus.cli
+
+    monkeypatch.setattr(caelus.cli, "ExecutionFirewall", lambda *args, **kwargs: mock_firewall)
+
+    parser = caelus.cli.create_parser()
     args = parser.parse_args(["--prompt", "Read file.txt"])
 
-    await shamu.cli.async_main(args)
+    await caelus.cli.async_main(args)
 
     mock_firewall.execute_tool.assert_called_once_with(
         tool_name="read_file",
@@ -245,10 +444,10 @@ async def test_single_prompt_tool_execution_loop(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_cli_repl_with_compactor_wired():
-    """Ensure ShamuREPL invokes compactor during conversation turns."""
+    """Ensure CaelusREPL invokes compactor during conversation turns."""
     from rich.console import Console
-    from shamu.cli import ShamuREPL
-    from shamu.types import ChatChunk
+    from caelus.cli import CaelusREPL
+    from caelus.types import ChatChunk
     from unittest.mock import MagicMock, AsyncMock
 
     mock_gateway = MagicMock()
@@ -265,7 +464,7 @@ async def test_cli_repl_with_compactor_wired():
     mock_compactor = MagicMock()
     mock_compactor.compact = AsyncMock(side_effect=lambda hist: (hist, 0))
 
-    repl = ShamuREPL(
+    repl = CaelusREPL(
         gateway=mock_gateway,
         console=console,
         firewall=mock_firewall,
@@ -282,21 +481,26 @@ async def test_cli_repl_with_compactor_wired():
 
 @pytest.mark.asyncio
 async def test_async_main_wires_compactor(monkeypatch):
-    """Ensure async_main initializes SQLiteMemoryStore, ContextCompactor and wires to ShamuREPL."""
-    import shamu.cli
+    """Ensure async_main initializes SQLiteMemoryStore, ContextCompactor and wires to CaelusREPL."""
+    import caelus.cli
     from unittest.mock import MagicMock, AsyncMock
 
     mock_repl = MagicMock()
     mock_repl.run = AsyncMock()
     mock_repl_cls = MagicMock(return_value=mock_repl)
 
-    monkeypatch.setattr(shamu.cli, "ShamuREPL", mock_repl_cls)
-    monkeypatch.setattr(shamu.cli, "ModelGateway", MagicMock())
+    import caelus.cli
 
-    parser = shamu.cli.create_parser()
+
+    monkeypatch.setattr(caelus.cli, "CaelusREPL", mock_repl_cls)
+    import caelus.cli
+
+    monkeypatch.setattr(caelus.cli, "ModelGateway", MagicMock())
+
+    parser = caelus.cli.create_parser()
     args = parser.parse_args([])
 
-    await shamu.cli.async_main(args)
+    await caelus.cli.async_main(args)
 
     assert mock_repl_cls.called
     kwargs = mock_repl_cls.call_args[1]
@@ -307,7 +511,7 @@ async def test_async_main_wires_compactor(monkeypatch):
 def test_cli_repl_welcome_banner_includes_plan_command():
     """Ensure welcome banner lists /plan <objective> command."""
     from rich.console import Console
-    from shamu.cli import ShamuREPL
+    from caelus.cli import CaelusREPL
     from unittest.mock import MagicMock
 
     console = Console(record=True)
@@ -316,7 +520,7 @@ def test_cli_repl_welcome_banner_includes_plan_command():
     gateway.openrouter.model = "test-openrouter"
     gateway.policy.value = "auto_fallback"
 
-    repl = ShamuREPL(gateway=gateway, console=console)
+    repl = CaelusREPL(gateway=gateway, console=console)
     repl.print_welcome()
 
     output = console.export_text()
@@ -326,21 +530,28 @@ def test_cli_repl_welcome_banner_includes_plan_command():
 @pytest.mark.asyncio
 async def test_cli_async_main_prompt_with_plan_command(monkeypatch, tmp_path):
     """Ensure async_main with --prompt '/plan ...' executes plan workflow directly."""
-    import shamu.cli
+    import caelus.cli
     from unittest.mock import MagicMock, AsyncMock
 
     mock_repl = MagicMock()
     mock_repl.execute_plan_command = AsyncMock()
     mock_repl_cls = MagicMock(return_value=mock_repl)
 
-    monkeypatch.setattr(shamu.cli, "ShamuREPL", mock_repl_cls)
-    monkeypatch.setattr(shamu.cli, "ModelGateway", MagicMock())
-    monkeypatch.setattr(shamu.cli, "ExecutionFirewall", MagicMock())
+    import caelus.cli
 
-    parser = shamu.cli.create_parser()
+
+    monkeypatch.setattr(caelus.cli, "CaelusREPL", mock_repl_cls)
+    import caelus.cli
+
+    monkeypatch.setattr(caelus.cli, "ModelGateway", MagicMock())
+    import caelus.cli
+
+    monkeypatch.setattr(caelus.cli, "ExecutionFirewall", MagicMock())
+
+    parser = caelus.cli.create_parser()
     args = parser.parse_args(["--prompt", "/plan Build test pipeline"])
 
-    await shamu.cli.async_main(args)
+    await caelus.cli.async_main(args)
 
     mock_repl.execute_plan_command.assert_called_once_with("/plan Build test pipeline")
 
@@ -349,9 +560,9 @@ async def test_cli_async_main_prompt_with_plan_command(monkeypatch, tmp_path):
 async def test_cli_repl_plan_approval_handler_auto_approve():
     """Ensure cli_approval_handler auto-approves when _auto_approve is set."""
     from rich.console import Console
-    from shamu.cli import ShamuREPL
-    from shamu.security.approval_manager import ApprovalManager, ApprovalRequest
-    from shamu.security.tool_registry import PermissionTier
+    from caelus.cli import CaelusREPL
+    from caelus.security.approval_manager import ApprovalManager, ApprovalRequest
+    from caelus.security.tool_registry import PermissionTier
     from unittest.mock import MagicMock
 
     gateway = MagicMock()
@@ -360,7 +571,7 @@ async def test_cli_repl_plan_approval_handler_auto_approve():
     firewall.approval_manager = appr_mgr
     console = Console(record=True)
 
-    repl = ShamuREPL(gateway=gateway, console=console, firewall=firewall)
+    repl = CaelusREPL(gateway=gateway, console=console, firewall=firewall)
     repl._auto_approve = True
 
     req = ApprovalRequest(

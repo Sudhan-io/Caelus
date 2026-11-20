@@ -1,8 +1,8 @@
 import pytest
 import httpx
-from shamu.types import ChatMessage, Role
-from shamu.protocols import ProviderAuthError, ProviderUnavailableError, ShamuError
-from shamu.gateway.openrouter_provider import OpenRouterProvider
+from caelus.types import ChatMessage, Role
+from caelus.protocols import ProviderAuthError, ProviderUnavailableError, CaelusError
+from caelus.gateway.openrouter_provider import OpenRouterProvider
 
 
 @pytest.mark.asyncio
@@ -207,7 +207,7 @@ async def test_openrouter_mid_stream_rate_limit_error(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_openrouter_mid_stream_generic_error(monkeypatch):
-    """SSE mid-stream error without 429 raises ShamuError."""
+    """SSE mid-stream error without 429 raises CaelusError."""
     lines = [
         b'data: {"error":{"message": "Upstream model crashed", "code": 502}}\n\n',
     ]
@@ -235,7 +235,7 @@ async def test_openrouter_mid_stream_generic_error(monkeypatch):
     monkeypatch.setattr(httpx, "AsyncClient", MockAsyncClient)
 
     provider = OpenRouterProvider(api_key="mock-key")
-    with pytest.raises(ShamuError) as exc_info:
+    with pytest.raises(CaelusError) as exc_info:
         async for _ in provider.stream_chat([ChatMessage(role=Role.USER, content="Hi")]):
             pass
 

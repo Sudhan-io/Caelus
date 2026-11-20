@@ -1,14 +1,14 @@
-# Contributing to S.H.A.M.U.
+# Contributing to Caelus
 
-Thank you for your interest in contributing to S.H.A.M.U. (Secure Heuristic Autonomous Machine Utility)!
+Thank you for your interest in contributing to Caelus!
 
-S.H.A.M.U. is an open-source, local-first personal AI desktop assistant engineered for Windows 10/11. We welcome community bug reports, feature proposals, documentation improvements, and pull requests.
+Caelus is an open-source, local-first personal AI desktop assistant engineered for Windows 10/11. We welcome community bug reports, feature proposals, documentation improvements, and pull requests.
 
 ---
 
 ## 1. Prerequisites & Development Environment
 
-Because S.H.A.M.U. integrates deeply with Windows platform APIs (`pywin32`, Windows Job Objects, DPAPI keyring, and PySide6), the development environment requires:
+Because Caelus integrates deeply with Windows platform APIs (`pywin32`, Windows Job Objects, DPAPI keyring, and PySide6), the development environment requires:
 
 - **Operating System:** Windows 10 (Build 19041+) or Windows 11 64-bit.
 - **Python:** Python >= 3.10 (64-bit).
@@ -21,8 +21,8 @@ Because S.H.A.M.U. integrates deeply with Windows platform APIs (`pywin32`, Wind
 
 1. **Clone the Repository:**
    ```powershell
-   git clone https://github.com/sudhan-io/S.H.A.M.U.git
-   cd S.H.A.M.U
+   git clone https://github.com/sudhan-io/Caelusgit
+   cd Caelus
    ```
 
 2. **Create and Activate a Virtual Environment:**
@@ -45,7 +45,7 @@ Because S.H.A.M.U. integrates deeply with Windows platform APIs (`pywin32`, Wind
 
 ## 3. Running the Automated Test Suite
 
-All tests in S.H.A.M.U. are engineered to run completely offline with mocked endpoints, synthetic test fixtures, and simulated tool environments.
+All tests in Caelus are engineered to run completely offline with mocked endpoints, synthetic test fixtures, and simulated tool environments.
 
 Run the test suite from the repository root:
 
@@ -72,7 +72,7 @@ To maintain code quality and security boundaries:
 - **Offline Test Integrity:** Tests must never make live external network calls (e.g., live Ollama or OpenRouter requests). Use mocks, test doubles, or loopback fixtures.
 - **No Hardcoded Secrets or Credentials:** Never commit live API keys, tokens, personal filesystem paths (`C:\Users\...`), or private credentials.
 - **Type Annotations & Documentation:** Provide Python type annotations (`typing`) and clear docstrings for public classes and functions.
-- **Platform Compatibility:** Maintain compatibility with Windows 10/11 64-bit and dynamic `onedir` packaging in `shamu.spec`.
+- **Platform Compatibility:** Maintain compatibility with Windows 10/11 64-bit and dynamic `onedir` packaging in `caelus.spec`.
 
 ---
 

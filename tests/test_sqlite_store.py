@@ -10,9 +10,9 @@ from typing import List
 
 import pytest
 
-from shamu.config import MemoryConfig
-from shamu.memory.sqlite_store import SQLiteMemoryStore
-from shamu.types import MemoryRecord
+from caelus.config import MemoryConfig
+from caelus.memory.sqlite_store import SQLiteMemoryStore
+from caelus.types import MemoryRecord
 
 
 @pytest.fixture

@@ -3,14 +3,14 @@ requires = ["setuptools>=65.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "shamu"
+name = "caelus"
 version = "0.1.0"
-description = "SHAMU — Personal AI Desktop Assistant for Windows 11"
+description = "CAELUS — Personal AI Desktop Assistant for Windows 11"
 readme = "README.md"
 requires-python = ">=3.10"
 license = {text = "MIT"}
 authors = [
-    {name = "SHAMU Team"}
+    {name = "Caelus Team"}
 ]
 dependencies = [
     "pydantic>=2.7.0",
@@ -43,12 +43,16 @@ memory = [
     "fastembed>=0.2.0",
 ]
 all = [
-    "shamu[speech,desktop,memory,dev]",
+    "caelus[speech,desktop,memory,dev]",
 ]
 
 [project.scripts]
-shamu = "shamu.cli:main"
-shamu-gui = "shamu.app:main"
+caelus = "caelus.cli:main"
+caelus-gui = "caelus.app:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["caelus*"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
@@ -58,4 +62,3 @@ pythonpath = ["src", "."]
 filterwarnings = [
     "ignore:Setting the shape on a NumPy array has been deprecated.*:DeprecationWarning",
 ]
-

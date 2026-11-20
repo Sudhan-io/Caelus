@@ -1,12 +1,12 @@
-"""GUI Acceptance Tests for SHAMU PySide6 Desktop Application Workflow."""
+"""GUI Acceptance Tests for Caelus PySide6 Desktop Application Workflow."""
 
 import asyncio
 import pytest
 from PySide6.QtWidgets import QApplication
 from PySide6.QtCore import Qt
 
-from shamu.ui.window import MainWindow, UIBridge, TaskPlanCard, TaskStepItem, TaskReportCard
-from shamu.tasks.models import (
+from caelus.ui.window import MainWindow, UIBridge, TaskPlanCard, TaskStepItem, TaskReportCard
+from caelus.tasks.models import (
     TaskPlan,
     TaskStep,
     TaskStatus,
@@ -334,7 +334,7 @@ def test_ui_responsiveness_during_rapid_task_events(qapp, sample_plan):
 async def test_agent_worker_plan_slash_command_usage(qapp):
     """Verify AgentWorker outputs usage information when /plan is missing objective."""
     from unittest.mock import MagicMock
-    from shamu.app import AgentWorker
+    from caelus.app import AgentWorker
 
     bridge = UIBridge()
     gateway = MagicMock()
@@ -355,9 +355,9 @@ async def test_agent_worker_plan_slash_command_usage(qapp):
 async def test_agent_worker_plan_auto_approve_and_execute(qapp, monkeypatch):
     """Verify AgentWorker /plan execution with _auto_approve_plan=True runs end-to-end."""
     from unittest.mock import AsyncMock, MagicMock
-    from shamu.app import AgentWorker
-    from shamu.tasks.planner import TaskPlanner
-    from shamu.tasks.executor import TaskExecutor
+    from caelus.app import AgentWorker
+    from caelus.tasks.planner import TaskPlanner
+    from caelus.tasks.executor import TaskExecutor
 
     bridge = UIBridge()
     window = MainWindow(bridge=bridge)
@@ -402,8 +402,8 @@ async def test_agent_worker_plan_auto_approve_and_execute(qapp, monkeypatch):
 async def test_agent_worker_plan_rejection(qapp, monkeypatch):
     """Verify AgentWorker /plan interactive rejection sets status to CANCELLED."""
     from unittest.mock import MagicMock
-    from shamu.app import AgentWorker
-    from shamu.tasks.planner import TaskPlanner
+    from caelus.app import AgentWorker
+    from caelus.tasks.planner import TaskPlanner
 
     bridge = UIBridge()
     window = MainWindow(bridge=bridge)

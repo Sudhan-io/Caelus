@@ -14,15 +14,15 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from rich.console import Console
 
-from shamu.config import MemoryConfig, ShamuConfig
-from shamu.types import ChatChunk, ChatMessage, MemoryRecord, Role, ToolCall
-from shamu.security.firewall import ExecutionFirewall
-from shamu.memory.sqlite_store import SQLiteMemoryStore
-from shamu.memory.hybrid import HybridRetriever
-from shamu.speech.pipeline import VoicePipeline
-from shamu.app import AgentWorker, ShamuApp, UIBridge
-from shamu.cli import ShamuREPL, async_main
-from shamu.agent.orchestrator import (
+from caelus.config import MemoryConfig, CaelusConfig
+from caelus.types import ChatChunk, ChatMessage, MemoryRecord, Role, ToolCall
+from caelus.security.firewall import ExecutionFirewall
+from caelus.memory.sqlite_store import SQLiteMemoryStore
+from caelus.memory.hybrid import HybridRetriever
+from caelus.speech.pipeline import VoicePipeline
+from caelus.app import AgentWorker, CaelusApp, UIBridge
+from caelus.cli import CaelusREPL, async_main
+from caelus.agent.orchestrator import (
     AgentOrchestrator,
     TokenChunk,
     ToolExecuted,
@@ -37,7 +37,7 @@ from shamu.agent.orchestrator import (
 
 @pytest.mark.asyncio
 async def test_m1_1_firewall_memory_injection_cli(tmp_path: Path):
-    """M1.1: Ensure ShamuREPL injects memory_store into ExecutionFirewall."""
+    """M1.1: Ensure CaelusREPL injects memory_store into ExecutionFirewall."""
     cfg = MemoryConfig(db_path=str(tmp_path / "test_m1_1_cli.db"), fts_enabled=True, embedding_enabled=False)
     store = SQLiteMemoryStore(config=cfg)
 
@@ -55,7 +55,7 @@ async def test_m1_1_firewall_memory_injection_cli(tmp_path: Path):
     console = Console(record=True)
     fw = ExecutionFirewall(workspace_root=tmp_path)
 
-    repl = ShamuREPL(
+    repl = CaelusREPL(
         gateway=mock_gateway,
         console=console,
         firewall=fw,
@@ -84,7 +84,7 @@ async def test_m1_1_firewall_memory_injection_gui(tmp_path: Path):
 
     rec = MemoryRecord(
         id="mem-test-02",
-        content="Primary project workspace is located at D:/PROJECTS/S.H.A.M.U.",
+        content="Primary project workspace is located at D:/PROJECTS/CAELUS",
         source="system_spec",
         category="facts",
         metadata={},
@@ -113,7 +113,7 @@ async def test_m1_1_firewall_memory_injection_gui(tmp_path: Path):
     )
     assert isinstance(result, list)
     assert len(result) >= 1
-    assert "S.H.A.M.U." in result[0].content
+    assert "CAELUS" in result[0].content
 
 
 # -----------------------------------------------------------------------------
@@ -122,7 +122,7 @@ async def test_m1_1_firewall_memory_injection_gui(tmp_path: Path):
 
 @pytest.mark.asyncio
 async def test_m1_2_cli_hybrid_retrieval_turn_injection():
-    """M1.2: Ensure ShamuREPL retrieves memories and injects untrusted context envelope."""
+    """M1.2: Ensure CaelusREPL retrieves memories and injects untrusted context envelope."""
     mock_gateway = MagicMock()
 
     async def mock_stream_chat(history, tools=None):
@@ -143,7 +143,7 @@ async def test_m1_2_cli_hybrid_retrieval_turn_injection():
         )
     ])
 
-    repl = ShamuREPL(
+    repl = CaelusREPL(
         gateway=mock_gateway,
         console=console,
         retriever=mock_retriever,
@@ -217,7 +217,7 @@ async def test_m1_3_sqlite_active_session_persistence(tmp_path: Path):
 
 @pytest.mark.asyncio
 async def test_m1_3_cli_session_restoration_across_restarts(tmp_path: Path):
-    """M1.3: Ensure ShamuREPL restores history across restart and clears on /clear."""
+    """M1.3: Ensure CaelusREPL restores history across restart and clears on /clear."""
     cfg = MemoryConfig(db_path=str(tmp_path / "cli_restart.db"), fts_enabled=False, embedding_enabled=False)
     store = SQLiteMemoryStore(config=cfg)
 
@@ -230,7 +230,7 @@ async def test_m1_3_cli_session_restoration_across_restarts(tmp_path: Path):
     console = Console(record=True)
 
     # First session instance: run turn
-    repl1 = ShamuREPL(
+    repl1 = CaelusREPL(
         gateway=mock_gateway,
         console=console,
         memory_store=store,
@@ -240,7 +240,7 @@ async def test_m1_3_cli_session_restoration_across_restarts(tmp_path: Path):
     assert len(repl1.history) >= 2
 
     # Second session instance (simulating restart with same SQLite store)
-    repl2 = ShamuREPL(
+    repl2 = CaelusREPL(
         gateway=mock_gateway,
         console=console,
         memory_store=store,
@@ -258,7 +258,7 @@ async def test_m1_3_cli_session_restoration_across_restarts(tmp_path: Path):
     assert len(repl2.history) == 0
 
     # Third session instance: confirm cleared in database
-    repl3 = ShamuREPL(
+    repl3 = CaelusREPL(
         gateway=mock_gateway,
         console=console,
         memory_store=store,
@@ -394,7 +394,7 @@ async def test_m1_5_cli_voice_mode_routes_through_orchestrator():
     mock_voice.wait_for_playback = AsyncMock()
     mock_voice.stop_playback = AsyncMock()
 
-    repl = ShamuREPL(
+    repl = CaelusREPL(
         gateway=mock_gateway,
         console=console,
         voice_mode=True,

@@ -7,7 +7,7 @@ Verifies:
 4. History compaction integration via ContextCompactor.
 5. Streaming token deltas into sentence boundary splitter and TTS synthesis.
 6. Mid-stream failover / barge-in TurnReset handling.
-7. Compatibility re-export from shamu.orchestrator.
+7. Compatibility re-export from caelus.orchestrator.
 """
 
 import asyncio
@@ -15,10 +15,10 @@ from typing import AsyncIterator, List, Optional
 from unittest.mock import AsyncMock, MagicMock
 import pytest
 
-from shamu.orchestrator import AgentOrchestrator, TokenChunk, TurnReset, ToolRequested, ToolExecuted
-from shamu.protocols import AudioCapture, ModelProvider, SpeechToTextEngine, TextToSpeechEngine
-from shamu.speech.pipeline import VoicePipeline
-from shamu.types import ChatChunk, ChatMessage, Role, ToolCall, ToolDefinition, MemoryRecord
+from caelus.orchestrator import AgentOrchestrator, TokenChunk, TurnReset, ToolRequested, ToolExecuted
+from caelus.protocols import AudioCapture, ModelProvider, SpeechToTextEngine, TextToSpeechEngine
+from caelus.speech.pipeline import VoicePipeline
+from caelus.types import ChatChunk, ChatMessage, Role, ToolCall, ToolDefinition, MemoryRecord
 
 
 class MockSTT(SpeechToTextEngine):
@@ -270,8 +270,8 @@ async def test_unified_voice_pipeline_failover_turn_reset():
 
 @pytest.mark.asyncio
 async def test_orchestrator_compatibility_reexport():
-    """Verify that shamu.orchestrator re-exports all essential AgentOrchestrator symbols."""
-    from shamu.orchestrator import (
+    """Verify that AgentOrchestrator symbols are properly exported."""
+    from caelus.orchestrator import (
         AgentOrchestrator,
         AgentLoop,
         TokenChunk,

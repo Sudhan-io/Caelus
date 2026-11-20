@@ -3,7 +3,7 @@ from unittest.mock import MagicMock
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 from PySide6.QtGui import QIcon
 
-from shamu.ui.tray import ShamuTrayIcon, create_default_icon
+from caelus.ui.tray import CaelusTrayIcon, create_default_icon
 
 
 @pytest.fixture(scope="session")
@@ -24,33 +24,32 @@ def test_create_default_icon(qapp):
     assert pixmap.height() == 32
 
 
-def test_shamu_tray_icon_init_and_properties(qapp):
+def test_caelus_tray_icon_init_and_properties(qapp):
     mock_toggle = MagicMock()
     mock_ptt = MagicMock()
     mock_quit = MagicMock()
 
-    tray = ShamuTrayIcon(
+    tray = CaelusTrayIcon(
         on_toggle_window=mock_toggle,
         on_ptt=mock_ptt,
         on_quit=mock_quit,
     )
 
-    assert tray.toolTip() == "SHAMU Desktop Assistant (Active)"
+    assert tray.toolTip() == "Caelus Desktop (Active)"
     assert tray.contextMenu() is not None
 
     actions = tray.contextMenu().actions()
     action_texts = [a.text() for a in actions if not a.isSeparator()]
-    assert "Show SHAMU" in action_texts
-    assert "Push to Talk (Mic)" in action_texts
-    assert "Quit SHAMU" in action_texts
+    assert "Open Caelus" in action_texts
+    assert "Exit Caelus" in action_texts
 
 
-def test_shamu_tray_menu_actions_trigger_callbacks(qapp):
+def test_caelus_tray_menu_actions_trigger_callbacks(qapp):
     mock_toggle = MagicMock()
     mock_ptt = MagicMock()
     mock_quit = MagicMock()
 
-    tray = ShamuTrayIcon(
+    tray = CaelusTrayIcon(
         on_toggle_window=mock_toggle,
         on_ptt=mock_ptt,
         on_quit=mock_quit,
@@ -58,22 +57,19 @@ def test_shamu_tray_menu_actions_trigger_callbacks(qapp):
 
     actions = {a.text(): a for a in tray.contextMenu().actions() if not a.isSeparator()}
 
-    actions["Show SHAMU"].trigger()
+    actions["Open Caelus"].trigger()
     mock_toggle.assert_called_once()
 
-    actions["Push to Talk (Mic)"].trigger()
-    mock_ptt.assert_called_once()
-
-    actions["Quit SHAMU"].trigger()
+    actions["Exit Caelus"].trigger()
     mock_quit.assert_called_once()
 
 
-def test_shamu_tray_activation_signals(qapp):
+def test_caelus_tray_activation_signals(qapp):
     mock_toggle = MagicMock()
     mock_ptt = MagicMock()
     mock_quit = MagicMock()
 
-    tray = ShamuTrayIcon(
+    tray = CaelusTrayIcon(
         on_toggle_window=mock_toggle,
         on_ptt=mock_ptt,
         on_quit=mock_quit,

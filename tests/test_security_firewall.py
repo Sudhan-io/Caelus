@@ -11,10 +11,10 @@ from unittest.mock import MagicMock, patch
 import pytest
 import psutil
 
-from shamu.protocols import PermissionDeniedError, ToolExecutionError
-from shamu.security.approval_manager import ApprovalManager, ApprovalResponse
-from shamu.security.audit_ledger import AuditLedger
-from shamu.security.firewall import (
+from caelus.protocols import PermissionDeniedError, ToolExecutionError
+from caelus.security.approval_manager import ApprovalManager, ApprovalResponse
+from caelus.security.audit_ledger import AuditLedger
+from caelus.security.firewall import (
     CRITICAL_SYSTEM_PROCESSES,
     ExecutionFirewall,
     PermissionTier,
@@ -25,8 +25,8 @@ from shamu.security.firewall import (
 
 
 def _create_test_firewall(ws: Path, memory_store=None) -> ExecutionFirewall:
-    audit_dir = ws / ".shamu" / "audit"
-    cp_dir = ws / ".shamu" / "checkpoints"
+    audit_dir = ws / ".caelus" / "audit"
+    cp_dir = ws / ".caelus" / "checkpoints"
     audit_dir.mkdir(parents=True, exist_ok=True)
     cp_dir.mkdir(parents=True, exist_ok=True)
     ledger = AuditLedger(
@@ -273,7 +273,7 @@ async def test_audit_logging_on_critical_process_block(tmp_path: Path):
             await fw.execute_tool("kill_process", {"pid": fake_pid})
 
     # Read audit log
-    audit_file = tmp_path / ".shamu" / "audit" / "audit.jsonl"
+    audit_file = tmp_path / ".caelus" / "audit" / "audit.jsonl"
     assert audit_file.exists()
     content = audit_file.read_text(encoding="utf-8")
     assert "DENIED" in content
@@ -284,17 +284,17 @@ async def test_audit_logging_on_critical_process_block(tmp_path: Path):
 @pytest.mark.asyncio
 async def test_policy_authorizer_separation_from_execution(tmp_path: Path):
     """Verify PolicyAuthorizer validates policy and returns AuthorizedToolCall without executing concrete action."""
-    from shamu.security.firewall import PolicyAuthorizer, AuthorizedToolCall
-    from shamu.security.tool_registry import ToolRegistry
-    from shamu.security.path_guard import WindowsPathGuard
-    from shamu.security.process_guard import WindowsProcessGuard
+    from caelus.security.firewall import PolicyAuthorizer, AuthorizedToolCall
+    from caelus.security.tool_registry import ToolRegistry
+    from caelus.security.path_guard import WindowsPathGuard
+    from caelus.security.process_guard import WindowsProcessGuard
 
     reg = ToolRegistry.create_default()
     pg = WindowsPathGuard(workspace_root=tmp_path)
     proc_g = WindowsProcessGuard(workspace_root=tmp_path)
     appr_mgr = ApprovalManager()
-    audit_dir = tmp_path / ".shamu" / "audit"
-    cp_dir = tmp_path / ".shamu" / "checkpoints"
+    audit_dir = tmp_path / ".caelus" / "audit"
+    cp_dir = tmp_path / ".caelus" / "checkpoints"
     audit_dir.mkdir(parents=True, exist_ok=True)
     cp_dir.mkdir(parents=True, exist_ok=True)
     ledger = AuditLedger(
@@ -343,7 +343,7 @@ async def test_security_boundary_no_bypass_unregistered_and_prohibited(tmp_path:
     assert "permanently prohibited" in str(exc_info2.value)
 
     # Verify both were faithfully recorded as DENIED in audit ledger
-    audit_file = tmp_path / ".shamu" / "audit" / "audit.jsonl"
+    audit_file = tmp_path / ".caelus" / "audit" / "audit.jsonl"
     content = audit_file.read_text(encoding="utf-8")
     assert "malicious_unregistered_tool" in content
     assert "format_disk" in content
@@ -371,7 +371,7 @@ async def test_security_boundary_custom_executor_cannot_bypass_policy(tmp_path: 
     assert not custom_executed
 
     # Register capability but with prohibited tier
-    from shamu.security.tool_registry import ToolCapability
+    from caelus.security.tool_registry import ToolCapability
     fw.registry.register(ToolCapability(
         name="prohibited_custom",
         tier=PermissionTier.PROHIBITED,
@@ -395,7 +395,7 @@ async def test_two_phase_faithful_audit_trail(tmp_path: Path):
     res = await fw.execute_tool("get_system_metrics", {})
     assert "cpu_percent" in res
 
-    audit_file = tmp_path / ".shamu" / "audit" / "audit.jsonl"
+    audit_file = tmp_path / ".caelus" / "audit" / "audit.jsonl"
     lines = [line for line in audit_file.read_text(encoding="utf-8").strip().splitlines() if line]
     assert len(lines) == 2
 
@@ -417,8 +417,8 @@ async def test_two_phase_faithful_audit_trail(tmp_path: Path):
 @pytest.mark.asyncio
 async def test_tool_executor_isolation(tmp_path: Path):
     """Verify ToolExecutor can execute concrete tool operations given authorized inputs."""
-    from shamu.security.firewall import ToolExecutor
-    from shamu.security.process_guard import WindowsProcessGuard
+    from caelus.security.firewall import ToolExecutor
+    from caelus.security.process_guard import WindowsProcessGuard
 
     test_file = tmp_path / "executor_test.txt"
     executor = ToolExecutor(process_guard=WindowsProcessGuard(workspace_root=tmp_path))

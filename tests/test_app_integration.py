@@ -2,14 +2,14 @@ import asyncio
 import time
 import pytest
 from PySide6.QtWidgets import QApplication
-from shamu.app import ShamuApp
-from shamu.config import ShamuConfig, MemoryConfig
-from shamu.types import ChatMessage, Role, ChatChunk, MemoryRecord
-from shamu.memory.sqlite_store import SQLiteMemoryStore
-from shamu.memory.hybrid import HybridRetriever
-from shamu.memory.context_compactor import ContextCompactor, estimate_history_tokens
-from shamu.security.approval_manager import ApprovalRequest
-from shamu.security.tool_registry import PermissionTier
+from caelus.app import CaelusApp
+from caelus.config import CaelusConfig, MemoryConfig
+from caelus.types import ChatMessage, Role, ChatChunk, MemoryRecord
+from caelus.memory.sqlite_store import SQLiteMemoryStore
+from caelus.memory.hybrid import HybridRetriever
+from caelus.memory.context_compactor import ContextCompactor, estimate_history_tokens
+from caelus.security.approval_manager import ApprovalRequest
+from caelus.security.tool_registry import PermissionTier
 
 
 @pytest.fixture(scope="session")
@@ -20,12 +20,12 @@ def qapp():
     return app
 
 
-def test_shamu_app_initialization(qapp, monkeypatch):
+def test_caelus_app_initialization(qapp, monkeypatch):
     # Prevent starting real native Windows hotkey hook during CI unit test
-    monkeypatch.setattr("shamu.ui.hotkey.GlobalHotkeyListener.start", lambda self: None)
-    monkeypatch.setattr("shamu.app.AgentWorker.start", lambda self: None)
+    monkeypatch.setattr("caelus.ui.hotkey.GlobalHotkeyListener.start", lambda self: None)
+    monkeypatch.setattr("caelus.app.AgentWorker.start", lambda self: None)
 
-    app = ShamuApp()
+    app = CaelusApp()
     assert app.window is not None
     assert app.tray is not None
     assert app.gateway is not None
@@ -46,10 +46,10 @@ def test_shamu_app_initialization(qapp, monkeypatch):
 
 
 def test_voice_transcription_displays_in_window(qapp, monkeypatch):
-    monkeypatch.setattr("shamu.ui.hotkey.GlobalHotkeyListener.start", lambda self: None)
-    monkeypatch.setattr("shamu.app.AgentWorker.start", lambda self: None)
+    monkeypatch.setattr("caelus.ui.hotkey.GlobalHotkeyListener.start", lambda self: None)
+    monkeypatch.setattr("caelus.app.AgentWorker.start", lambda self: None)
 
-    app = ShamuApp()
+    app = CaelusApp()
     initial_count = app.window.chat_layout.count()
 
     # Emitting user_message_sent (as voice pipeline does) should add user card to window
@@ -70,10 +70,10 @@ def test_voice_transcription_displays_in_window(qapp, monkeypatch):
 
 
 def test_approval_modal_slot_approves(qapp, monkeypatch):
-    monkeypatch.setattr("shamu.ui.hotkey.GlobalHotkeyListener.start", lambda self: None)
-    monkeypatch.setattr("shamu.app.AgentWorker.start", lambda self: None)
+    monkeypatch.setattr("caelus.ui.hotkey.GlobalHotkeyListener.start", lambda self: None)
+    monkeypatch.setattr("caelus.app.AgentWorker.start", lambda self: None)
 
-    app = ShamuApp()
+    app = CaelusApp()
 
     # Mock ApprovalModal to simulate user approval
     def fake_exec(modal_self):
@@ -81,7 +81,7 @@ def test_approval_modal_slot_approves(qapp, monkeypatch):
         modal_self.double_confirmed = True
         return 1
 
-    monkeypatch.setattr("shamu.app.ApprovalModal.exec", fake_exec)
+    monkeypatch.setattr("caelus.app.ApprovalModal.exec", fake_exec)
 
     req = ApprovalRequest(
         request_id="test-req-1",
@@ -113,15 +113,15 @@ def test_approval_modal_slot_approves(qapp, monkeypatch):
 
 
 def test_approval_modal_slot_handles_exception(qapp, monkeypatch):
-    monkeypatch.setattr("shamu.ui.hotkey.GlobalHotkeyListener.start", lambda self: None)
-    monkeypatch.setattr("shamu.app.AgentWorker.start", lambda self: None)
+    monkeypatch.setattr("caelus.ui.hotkey.GlobalHotkeyListener.start", lambda self: None)
+    monkeypatch.setattr("caelus.app.AgentWorker.start", lambda self: None)
 
-    app = ShamuApp()
+    app = CaelusApp()
 
     def fake_init(modal_self, *args, **kwargs):
         raise RuntimeError("Failed to create modal window")
 
-    monkeypatch.setattr("shamu.app.ApprovalModal.__init__", fake_init)
+    monkeypatch.setattr("caelus.app.ApprovalModal.__init__", fake_init)
 
     req = ApprovalRequest(
         request_id="test-req-err",
@@ -150,17 +150,17 @@ def test_cross_thread_approval_deadlock_prevention(qapp, monkeypatch):
     import threading
     import time
 
-    monkeypatch.setattr("shamu.ui.hotkey.GlobalHotkeyListener.start", lambda self: None)
-    monkeypatch.setattr("shamu.app.AgentWorker.start", lambda self: None)
+    monkeypatch.setattr("caelus.ui.hotkey.GlobalHotkeyListener.start", lambda self: None)
+    monkeypatch.setattr("caelus.app.AgentWorker.start", lambda self: None)
 
-    app = ShamuApp()
+    app = CaelusApp()
 
     # Mock ApprovalModal exec
     def fake_exec(modal_self):
         modal_self.approved = True
         return 1
 
-    monkeypatch.setattr("shamu.app.ApprovalModal.exec", fake_exec)
+    monkeypatch.setattr("caelus.app.ApprovalModal.exec", fake_exec)
 
     result_container = []
     exc_container = []
@@ -202,13 +202,13 @@ def test_cross_thread_approval_deadlock_prevention(qapp, monkeypatch):
 
 
 def test_gui_memory_initialization_when_enabled(qapp, monkeypatch, tmp_path):
-    monkeypatch.setattr("shamu.ui.hotkey.GlobalHotkeyListener.start", lambda self: None)
-    monkeypatch.setattr("shamu.app.AgentWorker.start", lambda self: None)
+    monkeypatch.setattr("caelus.ui.hotkey.GlobalHotkeyListener.start", lambda self: None)
+    monkeypatch.setattr("caelus.app.AgentWorker.start", lambda self: None)
 
     db_path = str(tmp_path / "gui_mem_test.db")
-    cfg = ShamuConfig(memory=MemoryConfig(db_path=db_path, fts_enabled=True, embedding_enabled=False))
+    cfg = CaelusConfig(memory=MemoryConfig(db_path=db_path, fts_enabled=True, embedding_enabled=False))
 
-    app = ShamuApp(cfg=cfg)
+    app = CaelusApp(cfg=cfg)
     assert app.memory_store is not None
     assert isinstance(app.memory_store, SQLiteMemoryStore)
     assert app.retriever is not None
@@ -225,13 +225,13 @@ def test_gui_memory_initialization_when_enabled(qapp, monkeypatch, tmp_path):
 
 @pytest.mark.asyncio
 async def test_gui_memory_retrieval_chat_execution_path(qapp, monkeypatch, tmp_path):
-    monkeypatch.setattr("shamu.ui.hotkey.GlobalHotkeyListener.start", lambda self: None)
-    monkeypatch.setattr("shamu.app.AgentWorker.start", lambda self: None)
+    monkeypatch.setattr("caelus.ui.hotkey.GlobalHotkeyListener.start", lambda self: None)
+    monkeypatch.setattr("caelus.app.AgentWorker.start", lambda self: None)
 
     db_path = str(tmp_path / "retrieval_chat_test.db")
-    cfg = ShamuConfig(memory=MemoryConfig(db_path=db_path, fts_enabled=True, embedding_enabled=False))
+    cfg = CaelusConfig(memory=MemoryConfig(db_path=db_path, fts_enabled=True, embedding_enabled=False))
 
-    app = ShamuApp(cfg=cfg)
+    app = CaelusApp(cfg=cfg)
     assert app.memory_store is not None
 
     # Seed memory record into SQLite store
@@ -299,14 +299,14 @@ async def test_gui_memory_retrieval_chat_execution_path(qapp, monkeypatch, tmp_p
 
 @pytest.mark.asyncio
 async def test_gui_context_compaction_integration(qapp, monkeypatch, tmp_path):
-    monkeypatch.setattr("shamu.ui.hotkey.GlobalHotkeyListener.start", lambda self: None)
-    monkeypatch.setattr("shamu.app.AgentWorker.start", lambda self: None)
+    monkeypatch.setattr("caelus.ui.hotkey.GlobalHotkeyListener.start", lambda self: None)
+    monkeypatch.setattr("caelus.app.AgentWorker.start", lambda self: None)
 
     db_path = str(tmp_path / "compaction_test.db")
     # Low token budget to trigger compaction during multi-turn chat
-    cfg = ShamuConfig(memory=MemoryConfig(db_path=db_path, fts_enabled=True, context_token_budget=120, embedding_enabled=False))
+    cfg = CaelusConfig(memory=MemoryConfig(db_path=db_path, fts_enabled=True, context_token_budget=120, embedding_enabled=False))
 
-    app = ShamuApp(cfg=cfg)
+    app = CaelusApp(cfg=cfg)
 
     async def mock_stream_chat(history, tools=None):
         yield ChatChunk(text_delta="Reply acknowledging turn.")
@@ -329,15 +329,15 @@ async def test_gui_context_compaction_integration(qapp, monkeypatch, tmp_path):
 
 
 def test_gui_memory_initialization_failure_is_observable(qapp, monkeypatch):
-    monkeypatch.setattr("shamu.ui.hotkey.GlobalHotkeyListener.start", lambda self: None)
-    monkeypatch.setattr("shamu.app.AgentWorker.start", lambda self: None)
+    monkeypatch.setattr("caelus.ui.hotkey.GlobalHotkeyListener.start", lambda self: None)
+    monkeypatch.setattr("caelus.app.AgentWorker.start", lambda self: None)
 
     def fail_store_init(*args, **kwargs):
         raise OSError("Permission denied creating memory database")
 
-    monkeypatch.setattr("shamu.app.SQLiteMemoryStore.__init__", fail_store_init)
+    monkeypatch.setattr("caelus.app.SQLiteMemoryStore.__init__", fail_store_init)
 
-    app = ShamuApp()
+    app = CaelusApp()
     assert app.memory_init_error is not None
     assert "Permission denied creating memory database" in app.memory_init_error
     assert app.memory_store is None
@@ -351,12 +351,12 @@ def test_gui_memory_initialization_failure_is_observable(qapp, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_gui_memory_retrieval_failure_diagnosable(qapp, monkeypatch, tmp_path):
-    monkeypatch.setattr("shamu.ui.hotkey.GlobalHotkeyListener.start", lambda self: None)
-    monkeypatch.setattr("shamu.app.AgentWorker.start", lambda self: None)
+    monkeypatch.setattr("caelus.ui.hotkey.GlobalHotkeyListener.start", lambda self: None)
+    monkeypatch.setattr("caelus.app.AgentWorker.start", lambda self: None)
 
     db_path = str(tmp_path / "retrieval_err_test.db")
-    cfg = ShamuConfig(memory=MemoryConfig(db_path=db_path, fts_enabled=True, embedding_enabled=False))
-    app = ShamuApp(cfg=cfg)
+    cfg = CaelusConfig(memory=MemoryConfig(db_path=db_path, fts_enabled=True, embedding_enabled=False))
+    app = CaelusApp(cfg=cfg)
 
     async def broken_retrieve(query, limit=None):
         raise RuntimeError("FTS index corruption error")
@@ -379,12 +379,12 @@ async def test_gui_memory_retrieval_failure_diagnosable(qapp, monkeypatch, tmp_p
 
 @pytest.mark.asyncio
 async def test_gui_context_compaction_failure_diagnosable(qapp, monkeypatch, tmp_path):
-    monkeypatch.setattr("shamu.ui.hotkey.GlobalHotkeyListener.start", lambda self: None)
-    monkeypatch.setattr("shamu.app.AgentWorker.start", lambda self: None)
+    monkeypatch.setattr("caelus.ui.hotkey.GlobalHotkeyListener.start", lambda self: None)
+    monkeypatch.setattr("caelus.app.AgentWorker.start", lambda self: None)
 
     db_path = str(tmp_path / "compact_err_test.db")
-    cfg = ShamuConfig(memory=MemoryConfig(db_path=db_path, fts_enabled=True, embedding_enabled=False))
-    app = ShamuApp(cfg=cfg)
+    cfg = CaelusConfig(memory=MemoryConfig(db_path=db_path, fts_enabled=True, embedding_enabled=False))
+    app = CaelusApp(cfg=cfg)
 
     async def broken_compact(messages, budget_override=None):
         raise ValueError("Simulated token compaction failure")

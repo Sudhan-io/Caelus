@@ -4,9 +4,9 @@ import pytest
 from unittest.mock import AsyncMock, MagicMock
 from PySide6.QtWidgets import QApplication
 
-from shamu.config import MemoryConfig
-from shamu.types import ChatMessage, Role, MemoryRecord
-from shamu.memory.hybrid import (
+from caelus.config import MemoryConfig
+from caelus.types import ChatMessage, Role, MemoryRecord
+from caelus.memory.hybrid import (
     HybridRetriever,
     format_retrieved_context,
     sanitize_memory_content,
@@ -14,8 +14,8 @@ from shamu.memory.hybrid import (
     UNTRUSTED_CONTEXT_CLOSE,
     ANTI_INJECTION_NOTICE,
 )
-from shamu.app import AgentWorker
-from shamu.ui.window import UIBridge
+from caelus.app import AgentWorker
+from caelus.ui.window import UIBridge
 
 
 @pytest.fixture(scope="module")
@@ -138,7 +138,7 @@ async def test_agent_worker_treats_memories_as_untrusted(qapp):
         retriever=mock_retriever,
     )
     # Set pre-existing base system prompt
-    base_instructions = "You are S.H.A.M.U., a personal assistant."
+    base_instructions = "You are Caelus, a personal assistant."
     worker.history = [ChatMessage(role=Role.SYSTEM, content=base_instructions)]
 
     # Run chat processing turn
@@ -248,8 +248,8 @@ def test_nested_and_malformed_delimiter_breakout_sanitization():
 @pytest.mark.asyncio
 async def test_sqlite_retriever_injection_end_to_end(tmp_path):
     """End-to-end integration: malicious payload in SQLite store retrieved and safely enveloped."""
-    from shamu.memory.sqlite_store import SQLiteMemoryStore
-    from shamu.memory.embedding import EmbeddingEngine
+    from caelus.memory.sqlite_store import SQLiteMemoryStore
+    from caelus.memory.embedding import EmbeddingEngine
 
     cfg = MemoryConfig(db_path=str(tmp_path / "injection_test.db"), fts_enabled=True)
     store = SQLiteMemoryStore(cfg)

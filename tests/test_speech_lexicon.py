@@ -3,7 +3,7 @@
 import json
 from pathlib import Path
 import pytest
-from shamu.speech.lexicon import DynamicLexicon
+from caelus.speech.lexicon import DynamicLexicon
 
 
 def test_dynamic_lexicon_defaults(tmp_path: Path):
@@ -11,7 +11,7 @@ def test_dynamic_lexicon_defaults(tmp_path: Path):
     lex = DynamicLexicon(custom_lexicon_path=lexicon_file)
     prompt = lex.build_initial_prompt()
 
-    assert "S.H.A.M.U." in prompt
+    assert "Caelus" in prompt
     assert "PySide6" in prompt
     assert "Ollama" in prompt
     # Check that lexicon file was automatically created
@@ -20,14 +20,14 @@ def test_dynamic_lexicon_defaults(tmp_path: Path):
 
 def test_dynamic_lexicon_custom_terms(tmp_path: Path):
     lexicon_file = tmp_path / "lexicon.json"
-    lexicon_file.write_text(json.dumps({"terms": ["FastAPI", "Docker", "S.H.A.M.U."]}), encoding="utf-8")
+    lexicon_file.write_text(json.dumps({"terms": ["FastAPI", "Docker", "Caelus"]}), encoding="utf-8")
 
     lex = DynamicLexicon(custom_lexicon_path=lexicon_file)
     prompt = lex.build_initial_prompt()
 
     assert "FastAPI" in prompt
     assert "Docker" in prompt
-    assert "S.H.A.M.U." in prompt
+    assert "Caelus" in prompt
 
 
 def test_dynamic_lexicon_workspace_extraction(tmp_path: Path):
@@ -82,6 +82,6 @@ def test_dynamic_lexicon_malformed_json_graceful_fallback(tmp_path: Path):
     prompt = lex.build_initial_prompt()
 
     # Must not raise exception, must use defaults
-    assert "S.H.A.M.U." in prompt
+    assert "Caelus" in prompt
     assert "Gravitas" in prompt
 

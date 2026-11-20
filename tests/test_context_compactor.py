@@ -1,9 +1,9 @@
 import pytest
 from pathlib import Path
-from shamu.config import MemoryConfig
-from shamu.types import ChatMessage, Role, ToolCall
-from shamu.memory.sqlite_store import SQLiteMemoryStore
-from shamu.memory.context_compactor import (
+from caelus.config import MemoryConfig
+from caelus.types import ChatMessage, Role, ToolCall
+from caelus.memory.sqlite_store import SQLiteMemoryStore
+from caelus.memory.context_compactor import (
     ContextCompactor,
     estimate_message_tokens,
     estimate_history_tokens,
@@ -21,7 +21,7 @@ def qapp():
 
 
 def test_token_estimator_basic():
-    msg = ChatMessage(role=Role.USER, content="Hello, SHAMU! How are you doing today?")
+    msg = ChatMessage(role=Role.USER, content="Hello, Caelus! How are you doing today?")
     tokens = estimate_message_tokens(msg)
     # 41 chars / ~3.8 = ~11 + 4 framing = ~15 tokens
     assert 10 <= tokens <= 25
@@ -70,7 +70,7 @@ async def test_context_compactor_prunes_oldest_turns_when_over_budget(tmp_path: 
     compactor = ContextCompactor(store, cfg)
 
     # Build 10 turns of messages
-    messages = [ChatMessage(role=Role.SYSTEM, content="You are SHAMU.")]
+    messages = [ChatMessage(role=Role.SYSTEM, content="You are Caelus.")]
     for i in range(1, 10):
         messages.append(ChatMessage(role=Role.USER, content=f"Long turn {i} user message explaining details about task {i}."))
         messages.append(ChatMessage(role=Role.ASSISTANT, content=f"Long turn {i} assistant reply acknowledging details for task {i}."))
@@ -84,7 +84,7 @@ async def test_context_compactor_prunes_oldest_turns_when_over_budget(tmp_path: 
     assert archived_count > 0
     # System prompt MUST be first
     assert compacted[0].role == Role.SYSTEM
-    assert compacted[0].content == "You are SHAMU."
+    assert compacted[0].content == "You are Caelus."
     # Latest user message MUST be last
     assert compacted[-1].role == Role.USER
     assert compacted[-1].content == "Latest critical request from the user."
@@ -118,8 +118,8 @@ async def test_archiving_pruned_messages_to_sqlite(tmp_path: Path):
 @pytest.mark.asyncio
 async def test_agent_worker_history_compaction_integration(qapp, tmp_path: Path):
     """ARCH-04: AgentWorker must auto-compact history to list type and archive pruned turns to SQLite."""
-    from shamu.app import AgentWorker, UIBridge
-    from shamu.types import ChatChunk
+    from caelus.app import AgentWorker, UIBridge
+    from caelus.types import ChatChunk
 
     class MockStreamingGateway:
         def __init__(self, turns_chunks):

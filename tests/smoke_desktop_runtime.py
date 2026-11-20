@@ -1,21 +1,21 @@
-"""End-to-end smoke verification for S.H.A.M.U. Desktop Shell Runtime."""
+"""End-to-end smoke verification for Caelus Desktop Shell Runtime."""
 
 import sys
 import time
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication
 
-from shamu.desktop.adapter import DesktopBackendAdapter
-from shamu.desktop.ipc_bridge import IPCMessage
-from shamu.desktop.shell import ShamuDesktopShell
+from caelus.desktop.adapter import DesktopBackendAdapter
+from caelus.desktop.ipc_bridge import IPCMessage
+from caelus.desktop.shell import CaelusDesktopShell
 
 
 def main():
     print("[SMOKE] Initializing QApplication...")
     app = QApplication.instance() or QApplication(sys.argv)
 
-    print("[SMOKE] Instantiating ShamuDesktopShell...")
-    shell = ShamuDesktopShell(qapp=app)
+    print("[SMOKE] Instantiating CaelusDesktopShell...")
+    shell = CaelusDesktopShell(qapp=app)
     adapter = DesktopBackendAdapter(bridge=shell.ipc)
 
     events_received = []

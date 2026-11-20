@@ -1,12 +1,12 @@
 import pytest
 import numpy as np
-from shamu.speech.stt import (
+from caelus.speech.stt import (
     STTEngine,
     FasterWhisperSTT,
     SherpaParakeetEngine,
     get_stt_engine,
 )
-from shamu.protocols import SpeechToTextEngine, SpeechProcessingError
+from caelus.protocols import SpeechToTextEngine, SpeechProcessingError
 
 
 class MockSegment:
@@ -26,7 +26,7 @@ class MockWhisperModel:
 @pytest.mark.asyncio
 async def test_stt_transcription_success(monkeypatch):
     monkeypatch.setattr(
-        "shamu.speech.stt.WhisperModel",
+        "caelus.speech.stt.WhisperModel",
         MockWhisperModel
     )
 
@@ -54,16 +54,16 @@ async def test_stt_transcription_with_initial_prompt(monkeypatch):
 
         def transcribe(self, audio_array, **kwargs):
             captured_kwargs.update(kwargs)
-            return [MockSegment(" Hello with S.H.A.M.U.")], None
+            return [MockSegment(" Hello with Caelus")], None
 
-    monkeypatch.setattr("shamu.speech.stt.WhisperModel", CapturingWhisperModel)
+    monkeypatch.setattr("caelus.speech.stt.WhisperModel", CapturingWhisperModel)
 
     stt = FasterWhisperSTT(model_size="large-v3-turbo", p_cores=[0, 1, 2, 3])
     dummy_audio = np.zeros(16000, dtype=np.int16).tobytes()
-    prompt = "Technical conversation discussing PySide6 and S.H.A.M.U."
+    prompt = "Technical conversation discussing PySide6 and Caelus"
 
     text = await stt.transcribe(dummy_audio, initial_prompt=prompt)
-    assert text == "Hello with S.H.A.M.U."
+    assert text == "Hello with Caelus"
     assert captured_kwargs.get("initial_prompt") == prompt
 
 
@@ -85,11 +85,11 @@ async def test_stt_no_process_cpu_affinity_called(monkeypatch):
             affinity_called = True
             raise AssertionError("psutil.Process().cpu_affinity should never be called!")
 
-    import shamu.speech.stt as stt_module
+    import caelus.speech.stt as stt_module
     if stt_module.psutil is not None:
         monkeypatch.setattr(stt_module.psutil, "Process", lambda: MockProcess())
 
-    monkeypatch.setattr("shamu.speech.stt.WhisperModel", MockWhisperModel)
+    monkeypatch.setattr("caelus.speech.stt.WhisperModel", MockWhisperModel)
 
     stt = FasterWhisperSTT(model_size="base.en", p_cores=[0, 1, 2, 3], cpu_threads=4)
     # Explicitly test _apply_cpu_affinity
@@ -111,7 +111,7 @@ def test_stt_ctranslate2_cpu_threads_configuration(monkeypatch):
         def __init__(self, model_size, **kwargs):
             captured_init_kwargs.update(kwargs)
 
-    monkeypatch.setattr("shamu.speech.stt.WhisperModel", CapturingModel)
+    monkeypatch.setattr("caelus.speech.stt.WhisperModel", CapturingModel)
 
     stt = FasterWhisperSTT(cpu_threads=6)
     model = stt._get_model()
@@ -142,7 +142,7 @@ async def test_stt_multilingual_language_parameter(monkeypatch):
             captured_kwargs.update(kwargs)
             return [MockSegment("வணக்கம்")], None
 
-    monkeypatch.setattr("shamu.speech.stt.WhisperModel", CapturingWhisperModel)
+    monkeypatch.setattr("caelus.speech.stt.WhisperModel", CapturingWhisperModel)
 
     stt = FasterWhisperSTT()
     dummy_audio = np.zeros(16000, dtype=np.int16).tobytes()
@@ -225,7 +225,7 @@ async def test_sherpa_parakeet_engine_mock_execution(monkeypatch, tmp_path):
     class MockSherpaModule:
         OfflineRecognizer = MockOfflineRecognizer
 
-    monkeypatch.setattr("shamu.speech.stt.sherpa_onnx", MockSherpaModule)
+    monkeypatch.setattr("caelus.speech.stt.sherpa_onnx", MockSherpaModule)
 
     engine = SherpaParakeetEngine(
         encoder_path=str(enc),

@@ -5,10 +5,10 @@ import time
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from shamu.tasks.planner import TaskPlanner, detect_planning_intent
-from shamu.tasks.models import TaskPlan, TaskStep
-from shamu.memory.hybrid import HybridRetriever
-from shamu.types import ChatChunk, MemoryRecord
+from caelus.tasks.planner import TaskPlanner, detect_planning_intent
+from caelus.tasks.models import TaskPlan, TaskStep
+from caelus.memory.hybrid import HybridRetriever
+from caelus.types import ChatChunk, MemoryRecord
 
 
 # ============================================================================
@@ -74,7 +74,7 @@ def test_detect_planning_intent_negative_cases():
         "How is the plan progressing?",
         "Tell me about the plan",
         "What was the plan again?",
-        "Hello SHAMU, how are you?",
+        "Hello Caelus, how are you?",
         "Write a python script to calculate fibonacci",
         "What time is it in Tokyo?",
         "",
@@ -239,7 +239,7 @@ async def test_task_planner_graceful_without_retriever():
 @pytest.mark.asyncio
 async def test_app_worker_processes_natural_planning_intent():
     """Verify desktop AgentWorker._process_chat handles natural voice planning input."""
-    from shamu.app import AgentWorker
+    from caelus.app import AgentWorker
     from PySide6.QtCore import QObject, Signal
 
     class DummyBridge(QObject):
@@ -274,7 +274,7 @@ async def test_app_worker_processes_natural_planning_intent():
     statuses = []
     bridge.status_updated.connect(lambda s: statuses.append(s))
 
-    with patch("shamu.tasks.executor.TaskExecutor.run_plan") as mock_run_plan:
+    with patch("caelus.tasks.executor.TaskExecutor.run_plan") as mock_run_plan:
         async def fake_run_plan(plan, on_event=None):
             plan.approved = True
             if False:
@@ -290,8 +290,8 @@ async def test_app_worker_processes_natural_planning_intent():
 
 @pytest.mark.asyncio
 async def test_cli_repl_voice_and_natural_planning_intent():
-    """Verify CLI ShamuREPL routes natural voice planning inputs to execute_plan."""
-    from shamu.cli import ShamuREPL
+    """Verify CLI CaelusREPL routes natural voice planning inputs to execute_plan."""
+    from caelus.cli import CaelusREPL
     from rich.console import Console
     import io
 
@@ -301,7 +301,7 @@ async def test_cli_repl_voice_and_natural_planning_intent():
     mock_gateway.policy.value = "local_only"
 
     console = Console(file=io.StringIO())
-    repl = ShamuREPL(gateway=mock_gateway, console=console)
+    repl = CaelusREPL(gateway=mock_gateway, console=console)
     repl._auto_approve_plan = True
 
     repl.execute_plan = AsyncMock()

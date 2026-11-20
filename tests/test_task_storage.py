@@ -5,14 +5,14 @@ import threading
 from pathlib import Path
 import pytest
 
-from shamu.tasks.models import (
+from caelus.tasks.models import (
     StepVerification,
     TaskPlan,
     TaskStatus,
     TaskStep,
     VerificationType,
 )
-from shamu.tasks.storage import TaskStorage
+from caelus.tasks.storage import TaskStorage
 
 
 @pytest.fixture

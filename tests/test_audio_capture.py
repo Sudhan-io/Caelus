@@ -1,7 +1,7 @@
 import pytest
 import numpy as np
-from shamu.protocols import AudioDeviceError
-from shamu.speech.audio_capture import PushToTalkCapture, _cleanup_all_captures
+from caelus.protocols import AudioDeviceError
+from caelus.speech.audio_capture import PushToTalkCapture, _cleanup_all_captures
 
 
 class MockInputStream:
@@ -188,7 +188,7 @@ async def test_record_utterance_silence_only(monkeypatch):
     import time
     import asyncio
     import sounddevice
-    from shamu.speech.vad import VoiceActivityDetector, VADState
+    from caelus.speech.vad import VoiceActivityDetector, VADState
 
     created_streams = []
 
@@ -240,7 +240,7 @@ async def test_record_utterance_short_speech_terminates_promptly(monkeypatch):
     import time
     import asyncio
     import sounddevice
-    from shamu.speech.vad import VoiceActivityDetector, VADState
+    from caelus.speech.vad import VoiceActivityDetector, VADState
 
     created_streams = []
 
@@ -302,7 +302,7 @@ async def test_record_utterance_long_speech_reaches_timeout(monkeypatch):
     import time
     import asyncio
     import sounddevice
-    from shamu.speech.vad import VoiceActivityDetector, VADState
+    from caelus.speech.vad import VoiceActivityDetector, VADState
 
     created_streams = []
 
@@ -408,7 +408,7 @@ async def test_record_utterance_preserves_pre_speech(monkeypatch):
     import asyncio
     import numpy as np
     import sounddevice
-    from shamu.speech.vad import VoiceActivityDetector, VADState
+    from caelus.speech.vad import VoiceActivityDetector, VADState
 
     created_streams = []
 

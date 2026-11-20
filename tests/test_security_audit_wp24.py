@@ -1,7 +1,7 @@
 """WP-2.4.4 (SEC-P2-01): Final Security, Credential Retention & Execution Firewall Audit Test Suite.
 
 Verifies:
-1. Complete security & credential retention audit on disk logs (~/.shamu/logs/shamu.log) ensuring zero secret retention.
+1. Complete security & credential retention audit on disk logs (~/.caelus/logs/caelus.log) ensuring zero secret retention.
 2. Comprehensive Tier 1-4 execution firewall policy authorizer and executor isolation invariants.
 3. Approval modal security guarantees (plain-text rendering, 60s countdown auto-deny, double confirmation, parent decoupling).
 4. HMAC AuditLedger two-phase audit logging and tamper-evident chaining across voice and text execution.
@@ -20,18 +20,18 @@ from PySide6.QtCore import Qt, QEvent
 from PySide6.QtGui import QFocusEvent, QKeyEvent
 from PySide6.QtWidgets import QApplication, QWidget
 
-from shamu.protocols import PermissionDeniedError
-from shamu.security.approval_manager import ApprovalManager, ApprovalRequest, ApprovalResponse
-from shamu.security.audit_ledger import AuditLedger
-from shamu.security.firewall import ExecutionFirewall, PolicyAuthorizer, ToolExecutor
-from shamu.security.log_scrubber import (
+from caelus.protocols import PermissionDeniedError
+from caelus.security.approval_manager import ApprovalManager, ApprovalRequest, ApprovalResponse
+from caelus.security.audit_ledger import AuditLedger
+from caelus.security.firewall import ExecutionFirewall, PolicyAuthorizer, ToolExecutor
+from caelus.security.log_scrubber import (
     LogSecretScrubber,
     configure_centralized_logging,
     scrub_secrets_from_string,
     scrub_secrets_recursive,
 )
-from shamu.security.tool_registry import PermissionTier
-from shamu.ui.approval_modal import ApprovalModal
+from caelus.security.tool_registry import PermissionTier
+from caelus.ui.approval_modal import ApprovalModal
 
 
 @pytest.fixture(scope="session")
@@ -47,10 +47,10 @@ def qapp():
 # ==============================================================================
 
 def test_actual_disk_log_zero_secret_retention():
-    """Audit ~/.shamu/logs/shamu.log to prove 0 unscrubbed credentials exist in persistent logs."""
-    log_path = Path.home() / ".shamu" / "logs" / "shamu.log"
+    """Audit ~/.caelus/logs/caelus.log to prove 0 unscrubbed credentials exist in persistent logs."""
+    log_path = Path.home() / ".caelus" / "logs" / "caelus.log"
     if not log_path.exists():
-        pytest.skip("No existing shamu.log on disk to audit.")
+        pytest.skip("No existing caelus.log on disk to audit.")
 
     content = log_path.read_text(encoding="utf-8", errors="ignore")
 
@@ -77,8 +77,8 @@ def test_actual_disk_log_zero_secret_retention():
 
 def test_synthetic_disk_logging_rotation_scrubbing(tmp_path: Path):
     """Verify RotatingFileHandler with LogSecretScrubber redacts all credential types on write."""
-    test_log = tmp_path / "test_shamu.log"
-    logger = logging.getLogger("shamu_audit_test")
+    test_log = tmp_path / "test_caelus.log"
+    logger = logging.getLogger("caelus_audit_test")
     logger.setLevel(logging.DEBUG)
 
     handler = logging.FileHandler(str(test_log), encoding="utf-8")

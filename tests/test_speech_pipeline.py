@@ -2,9 +2,9 @@ import asyncio
 import time
 import pytest
 from typing import AsyncIterator, List, Optional
-from shamu.types import ChatMessage, Role, ChatChunk
-from shamu.protocols import SpeechToTextEngine, TextToSpeechEngine, AudioCapture, ModelProvider
-from shamu.speech.pipeline import VoicePipeline
+from caelus.types import ChatMessage, Role, ChatChunk
+from caelus.protocols import SpeechToTextEngine, TextToSpeechEngine, AudioCapture, ModelProvider
+from caelus.speech.pipeline import VoicePipeline
 
 
 class MockSTT(SpeechToTextEngine):
@@ -86,7 +86,7 @@ async def test_voice_pipeline_full_turn():
 
 @pytest.mark.asyncio
 async def test_voice_pipeline_with_dynamic_lexicon(tmp_path):
-    from shamu.speech.lexicon import DynamicLexicon
+    from caelus.speech.lexicon import DynamicLexicon
 
     lexicon = DynamicLexicon(custom_lexicon_path=tmp_path / "lexicon.json")
     stt = MockSTT()
@@ -106,7 +106,7 @@ async def test_voice_pipeline_with_dynamic_lexicon(tmp_path):
     transcribed = await pipeline.listen_and_transcribe()
     assert transcribed == "What is the time?"
     assert stt.received_prompt is not None
-    assert "S.H.A.M.U." in stt.received_prompt
+    assert "Caelus" in stt.received_prompt
 
 
 @pytest.mark.asyncio
@@ -317,8 +317,8 @@ class PipelineMockStream:
 async def test_pipeline_listen_and_transcribe_short_speech_vad(monkeypatch):
     """CANON-P0-03: VoicePipeline.listen_and_transcribe terminates promptly on trailing silence."""
     import sounddevice
-    from shamu.speech.audio_capture import PushToTalkCapture
-    from shamu.speech.vad import VoiceActivityDetector, VADState
+    from caelus.speech.audio_capture import PushToTalkCapture
+    from caelus.speech.vad import VoiceActivityDetector, VADState
 
     created_streams = []
 
@@ -379,8 +379,8 @@ async def test_pipeline_listen_and_transcribe_short_speech_vad(monkeypatch):
 async def test_pipeline_listen_and_transcribe_silence_only(monkeypatch):
     """CANON-P0-03: Silence-only input stops within reasonable limit, no endless stall, returns empty string."""
     import sounddevice
-    from shamu.speech.audio_capture import PushToTalkCapture
-    from shamu.speech.vad import VoiceActivityDetector, VADState
+    from caelus.speech.audio_capture import PushToTalkCapture
+    from caelus.speech.vad import VoiceActivityDetector, VADState
 
     created_streams = []
 
@@ -431,8 +431,8 @@ async def test_pipeline_listen_and_transcribe_silence_only(monkeypatch):
 async def test_pipeline_listen_and_transcribe_long_speech(monkeypatch):
     """CANON-P0-03: Long speech bounds at timeout_sec and transcribes."""
     import sounddevice
-    from shamu.speech.audio_capture import PushToTalkCapture
-    from shamu.speech.vad import VoiceActivityDetector, VADState
+    from caelus.speech.audio_capture import PushToTalkCapture
+    from caelus.speech.vad import VoiceActivityDetector, VADState
 
     created_streams = []
 
@@ -483,7 +483,7 @@ async def test_pipeline_listen_and_transcribe_long_speech(monkeypatch):
 async def test_pipeline_listen_and_transcribe_cancellation(monkeypatch):
     """CANON-P0-03: Cancellation of listen_and_transcribe cancels capture cleanly."""
     import sounddevice
-    from shamu.speech.audio_capture import PushToTalkCapture
+    from caelus.speech.audio_capture import PushToTalkCapture
 
     created_streams = []
 

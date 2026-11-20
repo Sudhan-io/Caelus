@@ -13,19 +13,19 @@ from pathlib import Path
 from typing import Any, Dict, List
 import pytest
 
-from shamu.config import MemoryConfig
-from shamu.memory.embedding import EmbeddingEngine, MockEmbeddingBackend
-from shamu.memory.hybrid import HybridRetriever
-from shamu.memory.sqlite_store import SQLiteMemoryStore
-from shamu.security.approval_manager import ApprovalManager
-from shamu.security.firewall import ExecutionFirewall, HistorySearchResult
-from shamu.tasks.executor import (
+from caelus.config import MemoryConfig
+from caelus.memory.embedding import EmbeddingEngine, MockEmbeddingBackend
+from caelus.memory.hybrid import HybridRetriever
+from caelus.memory.sqlite_store import SQLiteMemoryStore
+from caelus.security.approval_manager import ApprovalManager
+from caelus.security.firewall import ExecutionFirewall, HistorySearchResult
+from caelus.tasks.executor import (
     TaskExecutor,
     TaskRunner,
     format_task_episodic_memory,
     ingest_task_execution_report,
 )
-from shamu.tasks.models import (
+from caelus.tasks.models import (
     TaskExecutionReport,
     TaskPlan,
     TaskStatus,
@@ -65,17 +65,17 @@ def test_format_task_episodic_memory_extracts_modified_files():
                 id="step-1",
                 title="Create new auth router",
                 tool_name="write_file",
-                arguments={"path": "src/shamu/auth.py", "content": "# auth logic"},
+                arguments={"path": "src/caelus/auth.py", "content": "# auth logic"},
                 status=TaskStatus.COMPLETED,
-                result="File written successfully: src/shamu/auth.py",
+                result="File written successfully: src/caelus/auth.py",
             ),
             TaskStep(
                 id="step-2",
                 title="Append router registration",
                 tool_name="append_file",
-                arguments={"path": "src/shamu/app.py", "content": "\ninclude_router(auth)"},
+                arguments={"path": "src/caelus/app.py", "content": "\ninclude_router(auth)"},
                 status=TaskStatus.COMPLETED,
-                result="Appended successfully to: src/shamu/app.py",
+                result="Appended successfully to: src/caelus/app.py",
             ),
         ],
         status=TaskStatus.COMPLETED,
@@ -95,14 +95,14 @@ def test_format_task_episodic_memory_extracts_modified_files():
                 "title": "Create new auth router",
                 "tool": "write_file",
                 "status": "completed",
-                "result": "File written successfully: src/shamu/auth.py",
+                "result": "File written successfully: src/caelus/auth.py",
             },
             {
                 "id": "step-2",
                 "title": "Append router registration",
                 "tool": "append_file",
                 "status": "completed",
-                "result": "Appended successfully to: src/shamu/app.py",
+                "result": "Appended successfully to: src/caelus/app.py",
             },
         ],
         final_output="Successfully refactored auth module",
@@ -114,10 +114,10 @@ def test_format_task_episodic_memory_extracts_modified_files():
     assert rec.source == "task_executor"
     assert "Task Execution Report for: Refactor auth router" in rec.content
     assert "Status: SUCCESS" in rec.content
-    assert "src/shamu/auth.py" in rec.content
-    assert "src/shamu/app.py" in rec.content
-    assert "src/shamu/auth.py" in rec.metadata["modified_files"]
-    assert "src/shamu/app.py" in rec.metadata["modified_files"]
+    assert "src/caelus/auth.py" in rec.content
+    assert "src/caelus/app.py" in rec.content
+    assert "src/caelus/auth.py" in rec.metadata["modified_files"]
+    assert "src/caelus/app.py" in rec.metadata["modified_files"]
 
 
 @pytest.mark.asyncio
@@ -134,7 +134,7 @@ async def test_task_executor_auto_ingestion_on_success(memory_setup):
     )
 
     async def auto_approve(req):
-        from shamu.security.approval_manager import ApprovalResponse
+        from caelus.security.approval_manager import ApprovalResponse
         return ApprovalResponse(request_id=req.request_id, approved=True)
 
     executor.register_approval_handler(auto_approve)
@@ -188,7 +188,7 @@ async def test_task_executor_auto_ingestion_on_failure(memory_setup):
     )
 
     async def auto_approve(req):
-        from shamu.security.approval_manager import ApprovalResponse
+        from caelus.security.approval_manager import ApprovalResponse
         return ApprovalResponse(request_id=req.request_id, approved=True)
 
     executor.register_approval_handler(auto_approve)
@@ -233,7 +233,7 @@ async def test_subsequent_user_query_retrieves_task_summary(memory_setup):
     )
 
     async def auto_approve(req):
-        from shamu.security.approval_manager import ApprovalResponse
+        from caelus.security.approval_manager import ApprovalResponse
         return ApprovalResponse(request_id=req.request_id, approved=True)
 
     executor.register_approval_handler(auto_approve)

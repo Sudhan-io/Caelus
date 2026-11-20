@@ -1,9 +1,9 @@
 import json
 import pytest
 import httpx
-from shamu.types import ChatMessage, Role, ToolDefinition
-from shamu.protocols import ProviderUnavailableError, ContextWindowExceededError, ShamuError
-from shamu.gateway.ollama_provider import OllamaProvider
+from caelus.types import ChatMessage, Role, ToolDefinition
+from caelus.protocols import ProviderUnavailableError, ContextWindowExceededError, CaelusError
+from caelus.gateway.ollama_provider import OllamaProvider
 
 
 @pytest.mark.asyncio
@@ -113,7 +113,7 @@ async def test_ollama_tool_call_delta(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_ollama_provider_injects_inference_options(monkeypatch):
-    from shamu.config import InferenceConfig
+    from caelus.config import InferenceConfig
 
     captured_payloads = []
 
@@ -350,7 +350,7 @@ async def test_ollama_mid_stream_rate_limit_error(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_ollama_mid_stream_generic_error(monkeypatch):
-    """SSE mid-stream error without 429 raises ShamuError."""
+    """SSE mid-stream error without 429 raises CaelusError."""
     lines = [
         b'data: {"error":{"message": "Internal processing failure", "code": 500}}\n\n',
     ]
@@ -378,7 +378,7 @@ async def test_ollama_mid_stream_generic_error(monkeypatch):
     monkeypatch.setattr(httpx, "AsyncClient", MockAsyncClient)
 
     provider = OllamaProvider()
-    with pytest.raises(ShamuError) as exc_info:
+    with pytest.raises(CaelusError) as exc_info:
         async for _ in provider.stream_chat([ChatMessage(role=Role.USER, content="Hi")]):
             pass
 

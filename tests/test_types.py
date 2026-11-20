@@ -1,5 +1,5 @@
 import pytest
-from shamu.types import (
+from caelus.types import (
     Role,
     ChatMessage,
     ToolDefinition,
@@ -8,21 +8,21 @@ from shamu.types import (
     ChatResponse,
     PermissionTier,
 )
-from shamu.protocols import (
-    ShamuError,
+from caelus.protocols import (
+    CaelusError,
     ProviderUnavailableError,
     ProviderAuthError,
     ContextWindowExceededError,
 )
 
 def test_chat_message_creation():
-    msg = ChatMessage(role=Role.USER, content="Hello SHAMU")
+    msg = ChatMessage(role=Role.USER, content="Hello Caelus")
     assert msg.role == Role.USER
-    assert msg.content == "Hello SHAMU"
+    assert msg.content == "Hello Caelus"
     assert msg.tool_calls is None
 
     dumped = msg.to_dict()
-    assert dumped == {"role": "user", "content": "Hello SHAMU"}
+    assert dumped == {"role": "user", "content": "Hello Caelus"}
 
 def test_chat_message_with_tool_calls():
     tool_call = ToolCall(
@@ -67,7 +67,7 @@ def test_chat_chunk_properties():
 
 def test_exception_hierarchy():
     err = ProviderUnavailableError("Ollama is offline", provider="ollama")
-    assert isinstance(err, ShamuError)
+    assert isinstance(err, CaelusError)
     assert err.provider == "ollama"
     assert "Ollama is offline" in str(err)
 

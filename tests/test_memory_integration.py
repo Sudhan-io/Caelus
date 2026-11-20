@@ -1,12 +1,12 @@
 import time
 import pytest
 from pathlib import Path
-from shamu.config import ShamuConfig, MemoryConfig, InferenceConfig
-from shamu.types import ChatMessage, Role, MemoryRecord
-from shamu.memory.sqlite_store import SQLiteMemoryStore
-from shamu.memory.embedding import EmbeddingEngine, MockEmbeddingBackend
-from shamu.memory.hybrid import HybridRetriever, format_retrieved_context
-from shamu.memory.context_compactor import ContextCompactor, estimate_history_tokens
+from caelus.config import CaelusConfig, MemoryConfig, InferenceConfig
+from caelus.types import ChatMessage, Role, MemoryRecord
+from caelus.memory.sqlite_store import SQLiteMemoryStore
+from caelus.memory.embedding import EmbeddingEngine, MockEmbeddingBackend
+from caelus.memory.hybrid import HybridRetriever, format_retrieved_context
+from caelus.memory.context_compactor import ContextCompactor, estimate_history_tokens
 
 
 @pytest.mark.asyncio
@@ -70,7 +70,7 @@ async def test_full_memory_lifecycle_and_prompt_injection(tmp_path: Path):
 
     # 4. Multi-turn conversation exceeding budget
     messages = [
-        ChatMessage(role=Role.SYSTEM, content=f"You are S.H.A.M.U.\n\n{context_block}"),
+        ChatMessage(role=Role.SYSTEM, content=f"You are Caelus.\n\n{context_block}"),
     ]
     for i in range(1, 8):
         messages.append(ChatMessage(role=Role.USER, content=f"User request number {i} discussing intermediate topic."))

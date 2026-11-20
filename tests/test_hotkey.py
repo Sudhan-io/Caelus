@@ -1,6 +1,6 @@
 import pytest
 from PySide6.QtCore import QObject
-from shamu.ui.hotkey import GlobalHotkeyListener, MOD_CONTROL, MOD_SHIFT, VK_SPACE
+from caelus.ui.hotkey import GlobalHotkeyListener, MOD_CONTROL, MOD_SHIFT, VK_SPACE
 
 
 def test_hotkey_listener_initialization():
@@ -19,7 +19,7 @@ def test_hotkey_listener_initialization():
 def test_hotkey_registration_failure(monkeypatch):
     """UX-03: When RegisterHotKey fails, registration_failed signal is emitted with error description."""
     import ctypes
-    from shamu.ui import hotkey
+    from caelus.ui import hotkey
 
     # Mock RegisterHotKey returning 0 (failure)
     class MockUser32:
@@ -43,7 +43,7 @@ def test_hotkey_registration_failure(monkeypatch):
 def test_hotkey_captures_last_error_with_use_last_error(monkeypatch):
     """UI-08: Captures Win32 error code using ctypes.get_last_error()."""
     import ctypes
-    from shamu.ui import hotkey
+    from caelus.ui import hotkey
 
     class FailingUser32:
         def RegisterHotKey(self, *args):
@@ -71,7 +71,7 @@ def test_hotkey_registration_failure_notifies_parent(monkeypatch):
     import ctypes
     from PySide6.QtCore import QObject
     from PySide6.QtWidgets import QLabel, QApplication
-    from shamu.ui import hotkey
+    from caelus.ui import hotkey
 
     app = QApplication.instance() or QApplication([])
 
@@ -99,7 +99,7 @@ def test_hotkey_registration_failure_notifies_parent(monkeypatch):
 
 def test_parse_hotkey_string():
     """WP-2.2.4: Test string parsing of user-configured hotkeys."""
-    from shamu.ui.hotkey import parse_hotkey_string, MOD_CONTROL, MOD_SHIFT, MOD_ALT, MOD_WIN, VK_SPACE
+    from caelus.ui.hotkey import parse_hotkey_string, MOD_CONTROL, MOD_SHIFT, MOD_ALT, MOD_WIN, VK_SPACE
 
     mods, vk = parse_hotkey_string("Ctrl+Shift+Space")
     assert mods == (MOD_CONTROL | MOD_SHIFT)
@@ -120,7 +120,7 @@ def test_parse_hotkey_string():
 
 def test_ptt_hotkey_initialization():
     """WP-2.2.4: Dedicated Push-to-Talk hotkey parameters and signals."""
-    from shamu.ui.hotkey import MOD_CONTROL, MOD_SHIFT, VK_SPACE
+    from caelus.ui.hotkey import MOD_CONTROL, MOD_SHIFT, VK_SPACE
     listener = GlobalHotkeyListener(
         hotkey_id=1,
         modifiers=(MOD_CONTROL | MOD_SHIFT),
@@ -141,7 +141,7 @@ def test_ptt_hotkey_initialization():
 
 def test_ptt_hotkey_wired_to_ui_bridge():
     """WP-2.2.4: PTT hotkey events route directly to UIBridge."""
-    from shamu.ui.bridge import UIBridge
+    from caelus.ui.bridge import UIBridge
 
     bridge = UIBridge()
     listener = GlobalHotkeyListener(bridge=bridge)
@@ -160,7 +160,7 @@ def test_ptt_hotkey_wired_to_ui_bridge():
 
 def test_ptt_key_state_polling_checks(monkeypatch):
     """WP-2.2.4: Verify _is_key_pressed and _are_modifiers_pressed use GetAsyncKeyState."""
-    from shamu.ui import hotkey
+    from caelus.ui import hotkey
 
     class MockUser32State:
         def __init__(self):

@@ -5,12 +5,13 @@ from typing import List, Optional
 import pytest
 from PySide6.QtWidgets import QApplication
 
-from shamu.app import AgentWorker, sanitize_error_message
-from shamu.protocols import PermissionDeniedError
-from shamu.security.approval_manager import ApprovalRequest, ApprovalResponse
-from shamu.security.firewall import ExecutionFirewall
-from shamu.types import ChatChunk, ChatMessage, Role, ToolCall
-from shamu.ui.window import UIBridge
+from caelus.agent.orchestrator import AgentOrchestrator, ToolExecuted
+from caelus.app import AgentWorker, sanitize_error_message
+from caelus.protocols import PermissionDeniedError
+from caelus.security.approval_manager import ApprovalRequest, ApprovalResponse
+from caelus.security.firewall import ExecutionFirewall
+from caelus.types import ChatChunk, ChatMessage, Role, ToolCall
+from caelus.ui.window import UIBridge
 
 
 @pytest.fixture(scope="session")
@@ -49,6 +50,15 @@ class MockStreamingGateway:
             yield ChatChunk(text_delta="Done", finish_reason="stop")
 
 
+class ToolCapableTestWorker(AgentWorker):
+    """Test-only adapter to test dormant tool execution and firewall integration in isolation.
+    Never used in production; isolates test harness capability activation without weakening production AgentWorker.
+    """
+
+    def _get_turn_tools(self, user_text: str):
+        return self.firewall.get_tool_definitions() if self.firewall else []
+
+
 @pytest.mark.asyncio
 async def test_ordinary_chat_without_tools(qapp, tmp_path: Path):
     """Ordinary conversation without tools should function normally with chunks emitted to UI."""
@@ -65,14 +75,14 @@ async def test_ordinary_chat_without_tools(qapp, tmp_path: Path):
     firewall = ExecutionFirewall(workspace_root=tmp_path)
     worker = AgentWorker(gateway=gateway, bridge=bridge, firewall=firewall)
 
-    await worker._process_chat("Hello SHAMU")
+    await worker._process_chat("Hello Caelus")
 
     # UI received tokens
     assert "".join(received_ui_chunks) == "Hello! How can I help you today?"
     # History has exactly user and assistant turns
     assert len(worker.history) == 2
     assert worker.history[0].role == Role.USER
-    assert worker.history[0].content == "Hello SHAMU"
+    assert worker.history[0].content == "Hello Caelus"
     assert worker.history[1].role == Role.ASSISTANT
     assert worker.history[1].content == "Hello! How can I help you today?"
     # Firewall audit ledger has 0 events (no tools invoked)
@@ -82,13 +92,15 @@ async def test_ordinary_chat_without_tools(qapp, tmp_path: Path):
 @pytest.mark.asyncio
 async def test_permitted_tools_passed_to_gateway(qapp, tmp_path: Path):
     """Gateway must be supplied with authorized tool definitions, excluding prohibited tools."""
-    bridge = UIBridge()
     chunks = [ChatChunk(text_delta="Hi", finish_reason="stop")]
     gateway = MockStreamingGateway([chunks])
     firewall = ExecutionFirewall(workspace_root=tmp_path)
-    worker = AgentWorker(gateway=gateway, bridge=bridge, firewall=firewall)
+    orchestrator = AgentOrchestrator(gateway=gateway, firewall=firewall)
 
-    await worker._process_chat("Hi")
+    history = [ChatMessage(role=Role.USER, content="Hi")]
+    authorized_tools = firewall.get_tool_definitions()
+    async for _ in orchestrator.run_turn(history, session_id="test_permitted", tools=authorized_tools):
+        pass
 
     assert len(gateway.received_tools) > 0
     passed_tools = gateway.received_tools[0]
@@ -105,6 +117,114 @@ async def test_permitted_tools_passed_to_gateway(qapp, tmp_path: Path):
     assert "reg_delete" not in tool_names
     assert "disable_firewall" not in tool_names
     assert "elevate_uac" not in tool_names
+
+
+@pytest.mark.asyncio
+async def test_agent_worker_tier1_chat_passes_no_tools_to_gateway(qapp, tmp_path: Path):
+    """In Tier 1, AgentWorker._process_chat must unconditionally pass tools=[] to the gateway."""
+    bridge = UIBridge()
+    chunks = [ChatChunk(text_delta="Response", finish_reason="stop")]
+    gateway = MockStreamingGateway([chunks, chunks])
+    firewall = ExecutionFirewall(workspace_root=tmp_path)
+    worker = AgentWorker(gateway=gateway, bridge=bridge, firewall=firewall)
+
+    await worker._process_chat("Hi")
+    await worker._process_chat("Read file C:/secret.txt")
+
+    assert len(gateway.received_tools) == 2
+    assert gateway.received_tools[0] == []
+    assert gateway.received_tools[1] == []
+
+
+@pytest.mark.asyncio
+async def test_unauthorized_tool_call_rejected_and_audited_when_tools_suppressed(qapp, tmp_path: Path):
+    """Unsolicited tool calls when tools are suppressed must be rejected with PermissionDeniedError and audited."""
+    turn1_chunks = [
+        ChatChunk(
+            tool_call_delta=ToolCall(
+                id="call_unauthorized",
+                name="read_file",
+                arguments=json.dumps({"path": str(tmp_path / "secret.txt")}),
+            ),
+            is_tool_call=True,
+        ),
+        ChatChunk(finish_reason="tool_calls"),
+    ]
+    turn2_chunks = [
+        ChatChunk(text_delta="Understood, tool execution is blocked.", finish_reason="stop")
+    ]
+    gateway = MockStreamingGateway([turn1_chunks, turn2_chunks])
+    firewall = ExecutionFirewall(workspace_root=tmp_path)
+    orchestrator = AgentOrchestrator(gateway=gateway, firewall=firewall)
+
+    history = [ChatMessage(role=Role.USER, content="Read the secret file")]
+    events = []
+    async for event in orchestrator.run_turn(history, session_id="test_suppressed", tools=[]):
+        events.append(event)
+
+    tool_exec_events = [e for e in events if isinstance(e, ToolExecuted)]
+    assert len(tool_exec_events) == 1
+    assert tool_exec_events[0].is_error is True
+    assert "Tool execution is disabled" in tool_exec_events[0].result
+
+    # Verify audit ledger recorded DENY event
+    verify_res = firewall.audit_ledger.verify_integrity()
+    assert verify_res.is_valid is True
+    assert verify_res.verified_records >= 1
+    raw_lines = [json.loads(line) for line in firewall.audit_ledger.log_path.read_text(encoding="utf-8").strip().splitlines() if line.strip()]
+    deny_records = [r for r in raw_lines if r.get("decision") == "DENY" and r.get("action_type") == "UNAUTHORIZED_TOOL_CALL"]
+    assert len(deny_records) == 1
+    assert deny_records[0]["tool_name"] == "read_file"
+
+
+@pytest.mark.asyncio
+async def test_unauthorized_tool_call_stays_blocked_when_audit_logging_fails(qapp, tmp_path: Path, monkeypatch):
+    """If audit ledger logging raises an exception, the unauthorized tool call must still remain blocked."""
+    turn1_chunks = [
+        ChatChunk(
+            tool_call_delta=ToolCall(
+                id="call_unauthorized_audit_fail",
+                name="read_file",
+                arguments=json.dumps({"path": str(tmp_path / "secret.txt")}),
+            ),
+            is_tool_call=True,
+        ),
+        ChatChunk(finish_reason="tool_calls"),
+    ]
+    turn2_chunks = [
+        ChatChunk(text_delta="Understood, blocked.", finish_reason="stop")
+    ]
+    gateway = MockStreamingGateway([turn1_chunks, turn2_chunks])
+    firewall = ExecutionFirewall(workspace_root=tmp_path)
+    orchestrator = AgentOrchestrator(gateway=gateway, firewall=firewall)
+
+    execute_called = False
+    original_execute = firewall.execute_tool
+    async def mock_execute_tool(*args, **kwargs):
+        nonlocal execute_called
+        execute_called = True
+        return await original_execute(*args, **kwargs)
+
+    monkeypatch.setattr(firewall, "execute_tool", mock_execute_tool)
+
+    def failing_append_event(*args, **kwargs):
+        raise OSError("Disk full: cannot append to audit ledger")
+
+    monkeypatch.setattr(firewall.audit_ledger, "append_event", failing_append_event)
+
+    history = [ChatMessage(role=Role.USER, content="Read secret file")]
+    events = []
+    async for event in orchestrator.run_turn(history, session_id="test_audit_fail", tools=[]):
+        events.append(event)
+
+    # Tool execution MUST NOT have occurred
+    assert execute_called is False
+
+    tool_exec_events = [e for e in events if isinstance(e, ToolExecuted)]
+    assert len(tool_exec_events) == 1
+    assert tool_exec_events[0].is_error is True
+    assert "Tool execution is disabled" in tool_exec_events[0].result
+    assert "Audit logging failed" in tool_exec_events[0].result
 
 
 @pytest.mark.asyncio
@@ -133,7 +253,7 @@ async def test_valid_tool_call_executed_through_firewall(qapp, tmp_path: Path):
 
     gateway = MockStreamingGateway([turn1_chunks, turn2_chunks])
     firewall = ExecutionFirewall(workspace_root=tmp_path)
-    worker = AgentWorker(gateway=gateway, bridge=bridge, firewall=firewall)
+    worker = ToolCapableTestWorker(gateway=gateway, bridge=bridge, firewall=firewall)
 
     await worker._process_chat("What is in secret.txt?")
 
@@ -176,7 +296,7 @@ async def test_unknown_tool_rejected_and_audited(qapp, tmp_path: Path):
 
     gateway = MockStreamingGateway([turn1_chunks, turn2_chunks])
     firewall = ExecutionFirewall(workspace_root=tmp_path)
-    worker = AgentWorker(gateway=gateway, bridge=bridge, firewall=firewall)
+    worker = ToolCapableTestWorker(gateway=gateway, bridge=bridge, firewall=firewall)
 
     await worker._process_chat("Run hack")
 
@@ -212,7 +332,7 @@ async def test_malformed_arguments_rejected(qapp, tmp_path: Path):
 
     gateway = MockStreamingGateway([turn1_chunks, turn2_chunks])
     firewall = ExecutionFirewall(workspace_root=tmp_path)
-    worker = AgentWorker(gateway=gateway, bridge=bridge, firewall=firewall)
+    worker = ToolCapableTestWorker(gateway=gateway, bridge=bridge, firewall=firewall)
 
     await worker._process_chat("Corrupt args call")
 
@@ -252,7 +372,7 @@ async def test_denied_approval_aborts_execution(qapp, tmp_path: Path):
 
     firewall.approval_manager.register_handler(deny_handler)
 
-    worker = AgentWorker(gateway=gateway, bridge=bridge, firewall=firewall)
+    worker = ToolCapableTestWorker(gateway=gateway, bridge=bridge, firewall=firewall)
     await worker._process_chat("Write this file")
 
     # File was not created
@@ -283,7 +403,7 @@ async def test_streaming_duplicate_execution_prevention(qapp, tmp_path: Path):
 
     gateway = MockStreamingGateway([turn1_chunks, turn2_chunks])
     firewall = ExecutionFirewall(workspace_root=tmp_path)
-    worker = AgentWorker(gateway=gateway, bridge=bridge, firewall=firewall)
+    worker = ToolCapableTestWorker(gateway=gateway, bridge=bridge, firewall=firewall)
 
     await worker._process_chat("Stream read")
 
@@ -314,7 +434,7 @@ async def test_prohibited_tool_call_hard_denied(qapp, tmp_path: Path):
 
     gateway = MockStreamingGateway([turn1_chunks, turn2_chunks])
     firewall = ExecutionFirewall(workspace_root=tmp_path)
-    worker = AgentWorker(gateway=gateway, bridge=bridge, firewall=firewall)
+    worker = ToolCapableTestWorker(gateway=gateway, bridge=bridge, firewall=firewall)
 
     await worker._process_chat("Format the disk")
 
@@ -351,7 +471,7 @@ async def test_tool_execution_failure_safe_delivery(qapp, tmp_path: Path):
 
     gateway = MockStreamingGateway([turn1_chunks, turn2_chunks])
     firewall = ExecutionFirewall(workspace_root=tmp_path)
-    worker = AgentWorker(gateway=gateway, bridge=bridge, firewall=firewall)
+    worker = ToolCapableTestWorker(gateway=gateway, bridge=bridge, firewall=firewall)
 
     await worker._process_chat("Read missing")
 
@@ -406,7 +526,7 @@ async def test_sec01_a_duplicate_tool_call_in_same_turn_preserves_protocol(qapp,
 
     firewall.execute_tool = counting_execute
 
-    worker = AgentWorker(gateway=gateway, bridge=bridge, firewall=firewall)
+    worker = ToolCapableTestWorker(gateway=gateway, bridge=bridge, firewall=firewall)
     await worker._process_chat("Read duplicate")
 
     # Assistant message declared 2 tool calls
@@ -460,7 +580,7 @@ async def test_sec01_b_distinct_calls_without_ids_not_overwritten(qapp, tmp_path
 
     gateway = MockStreamingGateway([turn1_chunks, turn2_chunks])
     firewall = ExecutionFirewall(workspace_root=tmp_path)
-    worker = AgentWorker(gateway=gateway, bridge=bridge, firewall=firewall)
+    worker = ToolCapableTestWorker(gateway=gateway, bridge=bridge, firewall=firewall)
 
     await worker._process_chat("Read both")
 
@@ -507,7 +627,7 @@ async def test_sec01_c_tool_turn_limit_triggers_final_response(qapp, tmp_path: P
 
     gateway = MockStreamingGateway(turns)
     firewall = ExecutionFirewall(workspace_root=tmp_path)
-    worker = AgentWorker(gateway=gateway, bridge=bridge, firewall=firewall)
+    worker = ToolCapableTestWorker(gateway=gateway, bridge=bridge, firewall=firewall)
 
     await worker._process_chat("Run loop")
 
@@ -553,7 +673,7 @@ async def test_sec01_d_error_message_sanitization(qapp, tmp_path: Path):
     firewall.register_custom_executor("custom_leaker", leaky_tool)
 
     # Also register capability in registry so it passes validation
-    from shamu.security.tool_registry import ToolCapability, PermissionTier
+    from caelus.security.tool_registry import ToolCapability, PermissionTier
     firewall.registry.register(ToolCapability(
         name="custom_leaker",
         tier=PermissionTier.TIER_1_READ_ONLY,
@@ -561,7 +681,7 @@ async def test_sec01_d_error_message_sanitization(qapp, tmp_path: Path):
         parameters_schema={"type": "object", "properties": {}},
     ))
 
-    worker = AgentWorker(gateway=gateway, bridge=bridge, firewall=firewall)
+    worker = ToolCapableTestWorker(gateway=gateway, bridge=bridge, firewall=firewall)
     await worker._process_chat("Leak secrets")
 
     tool_msg = worker.history[2]
@@ -622,7 +742,7 @@ async def test_sec01_a_repeated_id_across_iterations(qapp, tmp_path: Path):
 
     firewall.execute_tool = counting_exec
 
-    worker = AgentWorker(gateway=gateway, bridge=bridge, firewall=firewall)
+    worker = ToolCapableTestWorker(gateway=gateway, bridge=bridge, firewall=firewall)
     await worker._process_chat("Repeat across iterations")
 
     # Side-effect ran only once
@@ -663,7 +783,7 @@ async def test_sec01_c_normal_completion_before_limit(qapp, tmp_path: Path):
 
     gateway = MockStreamingGateway([turn1_chunks, turn2_chunks])
     firewall = ExecutionFirewall(workspace_root=tmp_path)
-    worker = AgentWorker(gateway=gateway, bridge=bridge, firewall=firewall)
+    worker = ToolCapableTestWorker(gateway=gateway, bridge=bridge, firewall=firewall)
 
     await worker._process_chat("Read normal")
 
@@ -739,7 +859,7 @@ async def test_finding_a_agent_worker_forward_slash_sanitization(qapp, tmp_path:
         raise RuntimeError(f"Permission denied accessing {fwd_path} and {fwd_ssh}")
 
     firewall.register_custom_executor("forward_leaker", forward_leak_tool)
-    from shamu.security.tool_registry import ToolCapability, PermissionTier
+    from caelus.security.tool_registry import ToolCapability, PermissionTier
     firewall.registry.register(ToolCapability(
         name="forward_leaker",
         tier=PermissionTier.TIER_1_READ_ONLY,
@@ -747,7 +867,7 @@ async def test_finding_a_agent_worker_forward_slash_sanitization(qapp, tmp_path:
         parameters_schema={"type": "object", "properties": {}},
     ))
 
-    worker = AgentWorker(gateway=gateway, bridge=bridge, firewall=firewall)
+    worker = ToolCapableTestWorker(gateway=gateway, bridge=bridge, firewall=firewall)
     await worker._process_chat("Run forward leaker")
 
     tool_msg = [m for m in worker.history if m.role == Role.TOOL][0]
@@ -817,7 +937,7 @@ async def test_finding_b_stale_cached_tool_results_across_iterations(qapp, tmp_p
 
     firewall.approval_manager.register_handler(approve_handler)
 
-    worker = AgentWorker(gateway=gateway, bridge=bridge, firewall=firewall)
+    worker = ToolCapableTestWorker(gateway=gateway, bridge=bridge, firewall=firewall)
 
     await worker._process_chat("Update config and verify")
 
@@ -880,7 +1000,7 @@ async def test_finding_b_within_response_dedup_without_ids(qapp, tmp_path: Path)
 
     firewall.execute_tool = counting_exec
 
-    worker = AgentWorker(gateway=gateway, bridge=bridge, firewall=firewall)
+    worker = ToolCapableTestWorker(gateway=gateway, bridge=bridge, firewall=firewall)
     await worker._process_chat("Read duplicate in same response")
 
     # Only 1 execution occurred despite 2 identical tool calls in the response
@@ -897,7 +1017,7 @@ async def test_finding_b_within_response_dedup_without_ids(qapp, tmp_path: Path)
 async def test_agent_worker_voice_listen_integration(qapp):
     """ARCH-03: AgentWorker.submit_listen triggers voice pipeline and emits user message."""
     from unittest.mock import AsyncMock, MagicMock
-    from shamu.speech.pipeline import VoicePipeline
+    from caelus.speech.pipeline import VoicePipeline
 
     bridge = UIBridge()
     emitted_user_messages = []
@@ -920,8 +1040,8 @@ async def test_agent_worker_voice_listen_integration(qapp):
 async def test_agent_worker_memory_context_injection(qapp, tmp_path):
     """ARCH-03: AgentWorker retrieves memories via HybridRetriever and injects into history."""
     from unittest.mock import AsyncMock, MagicMock
-    from shamu.memory.hybrid import HybridRetriever
-    from shamu.types import MemoryRecord
+    from caelus.memory.hybrid import HybridRetriever
+    from caelus.types import MemoryRecord
 
     bridge = UIBridge()
     mock_retriever = MagicMock(spec=HybridRetriever)

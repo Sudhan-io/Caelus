@@ -5,7 +5,7 @@ import time
 from unittest.mock import AsyncMock, MagicMock
 import pytest
 
-from shamu.tasks.models import (
+from caelus.tasks.models import (
     StepVerification,
     TaskExecutionReport,
     TaskPlan,
@@ -13,16 +13,16 @@ from shamu.tasks.models import (
     TaskStep,
     VerificationType,
 )
-from shamu.tasks.storage import TaskStorage
-from shamu.tasks.ui_bridge import (
+from caelus.tasks.storage import TaskStorage
+from caelus.tasks.ui_bridge import (
     TaskUIBridge,
     render_plan_html,
     render_plan_markdown,
     render_report_html,
     render_report_markdown,
 )
-from shamu.types import MemoryRecord
-from shamu.ui.drawer_service import (
+from caelus.types import MemoryRecord
+from caelus.ui.drawer_service import (
     DrawerPresenter,
     TaskHistoryItem,
     MemorySearchResultItem,
@@ -68,7 +68,7 @@ def make_test_plan(plan_id: str = "plan-abc-123", status: TaskStatus = TaskStatu
             title="Restart Service",
             description="Restart background daemon",
             tool_name="run_command",
-            arguments={"command": "systemctl restart shamu"},
+            arguments={"command": "systemctl restart caelus"},
             dependencies=[f"{plan_id}-step-2"],
             status=TaskStatus.COMPLETED,
             result="Service active (running)",

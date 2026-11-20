@@ -1,14 +1,14 @@
-"""Unit and Integration Tests for S.H.A.M.U. Desktop IPC Protocol."""
+"""Unit and Integration Tests for Caelus Desktop IPC Protocol."""
 
 import json
 import pytest
 from PySide6.QtWidgets import QApplication
 
-from shamu.desktop.ipc_bridge import (
+from caelus.desktop.ipc_bridge import (
     IPCError,
     IPCMessage,
     PROTOCOL_VERSION,
-    ShamuWebChannelBridge,
+    CaelusWebChannelBridge,
 )
 
 
@@ -85,8 +85,8 @@ def test_ipc_make_response_and_error():
     assert err.payload["detail"] == {"limit_s": 5}
 
 
-def test_shamu_webchannel_bridge_routing(qapp):
-    bridge = ShamuWebChannelBridge()
+def test_caelus_webchannel_bridge_routing(qapp):
+    bridge = CaelusWebChannelBridge()
     received_prompts = []
     wildcard_calls = []
 
@@ -108,8 +108,8 @@ def test_shamu_webchannel_bridge_routing(qapp):
     assert wildcard_calls[0].topic == "agent.prompt"
 
 
-def test_shamu_webchannel_bridge_invalid_message_handling(qapp):
-    bridge = ShamuWebChannelBridge()
+def test_caelus_webchannel_bridge_invalid_message_handling(qapp):
+    bridge = CaelusWebChannelBridge()
     emitted_errors = []
 
     bridge.messageReceived.connect(lambda s: emitted_errors.append(IPCMessage.from_json(s)))

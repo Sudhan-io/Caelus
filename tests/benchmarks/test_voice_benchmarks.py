@@ -76,9 +76,9 @@ def compute_tpn_recall(reference: str, hypothesis: str, target_terms: Set[str]) 
 
 def test_transcript_normalization():
     """Verify normalization strips punctuation, handles contractions and numbers."""
-    raw = "Hello, S.H.A.M.U.! I have three files, don't delete them."
+    raw = "Hello, Caelus! I have three files, don't delete them."
     norm = normalize_transcript(raw)
-    assert norm == "hello s h a m u i have 3 files don't delete them"
+    assert norm == "hello caelus i have 3 files don't delete them"
 
 
 def test_wer_calculation_exact_match():
@@ -99,12 +99,12 @@ def test_wer_calculation_substitutions_and_deletions():
 
 def test_tpn_recall_accuracy():
     """Verify Technical Proper Noun Recall identifies preserved domain keywords."""
-    ref = "S.H.A.M.U. uses PySide6 and Ollama to run Qwen models with FastEmbed."
-    hyp = "SHAMU uses PySide6 and Ollama to run models with FastEmbed."
-    target_terms = {"s.h.a.m.u.", "pyside6", "ollama", "qwen", "fastembed"}
+    ref = "Caelus uses PySide6 and Ollama to run Qwen models with FastEmbed."
+    hyp = "Caelus uses PySide6 and Ollama to run models with FastEmbed."
+    target_terms = {"caelus", "pyside6", "ollama", "qwen", "fastembed"}
 
     recall, matched, total = compute_tpn_recall(ref, hyp, target_terms)
-    # Target terms in normalized ref: "s h a m u", "pyside6", "ollama", "qwen", "fastembed"
+    # Target terms in normalized ref: "caelus", "pyside6", "ollama", "qwen", "fastembed"
     assert total > 0
     assert matched >= 3
     assert 0.5 <= recall <= 1.0

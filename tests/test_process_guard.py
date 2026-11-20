@@ -3,8 +3,8 @@ import os
 import sys
 import pytest
 from pathlib import Path
-from shamu.security.process_guard import WindowsProcessGuard, ProcessResult
-from shamu.protocols import PermissionDeniedError, ShamuError
+from caelus.security.process_guard import WindowsProcessGuard, ProcessResult
+from caelus.protocols import PermissionDeniedError, CaelusError
 
 
 @pytest.fixture(autouse=True)
@@ -190,7 +190,7 @@ async def test_process_guard_job_object_assignment_failure_fail_closed(process_g
     # Simulate Job Object assignment failure
     monkeypatch.setattr(process_guard, "_create_job_object", lambda: None)
 
-    with pytest.raises(ShamuError, match="Failed to create or assign Windows Job Object"):
+    with pytest.raises(CaelusError, match="Failed to create or assign Windows Job Object"):
         await process_guard.run_command(
             executable=sys.executable,
             args=["-c", "print('should not run')"],
@@ -417,13 +417,13 @@ async def test_process_guard_fast_exit_race_free(process_guard):
 
 @pytest.mark.asyncio
 async def test_process_guard_resume_failure_fails_closed(process_guard, monkeypatch):
-    """SEC-04: If process thread resumption fails, guard fails closed and raises ShamuError."""
+    """SEC-04: If process thread resumption fails, guard fails closed and raises CaelusError."""
     if sys.platform != "win32":
         pytest.skip("Windows-only test")
 
     monkeypatch.setattr(process_guard, "_resume_process_threads", lambda pid: False)
 
-    with pytest.raises(ShamuError, match="Failed to resume suspended child process"):
+    with pytest.raises(CaelusError, match="Failed to resume suspended child process"):
         await process_guard.run_command(
             executable=sys.executable,
             args=["-c", "print('should not run')"],
@@ -454,7 +454,7 @@ def test_process_guard_job_object_constants_and_memory_ceiling(process_guard):
     """M0 Safety: Asserts that Job Object limits are configured with KILL_ON_JOB_CLOSE and 2 GB memory ceiling."""
     import ctypes
     from ctypes import wintypes
-    from shamu.security.process_guard import (
+    from caelus.security.process_guard import (
         JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
         JOB_OBJECT_LIMIT_JOB_MEMORY,
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION,

@@ -1,4 +1,4 @@
-"""Manual GUI Acceptance Verification & Visual Confirmation Suite for S.H.A.M.U.
+"""Manual GUI Acceptance Verification & Visual Confirmation Suite for Caelus
 
 This suite executes the complete manual GUI acceptance checklist for:
 1. Plan generation for `/plan <objective>`
@@ -18,8 +18,8 @@ from PySide6.QtWidgets import QApplication
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QPixmap
 
-from shamu.ui.window import MainWindow, UIBridge, TaskPlanCard, TaskStepItem, TaskReportCard
-from shamu.tasks.models import (
+from caelus.ui.window import MainWindow, UIBridge, TaskPlanCard, TaskStepItem, TaskReportCard
+from caelus.tasks.models import (
     TaskPlan,
     TaskStep,
     TaskStatus,

@@ -3,11 +3,11 @@ import os
 import sys
 import pytest
 from pathlib import Path
-from shamu.config import ShamuConfig, get_config, set_api_key, get_api_key, get_resource_path
+from caelus.config import CaelusConfig, get_config, set_api_key, get_api_key, delete_api_key, get_resource_path
 
 def test_default_config():
-    cfg = ShamuConfig()
-    assert cfg.local_model == "qwen2.5:7b-instruct-q4_K_M"
+    cfg = CaelusConfig()
+    assert cfg.local_model == "llama3.2:3b"
     assert cfg.fallback_model == "google/gemini-2.5-flash"
     assert cfg.ollama_url == "http://localhost:11434"
     assert cfg.timeout_seconds == 30
@@ -15,14 +15,14 @@ def test_default_config():
 
 def test_save_and_load_config(tmp_path: Path):
     cfg_file = tmp_path / "config.json"
-    custom_cfg = ShamuConfig(
+    custom_cfg = CaelusConfig(
         local_model="llama3.2:3b",
         fallback_model="anthropic/claude-3.5-sonnet",
         timeout_seconds=45,
     )
     custom_cfg.save_to_file(cfg_file)
 
-    loaded = ShamuConfig.load_from_file(cfg_file)
+    loaded = CaelusConfig.load_from_file(cfg_file)
     assert loaded.local_model == "llama3.2:3b"
     assert loaded.fallback_model == "anthropic/claude-3.5-sonnet"
     assert loaded.timeout_seconds == 45
@@ -30,6 +30,9 @@ def test_save_and_load_config(tmp_path: Path):
 def test_keyring_secret_management(monkeypatch):
     mock_store = {}
     import keyring.backend
+    from caelus.config import SERVICE_NAME
+
+    assert SERVICE_NAME == "caelus_assistant"
 
     class MockKeyring(keyring.backend.KeyringBackend):
         priority = 1
@@ -43,12 +46,17 @@ def test_keyring_secret_management(monkeypatch):
     monkeypatch.setattr("keyring.get_keyring", lambda: MockKeyring())
 
     set_api_key("openrouter", "sk-test-key-12345")
+    assert ("caelus_assistant", "openrouter") in mock_store
+    assert mock_store[("caelus_assistant", "openrouter")] == "sk-test-key-12345"
     retrieved = get_api_key("openrouter")
     assert retrieved == "sk-test-key-12345"
+    delete_api_key("openrouter")
+    assert ("caelus_assistant", "openrouter") not in mock_store
+    assert get_api_key("openrouter") is None
 
 
 def test_speech_config_defaults():
-    cfg = ShamuConfig()
+    cfg = CaelusConfig()
     assert hasattr(cfg, "speech")
     assert cfg.speech.stt_model_size == "large-v3-turbo"
     assert cfg.speech.stt_cpu_threads == 4
@@ -58,11 +66,11 @@ def test_speech_config_defaults():
 
 
 def test_memory_and_inference_config_defaults():
-    from shamu.config import MemoryConfig, InferenceConfig
-    from shamu.types import MemoryRecord
-    from shamu.protocols import MemoryStore, Retriever
+    from caelus.config import MemoryConfig, InferenceConfig
+    from caelus.types import MemoryRecord
+    from caelus.protocols import MemoryStore, Retriever
 
-    cfg = ShamuConfig()
+    cfg = CaelusConfig()
     assert hasattr(cfg, "memory")
     assert hasattr(cfg, "inference")
 
@@ -113,21 +121,21 @@ def test_get_api_key_from_environment(monkeypatch):
     assert get_api_key("openrouter") == "sk-or-env-12345"
 
     monkeypatch.delenv("OPENROUTER_API_KEY")
-    monkeypatch.setenv("SHAMU_OPENROUTER_API_KEY", "sk-shamu-env-67890")
-    assert get_api_key("openrouter") == "sk-shamu-env-67890"
+    monkeypatch.setenv("CAELUS_OPENROUTER_API_KEY", "sk-caelus-env-67890")
+    assert get_api_key("openrouter") == "sk-caelus-env-67890"
 
 
 def test_resolved_config_paths_anchored_to_home():
-    """PKG-02: Default relative config paths resolve anchored under ~/.shamu."""
-    cfg = ShamuConfig()
-    expected_db = Path.home() / ".shamu" / "data" / "memory.db"
-    expected_lexicon = Path.home() / ".shamu" / "data" / "lexicon.json"
+    """PKG-02: Default relative config paths resolve anchored under ~/.caelus."""
+    cfg = CaelusConfig()
+    expected_db = Path.home() / ".caelus" / "data" / "memory.db"
+    expected_lexicon = Path.home() / ".caelus" / "data" / "lexicon.json"
 
     assert cfg.memory.resolved_db_path == expected_db
     assert cfg.speech.resolved_lexicon_path == expected_lexicon
 
     # Explicit absolute path preserved
-    custom_cfg = ShamuConfig(memory={"db_path": "C:/custom/path/db.sqlite"})
+    custom_cfg = CaelusConfig(memory={"db_path": "C:/custom/path/db.sqlite"})
     assert custom_cfg.memory.resolved_db_path == Path("C:/custom/path/db.sqlite")
 
 
@@ -153,7 +161,7 @@ def test_get_resource_path_meipass(monkeypatch, tmp_path: Path):
 def test_save_to_file_atomic(tmp_path: Path, monkeypatch):
     """Config saving uses atomic temporary file replacement."""
     cfg_file = tmp_path / "config.json"
-    cfg = ShamuConfig(timeout_seconds=99)
+    cfg = CaelusConfig(timeout_seconds=99)
 
     replace_calls = []
     orig_replace = os.replace
@@ -171,7 +179,7 @@ def test_save_to_file_atomic(tmp_path: Path, monkeypatch):
     assert cfg_file.exists()
     assert not (tmp_path / ".config.tmp").exists()
 
-    loaded = ShamuConfig.load_from_file(cfg_file)
+    loaded = CaelusConfig.load_from_file(cfg_file)
     assert loaded.timeout_seconds == 99
 
 
@@ -180,8 +188,8 @@ def test_load_from_file_corrupt_json_fallback(tmp_path: Path):
     cfg_file = tmp_path / "config.json"
     cfg_file.write_text("{malformed: json syntax", encoding="utf-8")
 
-    loaded = ShamuConfig.load_from_file(cfg_file)
-    assert loaded.local_model == "qwen2.5:7b-instruct-q4_K_M"
+    loaded = CaelusConfig.load_from_file(cfg_file)
+    assert loaded.local_model == "llama3.2:3b"
 
     backup_file = tmp_path / "config.json.corrupted"
     assert backup_file.exists()
@@ -193,7 +201,7 @@ def test_load_from_file_validation_error_fallback(tmp_path: Path):
     cfg_file = tmp_path / "config.json"
     cfg_file.write_text(json.dumps({"timeout_seconds": "not-an-integer"}), encoding="utf-8")
 
-    loaded = ShamuConfig.load_from_file(cfg_file)
+    loaded = CaelusConfig.load_from_file(cfg_file)
     assert loaded.timeout_seconds == 30
 
     backup_file = tmp_path / "config.json.corrupted"
@@ -209,8 +217,8 @@ def test_load_from_file_os_error_fallback(tmp_path: Path, monkeypatch):
         raise OSError("Simulated disk I/O error")
 
     monkeypatch.setattr("builtins.open", mock_open)
-    loaded = ShamuConfig.load_from_file(cfg_file)
-    assert loaded.local_model == "qwen2.5:7b-instruct-q4_K_M"
+    loaded = CaelusConfig.load_from_file(cfg_file)
+    assert loaded.local_model == "llama3.2:3b"
 
 
 

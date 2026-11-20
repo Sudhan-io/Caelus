@@ -1,9 +1,9 @@
 import argparse
 import pytest
-from shamu.types import ChatMessage, Role, ToolDefinition, ToolCall, ChatChunk
-from shamu.protocols import ModelProvider, ProviderUnavailableError
-from shamu.gateway.router import ModelGateway, RoutingPolicy
-from shamu.cli import async_main
+from caelus.types import ChatMessage, Role, ToolDefinition, ToolCall, ChatChunk
+from caelus.protocols import ModelProvider, ProviderUnavailableError
+from caelus.gateway.router import ModelGateway, RoutingPolicy
+from caelus.cli import async_main
 
 
 class MockEndToEndProvider(ModelProvider):
@@ -39,15 +39,15 @@ async def test_e2e_multi_turn_conversation():
 
     # Turn 1
     t1_chunks = []
-    async for c in gateway.stream_chat([ChatMessage(role=Role.USER, content="Hello SHAMU")]):
+    async for c in gateway.stream_chat([ChatMessage(role=Role.USER, content="Hello Caelus")]):
         t1_chunks.append(c)
 
     text_t1 = "".join(c.text_delta for c in t1_chunks)
-    assert "Echo from mock_provider: Hello SHAMU" in text_t1
+    assert "Echo from mock_provider: Hello Caelus" in text_t1
 
     # Turn 2 with history
     history = [
-        ChatMessage(role=Role.USER, content="Hello SHAMU"),
+        ChatMessage(role=Role.USER, content="Hello Caelus"),
         ChatMessage(role=Role.ASSISTANT, content=text_t1),
         ChatMessage(role=Role.USER, content="How are you?"),
     ]
@@ -87,7 +87,7 @@ async def test_cli_single_prompt_mode(capsys, monkeypatch):
             pass
 
     monkeypatch.setattr(
-        "shamu.cli.OllamaProvider",
+        "caelus.cli.OllamaProvider",
         lambda *args, **kwargs: MockCLIProvider()
     )
 

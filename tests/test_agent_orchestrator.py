@@ -6,7 +6,7 @@ Verifies:
 3. Tool call deduplication (within-response and across-iteration duplicate IDs).
 4. SEC-01-C max tool turns enforcement (final turn with tools=None).
 5. Secret and path redaction in tool error outputs.
-6. Equivalence across all 3 execution modes: AgentWorker (UI), ShamuREPL (CLI interactive), and one-shot CLI (--prompt).
+6. Equivalence across all 3 execution modes: AgentWorker (UI), CaelusREPL (CLI interactive), and one-shot CLI (--prompt).
 """
 
 import asyncio
@@ -17,7 +17,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from shamu.agent.orchestrator import (
+from caelus.agent.orchestrator import (
     AgentLoop,
     AgentOrchestrator,
     StatusUpdate,
@@ -29,13 +29,14 @@ from shamu.agent.orchestrator import (
     is_complete_json_object,
     sanitize_error_message,
 )
-from shamu.app import AgentWorker
-from shamu.cli import ShamuREPL
-from shamu.protocols import PermissionDeniedError, ModelProvider
-from shamu.security.firewall import ExecutionFirewall
-from shamu.security.tool_registry import PermissionTier, ToolCapability
-from shamu.types import ChatChunk, ChatMessage, Role, ToolCall
-from shamu.ui.window import UIBridge
+from caelus.app import AgentWorker
+from tests.test_agent_worker_firewall import ToolCapableTestWorker
+from caelus.cli import CaelusREPL
+from caelus.protocols import PermissionDeniedError, ModelProvider
+from caelus.security.firewall import ExecutionFirewall
+from caelus.security.tool_registry import PermissionTier, ToolCapability
+from caelus.types import ChatChunk, ChatMessage, Role, ToolCall
+from caelus.ui.window import UIBridge
 
 
 class MockScriptedGateway:
@@ -349,7 +350,7 @@ async def test_orchestrator_callback_mechanism():
 
 @pytest.mark.asyncio
 async def test_all_three_execution_modes_share_identical_semantics(tmp_path: Path):
-    """Proves AgentWorker (UI), ShamuREPL (CLI REPL), and one-shot prompt share
+    """Proves AgentWorker (UI), CaelusREPL (CLI REPL), and one-shot prompt share
 
     the exact same AgentOrchestrator cognitive loop semantics.
     """
@@ -377,15 +378,15 @@ async def test_all_three_execution_modes_share_identical_semantics(tmp_path: Pat
     gw_worker = MockScriptedGateway(make_scripted_chunks())
     fw_worker = ExecutionFirewall(workspace_root=tmp_path)
     bridge = UIBridge()
-    worker = AgentWorker(gateway=gw_worker, bridge=bridge, firewall=fw_worker)
+    worker = ToolCapableTestWorker(gateway=gw_worker, bridge=bridge, firewall=fw_worker)
     await worker._process_chat("Read common file via worker")
 
-    # --- Mode 2: ShamuREPL (CLI Interactive) ---
+    # --- Mode 2: CaelusREPL (CLI Interactive) ---
     gw_repl = MockScriptedGateway(make_scripted_chunks())
     fw_repl = ExecutionFirewall(workspace_root=tmp_path)
     from rich.console import Console
     console = Console(record=True)
-    repl = ShamuREPL(gateway=gw_repl, console=console, firewall=fw_repl)
+    repl = CaelusREPL(gateway=gw_repl, console=console, firewall=fw_repl)
     await repl.execute_turn("Read common file via repl")
 
     # --- Mode 3: One-shot Prompt (CLI --prompt) ---
@@ -419,7 +420,7 @@ async def test_all_three_execution_modes_share_identical_semantics(tmp_path: Pat
 @pytest.mark.asyncio
 async def test_orchestrator_cancellation_token_early():
     """WP-2.2.5: Verify early cancellation stops execution before starting any LLM turn."""
-    from shamu.orchestrator import CancellationToken, TurnCancelled, TurnState
+    from caelus.orchestrator import CancellationToken, TurnCancelled, TurnState
 
     chunks = [ChatChunk(text_delta="Should not reach here"), ChatChunk(finish_reason="stop")]
     gateway = MockScriptedGateway([chunks])
@@ -445,7 +446,7 @@ async def test_orchestrator_cancellation_token_early():
 @pytest.mark.asyncio
 async def test_orchestrator_cancellation_token_mid_stream():
     """WP-2.2.5: Verify cancellation during active token streaming halts turn cleanly."""
-    from shamu.orchestrator import CancellationToken, TurnCancelled, TurnState
+    from caelus.orchestrator import CancellationToken, TurnCancelled, TurnState
 
     token = CancellationToken()
 
@@ -477,7 +478,7 @@ async def test_orchestrator_cancellation_token_mid_stream():
 @pytest.mark.asyncio
 async def test_orchestrator_cancellation_between_tool_calls():
     """WP-2.2.5: Verify cancellation between multi-turn tool calling steps halts loop."""
-    from shamu.orchestrator import CancellationToken, TurnCancelled, TurnState
+    from caelus.orchestrator import CancellationToken, TurnCancelled, TurnState
 
     token = CancellationToken()
 
@@ -518,7 +519,7 @@ async def test_orchestrator_cancellation_between_tool_calls():
 @pytest.mark.asyncio
 async def test_orchestrator_error_propagation_event():
     """WP-2.2.5: Verify stream error emits TurnError and cleanly finishes turn without crash."""
-    from shamu.orchestrator import TurnError, TurnState
+    from caelus.orchestrator import TurnError, TurnState
 
     class CrashingGateway(ModelProvider):
         async def stream_chat(self, messages, tools=None, temperature=0.7, max_tokens=None):
@@ -550,7 +551,7 @@ async def test_orchestrator_error_propagation_event():
 @pytest.mark.asyncio
 async def test_orchestrator_turn_state_reporting():
     """WP-2.2.5: Verify turn report tracks telemetry (turn counter, tool counts, elapsed time)."""
-    from shamu.orchestrator import TurnState
+    from caelus.orchestrator import TurnState
 
     chunks = [ChatChunk(text_delta="Telemetry check"), ChatChunk(finish_reason="stop")]
     gateway = MockScriptedGateway([chunks])

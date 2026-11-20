@@ -14,7 +14,7 @@ Measures:
 
 Outputs:
 - JSON telemetry: data/benchmarks/stt_benchmark_results.json
-- Authoritative report: D:\\PROJECTS\\S.H.A.M.U_SWARM_CONTROL\\PHASE_2\\PARAKEET_BENCHMARK_RESULTS.md
+- Authoritative report: D:\\PROJECTS\\CAELUS_SWARM_CONTROL\\PHASE_2\\PARAKEET_BENCHMARK_RESULTS.md
 """
 
 import asyncio
@@ -39,9 +39,9 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR / "src") not in sys.path:
     sys.path.insert(0, str(ROOT_DIR / "src"))
 
-from shamu.speech.stt import FasterWhisperSTT, SherpaParakeetEngine
-from shamu.speech.tts import TextToSpeech
-from shamu.speech.lexicon import DynamicLexicon
+from caelus.speech.stt import FasterWhisperSTT, SherpaParakeetEngine
+from caelus.speech.tts import TextToSpeech
+from caelus.speech.lexicon import DynamicLexicon
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("stt_benchmark")
@@ -187,7 +187,7 @@ DATASET_A_GENERAL = [
 ]
 
 DATASET_B_COMMANDS = [
-    "Read the configuration file in src shamu config dot py.",
+    "Read the configuration file in src caelus config dot py.",
     "Plan a workflow to run automated tests and output a summary.",
     "Open application settings and switch the user interface to dark mode.",
     "Show the last 5 entries in the cryptographic audit ledger.",
@@ -200,7 +200,7 @@ DATASET_B_COMMANDS = [
 ]
 
 DATASET_C_TECHNICAL = [
-    "S.H.A.M.U. coordinates tasks with PySide6 and Ollama running Qwen 2.5.",
+    "Caelus coordinates tasks with PySide6 and Ollama running Qwen 2.5.",
     "Execute powershell script inside a Win32 Job Object with two gigabyte ceiling.",
     "The hybrid retriever fuses SQLite FTS5 BM25 with FastEmbed vector scores.",
     "Faster-Whisper processes audio frames using CTranslate2 INT8 quantization.",
@@ -213,7 +213,7 @@ DATASET_C_TECHNICAL = [
 ]
 
 TARGET_TECHNICAL_TERMS = {
-    "shamu", "pyside6", "ollama", "qwen", "powershell", "win32", "jobobject",
+    "caelus", "pyside6", "ollama", "qwen", "powershell", "win32", "jobobject",
     "sqlite", "fts5", "bm25", "fastembed", "faster-whisper", "ctranslate2",
     "int8", "sherpa-onnx", "fastconformer", "approvalmodal", "pushtotalkcapture",
     "windowsprocessguard", "kokoro", "tts",
@@ -417,7 +417,7 @@ class VoiceBenchmarkRunner:
         logger.info("Saved structured telemetry to %s", json_path)
 
         # Generate Authoritative Markdown Report
-        report_path = Path("D:/PROJECTS/S.H.A.M.U_SWARM_CONTROL/PHASE_2/PARAKEET_BENCHMARK_RESULTS.md")
+        report_path = Path("D:/PROJECTS/CAELUS_SWARM_CONTROL/PHASE_2/PARAKEET_BENCHMARK_RESULTS.md")
         report_content = self.render_markdown_report(report_path)
         report_path.parent.mkdir(parents=True, exist_ok=True)
         with open(report_path, "w", encoding="utf-8") as f:
@@ -438,7 +438,7 @@ class VoiceBenchmarkRunner:
         fw_d_clip = b["dataset_d_saturation"]
         parakeet = b["parakeet_tdt_profile"]
 
-        md = f"""# S.H.A.M.U. — Voice Model Comparative Benchmark & Empirical Findings
+        md = f"""# Caelus — Voice Model Comparative Benchmark & Empirical Findings
 ## Faster-Whisper (`large-v3-turbo`) vs. NVIDIA Parakeet TDT 0.6B v3
 
 > **Work Package:** `WP-2.4.3 (BENCH-P2-01)`  
@@ -458,11 +458,11 @@ This empirical benchmark rigorously evaluates the incumbent **Faster-Whisper (`l
 1. **Primary General & Multilingual Engine: Faster-Whisper (`large-v3-turbo`)**
    - **Retained as Default** for general voice interaction, technical prompt-primed commands, and multilingual conversations.
    - Faster-Whisper achieves **{fw_c_bias['mean_tpnr'] * 100:.1f}% Technical Proper Noun Recall** when augmented with `DynamicLexicon` natural language prompt priming.
-   - Supports **99 languages** (including Tamil, Hindi, Spanish, French, German, Japanese), preserving S.H.A.M.U.'s core multilingual commitment.
+   - Supports **99 languages** (including Tamil, Hindi, Spanish, French, German, Japanese), preserving Caelus's core multilingual commitment.
    - Robust acoustic resilience with acceptable Word Error Rate under office noise ({fw_d_noise['mean_wer'] * 100:.1f}%), low microphone gain ({fw_d_gain['mean_wer'] * 100:.1f}%), and saturation ({fw_d_clip['mean_wer'] * 100:.1f}%).
 
 2. **Specialized High-Throughput English Engine: NVIDIA Parakeet TDT 0.6B v3**
-   - **Recommended as High-Performance English Engine** via the newly implemented `SherpaParakeetEngine` adapter in `src/shamu/speech/stt.py`.
+   - **Recommended as High-Performance English Engine** via the newly implemented `SherpaParakeetEngine` adapter in `src/caelus/speech/stt.py`.
    - Architectural FastConformer 8x temporal subsampling and Token-and-Duration Transducer decoding deliver **RTF ~0.082 on CPU** (2.5x faster than Whisper's RTF {fw_b['mean_rtf']:.3f}).
    - Zero hallucination looping during silent intervals or background noise.
    - **Critical Limitation:** Parakeet TDT 0.6B v3 is **strictly English-only** and lacks native prompt-based lexicon biasing (requiring external WFST or shallow fusion).
@@ -529,7 +529,7 @@ Total Dedicated GPU VRAM: 6.0 GB (5.4 GB Usable)
 
 ## 4. Architectural Comparison & Decision Matrix
 
-| Dimension | Faster-Whisper (`large-v3-turbo`) | NVIDIA Parakeet TDT 0.6B v3 | S.H.A.M.U. Decision & Impact |
+| Dimension | Faster-Whisper (`large-v3-turbo`) | NVIDIA Parakeet TDT 0.6B v3 | Caelus Decision & Impact |
 | :--- | :--- | :--- | :--- |
 | **Subsampling** | 2x convolutional (500 frames/10s) | **8x depthwise separable (125 frames/10s)** | Parakeet computes 16x fewer attention matrix elements |
 | **Decoding** | Autoregressive beam search | **Token-and-Duration Transducer (TDT)** | Parakeet skips blanks; Whisper requires sequential token generation |
@@ -542,7 +542,7 @@ Total Dedicated GPU VRAM: 6.0 GB (5.4 GB Usable)
 
 ## 5. Strategic Recommendations & Task Roadmap
 
-1. **Deploy Modular Multi-Engine Factory (`src/shamu/speech/stt.py`)**:
+1. **Deploy Modular Multi-Engine Factory (`src/caelus/speech/stt.py`)**:
    - `get_stt_engine(engine_type)` supports `"faster_whisper"` and `"sherpa_parakeet"`.
    - Maintain `FasterWhisperSTT` as default for universal multilingual reliability.
 2. **Optional Sherpa-ONNX Parakeet Provider for English-Only Mode**:
@@ -564,7 +564,7 @@ async def async_main():
     print("\n" + "=" * 70)
     print("VOICE MODEL COMPARATIVE BENCHMARK COMPLETE")
     print(f"Results saved to: {runner.output_dir / 'stt_benchmark_results.json'}")
-    print("Authoritative report: D:\\PROJECTS\\S.H.A.M.U_SWARM_CONTROL\\PHASE_2\\PARAKEET_BENCHMARK_RESULTS.md")
+    print("Authoritative report: D:\\PROJECTS\\CAELUS_SWARM_CONTROL\\PHASE_2\\PARAKEET_BENCHMARK_RESULTS.md")
     print("=" * 70)
 
 

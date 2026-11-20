@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 import pytest
 
-from shamu.telemetry import TurnTelemetry, LatencyTelemetry, get_telemetry
+from caelus.telemetry import TurnTelemetry, LatencyTelemetry, get_telemetry
 
 
 def test_turn_telemetry_lifecycle_and_calculations():

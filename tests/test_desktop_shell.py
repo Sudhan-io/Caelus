@@ -1,12 +1,12 @@
-"""Unit Tests for S.H.A.M.U. Desktop Shell and Overlay Controller."""
+"""Unit Tests for Caelus Desktop Shell and Overlay Controller."""
 
 import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 
-from shamu.desktop.ipc_bridge import IPCMessage
-from shamu.desktop.shell import ShamuDesktopShell
-from shamu.desktop.win32 import is_window_clickthrough
+from caelus.desktop.ipc_bridge import IPCMessage
+from caelus.desktop.shell import CaelusDesktopShell
+from caelus.desktop.win32 import is_window_clickthrough
 
 
 @pytest.fixture(scope="session")
@@ -18,11 +18,11 @@ def qapp():
 
 
 def test_desktop_shell_overlay_initialization(qapp):
-    shell = ShamuDesktopShell(qapp=qapp)
+    shell = CaelusDesktopShell(qapp=qapp)
     try:
         view = shell.overlay_view
         assert view is not None
-        assert view.windowTitle() == "S.H.A.M.U. Desktop Overlay"
+        assert view.windowTitle() == "Caelus Desktop Overlay"
 
         # Verify transparent frameless always-on-top flags
         flags = view.windowFlags()
@@ -38,7 +38,7 @@ def test_desktop_shell_overlay_initialization(qapp):
 
 
 def test_desktop_shell_clickthrough_toggling_via_ipc(qapp):
-    shell = ShamuDesktopShell(qapp=qapp)
+    shell = CaelusDesktopShell(qapp=qapp)
     try:
         shell.overlay_view.show()
         qapp.processEvents()
@@ -61,7 +61,7 @@ def test_desktop_shell_clickthrough_toggling_via_ipc(qapp):
 
 
 def test_desktop_shell_clean_shutdown(qapp):
-    shell = ShamuDesktopShell(qapp=qapp)
+    shell = CaelusDesktopShell(qapp=qapp)
     shell.overlay_view.show()
     qapp.processEvents()
 
@@ -71,7 +71,7 @@ def test_desktop_shell_clean_shutdown(qapp):
 
 
 def test_desktop_shell_open_dashboard(qapp):
-    shell = ShamuDesktopShell(qapp=qapp)
+    shell = CaelusDesktopShell(qapp=qapp)
     try:
         assert shell._dashboard_window is None
         shell.open_dashboard()
