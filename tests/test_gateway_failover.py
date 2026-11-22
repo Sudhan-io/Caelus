@@ -12,12 +12,7 @@ from caelus.ui.window import MainWindow, UIBridge, ChatCard
 from caelus.app import CaelusApp
 
 
-@pytest.fixture(scope="session")
-def qapp():
-    app = QApplication.instance()
-    if app is None:
-        app = QApplication([])
-    return app
+
 
 
 class MockStreamingProvider(ModelProvider):

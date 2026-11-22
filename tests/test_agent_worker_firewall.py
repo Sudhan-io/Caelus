@@ -14,12 +14,7 @@ from caelus.types import ChatChunk, ChatMessage, Role, ToolCall
 from caelus.ui.window import UIBridge
 
 
-@pytest.fixture(scope="session")
-def qapp():
-    app = QApplication.instance()
-    if app is None:
-        app = QApplication([])
-    return app
+
 
 
 class MockStreamingGateway:

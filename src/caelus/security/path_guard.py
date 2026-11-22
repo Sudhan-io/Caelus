@@ -1,11 +1,103 @@
 """Windows filesystem security guard enforcing handle-based canonicalization, boundary containment, and secret protection."""
 
+import logging
 import os
 import re
+import sys
 from pathlib import Path
 from typing import Iterable, List, Optional, Set, Tuple
 
+import ctypes
+from ctypes import wintypes
+
 from caelus.protocols import CaelusError
+
+logger = logging.getLogger(__name__)
+
+# Win32 Constants and Structures
+GENERIC_READ = 0x80000000
+GENERIC_WRITE = 0x40000000
+FILE_APPEND_DATA = 0x0004
+FILE_SHARE_READ = 0x00000001
+FILE_SHARE_WRITE = 0x00000002
+FILE_SHARE_DELETE = 0x00000004
+CREATE_NEW = 1
+CREATE_ALWAYS = 2
+OPEN_EXISTING = 3
+OPEN_ALWAYS = 4
+TRUNCATE_EXISTING = 5
+FILE_ATTRIBUTE_NORMAL = 0x00000080
+FILE_ATTRIBUTE_DIRECTORY = 0x00000010
+FILE_ATTRIBUTE_REPARSE_POINT = 0x00000400
+FILE_FLAG_BACKUP_SEMANTICS = 0x02000000
+INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+FILE_NAME_NORMALIZED = 0x0
+VOLUME_NAME_DOS = 0x0
+
+IO_REPARSE_TAG_MOUNT_POINT = 0xA0000003
+IO_REPARSE_TAG_SYMLINK = 0xA000000C
+
+
+class WIN32_FIND_DATAW(ctypes.Structure):
+    _fields_ = [
+        ("dwFileAttributes", wintypes.DWORD),
+        ("ftCreationTime", wintypes.FILETIME),
+        ("ftLastAccessTime", wintypes.FILETIME),
+        ("ftLastWriteTime", wintypes.FILETIME),
+        ("nFileSizeHigh", wintypes.DWORD),
+        ("nFileSizeLow", wintypes.DWORD),
+        ("dwReserved0", wintypes.DWORD),  # Reparse tag if dwFileAttributes has FILE_ATTRIBUTE_REPARSE_POINT
+        ("dwReserved1", wintypes.DWORD),
+        ("cFileName", wintypes.WCHAR * 260),
+        ("cAlternateFileName", wintypes.WCHAR * 14),
+    ]
+
+
+if sys.platform == "win32":
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.GetFullPathNameW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.LPWSTR,
+        ctypes.POINTER(wintypes.LPWSTR),
+    ]
+    kernel32.GetFullPathNameW.restype = wintypes.DWORD
+
+    kernel32.GetFileAttributesW.argtypes = [wintypes.LPCWSTR]
+    kernel32.GetFileAttributesW.restype = wintypes.DWORD
+
+    kernel32.FindFirstFileW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(WIN32_FIND_DATAW)]
+    kernel32.FindFirstFileW.restype = wintypes.HANDLE
+
+    kernel32.FindClose.argtypes = [wintypes.HANDLE]
+    kernel32.FindClose.restype = wintypes.BOOL
+
+    kernel32.CreateFileW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    ]
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+
+    kernel32.GetFinalPathNameByHandleW.argtypes = [
+        wintypes.HANDLE,
+        wintypes.LPWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+    ]
+    kernel32.GetFinalPathNameByHandleW.restype = wintypes.DWORD
+
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+
+    kernel32.DeleteFileW.argtypes = [wintypes.LPCWSTR]
+    kernel32.DeleteFileW.restype = wintypes.BOOL
+else:
+    kernel32 = None
 
 # Windows reserved DOS device names (case-insensitive, with or without extension)
 DOS_DEVICE_RE = re.compile(r"^(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|CLOCK\$|COM[0-9]|LPT[0-9])(\..*)?$", re.IGNORECASE)
@@ -129,9 +221,9 @@ class WindowsPathGuard:
     @staticmethod
     def _clean_extended_prefix(path_str: str) -> str:
         """Strips the Win32 \\?\\ extended prefix if present."""
-        if path_str.startswith(r"\\?\UNC\\"):
-            return r"\\" + path_str[8:]
-        if path_str.startswith(r"\\?\\"):
+        if path_str.startswith("\\\\?\\UNC\\"):
+            return "\\\\" + path_str[8:]
+        if path_str.startswith("\\\\?\\"):
             return path_str[4:]
         return path_str
 
@@ -329,4 +421,244 @@ class WindowsPathGuard:
             return True
         except (PathSecurityViolationError, Exception):
             return False
+
+    @staticmethod
+    def is_contained_within(target: str | Path, root: str | Path) -> bool:
+        """Verifies component-aware boundary matching with explicit directory separator boundary checking.
+
+        Prevents prefix collision attacks such as C:\\workspace_evil matching C:\\workspace.
+        Expands 8.3 short aliases to canonical names via realpath.
+        """
+        target_norm = os.path.normcase(os.path.realpath(str(target)))
+        root_norm = os.path.normcase(os.path.realpath(str(root)))
+        return target_norm == root_norm or target_norm.startswith(root_norm + os.sep)
+
+    @staticmethod
+    def _get_full_path_name(path_str: str) -> str:
+        """Resolves path string using Win32 GetFullPathNameW or os.path.abspath."""
+        if kernel32 is not None:
+            buf = ctypes.create_unicode_buffer(32768)
+            file_part = wintypes.LPWSTR()
+            res = kernel32.GetFullPathNameW(path_str, 32768, buf, ctypes.byref(file_part))
+            if res != 0:
+                return buf.value
+        return os.path.abspath(path_str)
+
+    @staticmethod
+    def _check_ancestor_reparse_points(directory_path: str) -> None:
+        """Inspects directory and all ancestor directories for untrusted reparse points.
+
+        Rejects IO_REPARSE_TAG_MOUNT_POINT (NTFS junctions) and IO_REPARSE_TAG_SYMLINK.
+        """
+        if kernel32 is None:
+            return
+
+        curr = os.path.abspath(directory_path)
+        while curr:
+            if os.path.exists(curr):
+                attrs = kernel32.GetFileAttributesW(curr)
+                if attrs != 0xFFFFFFFF and (attrs & FILE_ATTRIBUTE_REPARSE_POINT):
+                    wfd = WIN32_FIND_DATAW()
+                    hFind = kernel32.FindFirstFileW(curr, ctypes.byref(wfd))
+                    if hFind != INVALID_HANDLE_VALUE and hFind != 0:
+                        reparse_tag = wfd.dwReserved0
+                        kernel32.FindClose(hFind)
+                        if reparse_tag in (IO_REPARSE_TAG_MOUNT_POINT, IO_REPARSE_TAG_SYMLINK):
+                            raise PathSecurityViolationError(
+                                f"Parent directory component '{curr}' contains an untrusted reparse point "
+                                f"(tag: {hex(reparse_tag)})."
+                            )
+            parent = os.path.dirname(curr)
+            if parent == curr:
+                break
+            curr = parent
+
+    def create_sandboxed_file_handle(self, target_path: str | Path, access_mode: str = "r") -> int:
+        """Opens or creates a file within the authorized workspace using a handle-first verification protocol.
+
+        Protocol sequence:
+        1. Component-Aware Parent Verification:
+           Validates the canonical parent directory using GetFullPathNameW. Verifies that the path
+           matches an authorized workspace root with explicit directory separator '\\' boundary checking
+           (preventing sibling prefix attacks like 'C:\\workspace_evil' matching 'C:\\workspace').
+           Rejects parent directories containing untrusted reparse points
+           (IO_REPARSE_TAG_MOUNT_POINT, IO_REPARSE_TAG_SYMLINK).
+        2. Handle Creation:
+           Opens/creates the target using Win32 CreateFileW with standard file attributes.
+           FILE_FLAG_BACKUP_SEMANTICS is used exclusively for directory operations.
+        3. Post-Open Verification:
+           Calls GetFinalPathNameByHandleW(hTarget, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS) to retrieve
+           the true physical on-disk path of the open handle.
+        4. Fail-Closed Enforcement:
+           If the normalized physical path fails component-aware boundary matching against the authorized
+           workspace roots or targets sensitive protected secrets/directories, the handle is immediately
+           closed, any uncommitted newly created file is deleted, an audit alert is logged, and
+           PathSecurityViolationError is raised.
+
+        Documented Limitations:
+           GetFinalPathNameByHandleW mitigates junction and symlink redirection for direct file calls;
+           it does not eliminate all TOCTOU vulnerabilities (e.g. ancestor directory manipulation by other
+           same-user processes, or external CLI tools operating on raw path strings).
+
+        Returns:
+            An integer Win32 HANDLE to the opened file. The caller is responsible for closing the handle
+            via close_handle() or kernel32.CloseHandle().
+
+        Raises:
+            PathSecurityViolationError: If boundary checks, reparse point detection, or post-open
+                                        verification fails.
+            OSError: If Win32 CreateFileW fails due to OS-level I/O errors.
+        """
+        target_str = str(target_path)
+        self._validate_syntax(target_str)
+
+        raw_path = Path(target_str)
+        if not raw_path.is_absolute():
+            candidate = str(self.workspace_root / raw_path)
+        else:
+            candidate = target_str
+
+        full_path = self._get_full_path_name(candidate)
+        parent_dir = os.path.dirname(full_path)
+
+        # 1. Component-Aware Parent Verification
+        parent_authorized = False
+        matching_root = None
+        for root in self.allowed_roots:
+            if self.is_contained_within(parent_dir, root):
+                parent_authorized = True
+                matching_root = root
+                break
+
+        if not parent_authorized:
+            raise PathSecurityViolationError(
+                f"Parent directory '{parent_dir}' of target '{target_str}' is outside authorized workspace ({self.workspace_root})."
+            )
+
+        # Check for untrusted reparse points in parent and ancestors
+        self._check_ancestor_reparse_points(parent_dir)
+
+        # Pre-open check for sensitive targets
+        violation = self.check_sensitive_path(Path(full_path), original_str=target_str, relative_to=matching_root)
+        if violation:
+            raise PathSecurityViolationError(
+                f"Access to protected path '{target_str}' is strictly prohibited: {violation}."
+            )
+
+        # Parse access mode
+        mode_str = access_mode.lower().strip()
+        if mode_str in ("r", "read", "rb"):
+            desired_access = GENERIC_READ
+            creation_disposition = OPEN_EXISTING
+            share_mode = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
+        elif mode_str in ("w", "write", "wb"):
+            desired_access = GENERIC_WRITE
+            creation_disposition = CREATE_ALWAYS
+            share_mode = FILE_SHARE_READ | FILE_SHARE_WRITE
+        elif mode_str in ("a", "append", "ab"):
+            desired_access = GENERIC_WRITE | FILE_APPEND_DATA
+            creation_disposition = OPEN_ALWAYS
+            share_mode = FILE_SHARE_READ | FILE_SHARE_WRITE
+        elif mode_str in ("r+", "rb+", "r+b"):
+            desired_access = GENERIC_READ | GENERIC_WRITE
+            creation_disposition = OPEN_EXISTING
+            share_mode = FILE_SHARE_READ | FILE_SHARE_WRITE
+        elif mode_str in ("w+", "wb+", "w+b"):
+            desired_access = GENERIC_READ | GENERIC_WRITE
+            creation_disposition = CREATE_ALWAYS
+            share_mode = FILE_SHARE_READ | FILE_SHARE_WRITE
+        elif mode_str in ("a+", "ab+", "a+b", "rw"):
+            desired_access = GENERIC_READ | GENERIC_WRITE
+            creation_disposition = OPEN_ALWAYS
+            share_mode = FILE_SHARE_READ | FILE_SHARE_WRITE
+        else:
+            raise ValueError(f"Unsupported access mode: '{access_mode}'.")
+
+        if kernel32 is None:
+            raise RuntimeError("WindowsPathGuard handle-first operations require Windows (kernel32).")
+
+        # Record whether file existed prior to CreateFileW
+        existed_before = os.path.exists(full_path)
+
+        # 2. Handle Creation
+        is_directory = os.path.isdir(full_path)
+        flags = FILE_FLAG_BACKUP_SEMANTICS if is_directory else FILE_ATTRIBUTE_NORMAL
+
+        hTarget = kernel32.CreateFileW(
+            full_path,
+            desired_access,
+            share_mode,
+            None,
+            creation_disposition,
+            flags,
+            None,
+        )
+
+        # Check handle validity
+        # INVALID_HANDLE_VALUE on 64-bit Windows is -1 or 0xFFFFFFFFFFFFFFFF
+        if hTarget is None or hTarget == 0 or hTarget == -1 or hTarget == 0xFFFFFFFFFFFFFFFF or hTarget == 0xFFFFFFFF:
+            err = ctypes.get_last_error()
+            raise OSError(err, f"CreateFileW failed for '{full_path}' with Win32 error {err}.")
+
+        # 3. Post-Open Verification
+        buf = ctypes.create_unicode_buffer(32768)
+        res = kernel32.GetFinalPathNameByHandleW(
+            hTarget,
+            buf,
+            32768,
+            FILE_NAME_NORMALIZED | VOLUME_NAME_DOS,
+        )
+
+        if res == 0:
+            # Failed to retrieve physical path - fail closed!
+            err = ctypes.get_last_error()
+            kernel32.CloseHandle(hTarget)
+            if not existed_before and os.path.exists(full_path):
+                kernel32.DeleteFileW(full_path)
+            logger.error(f"[SECURITY ALERT] GetFinalPathNameByHandleW failed for '{full_path}': Win32 error {err}")
+            raise PathSecurityViolationError(
+                f"Fail-closed: could not verify physical path for handle '{full_path}' (Win32 error {err})."
+            )
+
+        physical_path_str = self._clean_extended_prefix(buf.value)
+        physical_path = Path(physical_path_str)
+
+        # 4. Fail-Closed Enforcement
+        contained = False
+        phys_matching_root = None
+        for root in self.allowed_roots:
+            if self.is_contained_within(physical_path, root):
+                contained = True
+                phys_matching_root = root
+                break
+
+        post_violation = None
+        if not contained:
+            post_violation = f"Physical path '{physical_path_str}' escapes authorized workspace ({self.workspace_root})"
+        else:
+            post_violation = self.check_sensitive_path(physical_path, relative_to=phys_matching_root)
+
+        if post_violation:
+            # Immediately close handle
+            kernel32.CloseHandle(hTarget)
+            # Delete uncommitted file if newly created
+            if not existed_before and os.path.exists(full_path):
+                try:
+                    kernel32.DeleteFileW(full_path)
+                except Exception:
+                    pass
+            logger.error(f"[SECURITY ALERT] Handle-first security violation: {post_violation}")
+            raise PathSecurityViolationError(
+                f"Access to path '{target_str}' failed handle-first post-open verification: {post_violation}."
+            )
+
+        return int(hTarget)
+
+    @staticmethod
+    def close_handle(handle: int) -> bool:
+        """Safely closes a Win32 file handle."""
+        if kernel32 is not None and handle not in (0, -1, 0xFFFFFFFFFFFFFFFF, 0xFFFFFFFF):
+            return bool(kernel32.CloseHandle(handle))
+        return False
+
 

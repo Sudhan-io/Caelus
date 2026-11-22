@@ -18,12 +18,7 @@ from caelus.app import AgentWorker
 from caelus.ui.window import UIBridge
 
 
-@pytest.fixture(scope="module")
-def qapp():
-    app = QApplication.instance()
-    if app is None:
-        app = QApplication([])
-    yield app
+
 
 
 def test_format_retrieved_context_empty():

@@ -12,12 +12,7 @@ from caelus.desktop.ipc_bridge import (
 )
 
 
-@pytest.fixture(scope="session")
-def qapp():
-    app = QApplication.instance()
-    if app is None:
-        app = QApplication([])
-    return app
+
 
 
 def test_ipc_message_construction_and_defaults():

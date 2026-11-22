@@ -13,12 +13,7 @@ from caelus.security.firewall import ExecutionFirewall
 from caelus.ui.approval_modal import ApprovalModal
 
 
-@pytest.fixture(scope="session")
-def qapp():
-    app = QApplication.instance()
-    if app is None:
-        app = QApplication([])
-    return app
+
 
 
 def test_approval_modal_standalone_opaque_top_level(qapp):
@@ -301,7 +296,10 @@ def test_approval_modal_stays_on_top_and_raises_above_companion(qapp):
         assert modal.approve_btn.hasFocus() is False
     finally:
         modal.close()
+        modal.deleteLater()
         companion.close()
+        companion.deleteLater()
+        qapp.processEvents()
 
 
 def test_companion_cannot_trap_focus_away_from_approval_modal(qapp):
@@ -331,5 +329,8 @@ def test_companion_cannot_trap_focus_away_from_approval_modal(qapp):
         assert modal.timer.isActive() is False
     finally:
         modal.close()
+        modal.deleteLater()
         companion.close()
+        companion.deleteLater()
+        qapp.processEvents()
 

@@ -10,12 +10,7 @@ from caelus.gateway.router import ModelGateway
 from caelus.security.approval_manager import ApprovalRequest, ApprovalResponse, PermissionTier
 
 
-@pytest.fixture(scope="session")
-def qapp():
-    app = QApplication.instance()
-    if app is None:
-        app = QApplication([])
-    return app
+
 
 
 def test_adapter_initialization_and_signal_forwarding(qapp):

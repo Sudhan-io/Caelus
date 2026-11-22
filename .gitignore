@@ -19,6 +19,9 @@ dist/
 *.egg-info/
 *.egg
 
+# Private product and engineering references
+/docs/private-reference/
+
 # Local User Data & Secrets
 .caelus/
 data/

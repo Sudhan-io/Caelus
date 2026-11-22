@@ -65,6 +65,12 @@ class PolicyOutcome(str, Enum):
     DENY = "DENY"
 
 
+class JobProfile(str, Enum):
+    """Job Object execution profiles for WindowsProcessGuard sandboxing."""
+    PROFILE_A_TOOL = "PROFILE_A_TOOL"
+    PROFILE_B_BUILD = "PROFILE_B_BUILD"
+
+
 class ToolCall(BaseModel):
     """Represents a function/tool call requested by a model."""
     id: str = Field(default="", description="Unique identifier for the tool call")

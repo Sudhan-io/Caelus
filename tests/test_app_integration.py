@@ -12,12 +12,7 @@ from caelus.security.approval_manager import ApprovalRequest
 from caelus.security.tool_registry import PermissionTier
 
 
-@pytest.fixture(scope="session")
-def qapp():
-    app = QApplication.instance()
-    if app is None:
-        app = QApplication([])
-    return app
+
 
 
 def test_caelus_app_initialization(qapp, monkeypatch):

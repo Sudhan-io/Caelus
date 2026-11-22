@@ -453,5 +453,129 @@ def test_legitimate_workspace_files_remain_accessible(workspace_dirs):
         assert guard.is_safe_path(str(sf), mode="write") is True
 
 
+# ==============================================================================
+# WP-M1-04: Handle-First File Verification Protocol & Boundary Unit Tests
+# ==============================================================================
+
+
+def test_component_aware_boundary_matching_rejects_prefix_collision(workspace_dirs):
+    """Component-aware matching must prevent C:\\workspace_evil from matching C:\\workspace."""
+    ws, _ = workspace_dirs
+    guard = WindowsPathGuard(workspace_root=ws)
+
+    # Legitimate subfolder
+    sub_child = ws / "subfolder" / "file.txt"
+    assert guard.is_contained_within(sub_child, ws) is True
+
+    # Sibling directory whose name starts with workspace directory name
+    sibling_evil = ws.parent / f"{ws.name}_evil" / "exploit.txt"
+    assert guard.is_contained_within(sibling_evil, ws) is False
+
+    # Direct sibling
+    sibling_innocent = ws.parent / "other_dir" / "file.txt"
+    assert guard.is_contained_within(sibling_innocent, ws) is False
+
+
+def test_create_sandboxed_file_handle_write_and_read(workspace_dirs):
+    """create_sandboxed_file_handle should create and open valid OS file handles inside workspace."""
+    ws, _ = workspace_dirs
+    guard = WindowsPathGuard(workspace_root=ws)
+
+    target_file = ws / "test_data.txt"
+    assert not target_file.exists()
+
+    # Create file for write
+    h_write = guard.create_sandboxed_file_handle(str(target_file), access_mode="w")
+    assert h_write > 0
+    assert target_file.exists()
+    guard.close_handle(h_write)
+
+    # Write data using standard python file
+    target_file.write_text("secure content verified")
+
+    # Open file for read
+    h_read = guard.create_sandboxed_file_handle(str(target_file), access_mode="r")
+    assert h_read > 0
+    guard.close_handle(h_read)
+
+
+def test_create_sandboxed_file_handle_rejects_parent_outside_workspace(workspace_dirs):
+    """create_sandboxed_file_handle must reject paths whose parent directory escapes workspace."""
+    ws, outside = workspace_dirs
+    guard = WindowsPathGuard(workspace_root=ws)
+
+    escaped_target = outside / "outside_file.txt"
+    with pytest.raises(PathSecurityViolationError, match="outside authorized workspace"):
+        guard.create_sandboxed_file_handle(str(escaped_target), access_mode="w")
+
+
+def test_create_sandboxed_file_handle_rejects_prefix_collision_sibling(workspace_dirs):
+    """create_sandboxed_file_handle must reject parent prefix collision (workspace_evil)."""
+    ws, _ = workspace_dirs
+    guard = WindowsPathGuard(workspace_root=ws)
+
+    sibling_evil = ws.parent / f"{ws.name}_evil" / "leak.txt"
+    with pytest.raises(PathSecurityViolationError, match="outside authorized workspace"):
+        guard.create_sandboxed_file_handle(str(sibling_evil), access_mode="w")
+
+
+def test_create_sandboxed_file_handle_rejects_sensitive_files(workspace_dirs):
+    """create_sandboxed_file_handle must reject sensitive files and secrets."""
+    ws, _ = workspace_dirs
+    guard = WindowsPathGuard(workspace_root=ws)
+
+    for secret in [".env", "id_rsa", "master.key", "audit.db", "service_account.json"]:
+        target = ws / secret
+        with pytest.raises(PathSecurityViolationError, match="strictly prohibited"):
+            guard.create_sandboxed_file_handle(str(target), access_mode="w")
+
+
+def test_create_sandboxed_file_handle_invalid_mode(workspace_dirs):
+    """create_sandboxed_file_handle raises ValueError for unsupported access modes."""
+    ws, _ = workspace_dirs
+    guard = WindowsPathGuard(workspace_root=ws)
+
+    target = ws / "dummy.txt"
+    with pytest.raises(ValueError, match="Unsupported access mode"):
+        guard.create_sandboxed_file_handle(str(target), access_mode="invalid_mode_xyz")
+
+
+def test_create_sandboxed_file_handle_read_nonexistent_raises_oserror(workspace_dirs):
+    """create_sandboxed_file_handle raises OSError (ERROR_FILE_NOT_FOUND) when reading nonexistent file."""
+    ws, _ = workspace_dirs
+    guard = WindowsPathGuard(workspace_root=ws)
+
+    nonexistent = ws / "does_not_exist_xyz.txt"
+    with pytest.raises(OSError):
+        guard.create_sandboxed_file_handle(str(nonexistent), access_mode="r")
+
+
+def test_create_sandboxed_file_handle_fail_closed_post_open_deletes_uncommitted_file(workspace_dirs, monkeypatch):
+    """If GetFinalPathNameByHandleW reveals escape, handle is closed and uncommitted file deleted."""
+    ws, outside = workspace_dirs
+    guard = WindowsPathGuard(workspace_root=ws)
+
+    target_file = ws / "uncommitted_toctou.txt"
+    assert not target_file.exists()
+
+    # Mock GetFinalPathNameByHandleW to simulate post-open redirect to outside
+    from caelus.security.path_guard import kernel32
+    import ctypes
+
+    def mock_get_final_path(h, buf, buflen, flags):
+        fake_path = str(outside / "uncommitted_toctou.txt")
+        ctypes.memmove(buf, ctypes.create_unicode_buffer(fake_path), (len(fake_path) + 1) * 2)
+        return len(fake_path)
+
+    monkeypatch.setattr(kernel32, "GetFinalPathNameByHandleW", mock_get_final_path)
+
+    with pytest.raises(PathSecurityViolationError, match="failed handle-first post-open verification"):
+        guard.create_sandboxed_file_handle(str(target_file), access_mode="w")
+
+    # Verify uncommitted file was cleaned up (deleted)
+    assert not target_file.exists()
+
+
+
 
 

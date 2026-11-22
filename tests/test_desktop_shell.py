@@ -9,12 +9,7 @@ from caelus.desktop.shell import CaelusDesktopShell
 from caelus.desktop.win32 import is_window_clickthrough
 
 
-@pytest.fixture(scope="session")
-def qapp():
-    app = QApplication.instance()
-    if app is None:
-        app = QApplication([])
-    return app
+
 
 
 def test_desktop_shell_overlay_initialization(qapp):

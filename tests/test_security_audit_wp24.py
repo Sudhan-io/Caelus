@@ -34,12 +34,7 @@ from caelus.security.tool_registry import PermissionTier
 from caelus.ui.approval_modal import ApprovalModal
 
 
-@pytest.fixture(scope="session")
-def qapp():
-    app = QApplication.instance()
-    if app is None:
-        app = QApplication([])
-    return app
+
 
 
 # ==============================================================================

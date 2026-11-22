@@ -6,12 +6,7 @@ from PySide6.QtGui import QIcon
 from caelus.ui.tray import CaelusTrayIcon, create_default_icon
 
 
-@pytest.fixture(scope="session")
-def qapp():
-    app = QApplication.instance()
-    if app is None:
-        app = QApplication([])
-    return app
+
 
 
 def test_create_default_icon(qapp):

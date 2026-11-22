@@ -20,12 +20,7 @@ from caelus.ui.drawer import CompanionWorkspaceDrawer
 from caelus.ui.settings_card import CompanionSettingsWidget, query_audio_devices
 
 
-@pytest.fixture(scope="session")
-def qapp():
-    app = QApplication.instance()
-    if app is None:
-        app = QApplication([])
-    return app
+
 
 
 def test_query_audio_devices():

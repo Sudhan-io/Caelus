@@ -156,6 +156,8 @@ async def test_warning_displayed_when_fallback_enabled(monkeypatch):
     mock_repl = MagicMock()
     mock_repl.run = AsyncMock()
     monkeypatch.setattr(caelus.cli, "CaelusREPL", lambda *args, **kwargs: mock_repl)
+    mock_client = MagicMock()
+    monkeypatch.setattr(caelus.cli, "NamedPipeClient", lambda *args, **kwargs: mock_client)
 
     args = argparse.Namespace(
         model=None,
@@ -401,7 +403,7 @@ async def test_cli_approval_handler_timeout(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_single_prompt_tool_execution_loop(monkeypatch):
-    """Ensure single prompt mode runs multi-turn tool execution loop via firewall."""
+    """Ensure multi-turn tool execution loop runs via firewall."""
     from unittest.mock import MagicMock, AsyncMock
     import caelus.cli
     from caelus.types import ChatChunk, ToolCall
@@ -422,19 +424,8 @@ async def test_single_prompt_tool_execution_loop(monkeypatch):
             yield ChatChunk(text_delta="Read output: secret prompt content", finish_reason="stop")
 
     mock_gateway.stream_chat = mock_stream_chat
-
-    import caelus.cli
-
-
-    monkeypatch.setattr(caelus.cli, "ModelGateway", lambda *args, **kwargs: mock_gateway)
-    import caelus.cli
-
-    monkeypatch.setattr(caelus.cli, "ExecutionFirewall", lambda *args, **kwargs: mock_firewall)
-
-    parser = caelus.cli.create_parser()
-    args = parser.parse_args(["--prompt", "Read file.txt"])
-
-    await caelus.cli.async_main(args)
+    repl = caelus.cli.CaelusREPL(gateway=mock_gateway, firewall=mock_firewall)
+    await repl.execute_turn("Read file.txt")
 
     mock_firewall.execute_tool.assert_called_once_with(
         tool_name="read_file",
@@ -480,8 +471,8 @@ async def test_cli_repl_with_compactor_wired():
 
 
 @pytest.mark.asyncio
-async def test_async_main_wires_compactor(monkeypatch):
-    """Ensure async_main initializes SQLiteMemoryStore, ContextCompactor and wires to CaelusREPL."""
+async def test_async_main_wires_ipc_client(monkeypatch):
+    """Ensure async_main initializes NamedPipeClient and wires to CaelusREPL."""
     import caelus.cli
     from unittest.mock import MagicMock, AsyncMock
 
@@ -489,13 +480,9 @@ async def test_async_main_wires_compactor(monkeypatch):
     mock_repl.run = AsyncMock()
     mock_repl_cls = MagicMock(return_value=mock_repl)
 
-    import caelus.cli
-
-
     monkeypatch.setattr(caelus.cli, "CaelusREPL", mock_repl_cls)
-    import caelus.cli
-
-    monkeypatch.setattr(caelus.cli, "ModelGateway", MagicMock())
+    mock_client = MagicMock()
+    monkeypatch.setattr(caelus.cli, "NamedPipeClient", lambda *args, **kwargs: mock_client)
 
     parser = caelus.cli.create_parser()
     args = parser.parse_args([])
@@ -504,8 +491,8 @@ async def test_async_main_wires_compactor(monkeypatch):
 
     assert mock_repl_cls.called
     kwargs = mock_repl_cls.call_args[1]
-    assert "compactor" in kwargs
-    assert kwargs["compactor"] is not None
+    assert "client" in kwargs
+    assert kwargs["client"] is mock_client
 
 
 def test_cli_repl_welcome_banner_includes_plan_command():
@@ -537,16 +524,9 @@ async def test_cli_async_main_prompt_with_plan_command(monkeypatch, tmp_path):
     mock_repl.execute_plan_command = AsyncMock()
     mock_repl_cls = MagicMock(return_value=mock_repl)
 
-    import caelus.cli
-
-
     monkeypatch.setattr(caelus.cli, "CaelusREPL", mock_repl_cls)
-    import caelus.cli
-
-    monkeypatch.setattr(caelus.cli, "ModelGateway", MagicMock())
-    import caelus.cli
-
-    monkeypatch.setattr(caelus.cli, "ExecutionFirewall", MagicMock())
+    mock_client = MagicMock()
+    monkeypatch.setattr(caelus.cli, "NamedPipeClient", lambda *args, **kwargs: mock_client)
 
     parser = caelus.cli.create_parser()
     args = parser.parse_args(["--prompt", "/plan Build test pipeline"])
@@ -554,6 +534,95 @@ async def test_cli_async_main_prompt_with_plan_command(monkeypatch, tmp_path):
     await caelus.cli.async_main(args)
 
     mock_repl.execute_plan_command.assert_called_once_with("/plan Build test pipeline")
+
+
+# ==============================================================================
+# WP-M1-05: Pure IPC Client Unit Tests
+# ==============================================================================
+
+
+@pytest.mark.asyncio
+async def test_cli_daemon_unreachable_exits_code_1_with_actionable_message(monkeypatch):
+    """When daemon is unreachable, CLI exits with code 1 and actionable diagnostic without traceback."""
+    import caelus.cli
+    from caelus.ipc.client import PipeConnectionError
+    from unittest.mock import MagicMock
+
+    mock_client = MagicMock()
+    mock_client.connect.side_effect = PipeConnectionError(
+        "Error: Caelus daemon is not running. Start with 'caelus daemon start' or launch Caelus Desktop."
+    )
+    monkeypatch.setattr(caelus.cli, "NamedPipeClient", lambda *args, **kwargs: mock_client)
+
+    parser = caelus.cli.create_parser()
+    args = parser.parse_args(["--prompt", "Hello"])
+
+    with pytest.raises(SystemExit) as exc_info:
+        await caelus.cli.async_main(args)
+
+    assert exc_info.value.code == 1
+
+
+@pytest.mark.asyncio
+async def test_cli_streams_prompt_over_ipc(monkeypatch):
+    """Running CLI with a prompt streams token deltas from IPC client to console."""
+    import caelus.cli
+    from unittest.mock import MagicMock
+
+    mock_client = MagicMock()
+    mock_client.stream_turn.return_value = ["Hello", " world", " from", " IPC!"]
+    monkeypatch.setattr(caelus.cli, "NamedPipeClient", lambda *args, **kwargs: mock_client)
+
+    printed_tokens = []
+    mock_console = MagicMock()
+    mock_console.print = lambda *a, **kw: printed_tokens.extend(a)
+    monkeypatch.setattr(caelus.cli, "Console", lambda: mock_console)
+
+    parser = caelus.cli.create_parser()
+    args = parser.parse_args(["--prompt", "Hello"])
+
+    await caelus.cli.async_main(args)
+
+    assert "".join(str(t) for t in printed_tokens) == "Hello world from IPC!"
+    mock_client.stream_turn.assert_called_once_with(
+        prompt="Hello",
+        session_id="cli-default",
+        routing_policy="local_only",
+        allow_cloud_fallback=False,
+    )
+
+
+@pytest.mark.asyncio
+async def test_cli_routing_flags_forwarded_to_ipc(monkeypatch):
+    """CLI routing options (--cloud, --allow-cloud-fallback) are forwarded to IPC daemon."""
+    import caelus.cli
+    from unittest.mock import MagicMock
+
+    mock_client = MagicMock()
+    mock_client.stream_turn.return_value = ["response"]
+    monkeypatch.setattr(caelus.cli, "NamedPipeClient", lambda *args, **kwargs: mock_client)
+
+    # 1. Cloud mode
+    parser = caelus.cli.create_parser()
+    args_cloud = parser.parse_args(["--cloud", "--prompt", "Cloud query"])
+    await caelus.cli.async_main(args_cloud)
+    mock_client.stream_turn.assert_called_with(
+        prompt="Cloud query",
+        session_id="cli-default",
+        routing_policy="cloud_only",
+        allow_cloud_fallback=False,
+    )
+
+    # 2. Allow cloud fallback mode
+    args_fallback = parser.parse_args(["--allow-cloud-fallback", "--prompt", "Fallback query"])
+    await caelus.cli.async_main(args_fallback)
+    mock_client.stream_turn.assert_called_with(
+        prompt="Fallback query",
+        session_id="cli-default",
+        routing_policy="auto_fallback",
+        allow_cloud_fallback=True,
+    )
+
 
 
 @pytest.mark.asyncio

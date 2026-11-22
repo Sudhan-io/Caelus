@@ -11,12 +11,7 @@ from caelus.memory.context_compactor import (
 from PySide6.QtWidgets import QApplication
 
 
-@pytest.fixture
-def qapp():
-    app = QApplication.instance()
-    if app is None:
-        app = QApplication([])
-    yield app
+
 
 
 

@@ -3,12 +3,7 @@ from PySide6.QtWidgets import QApplication
 from caelus.ui.modal import ApprovalModal
 
 
-@pytest.fixture(scope="session")
-def qapp():
-    app = QApplication.instance()
-    if app is None:
-        app = QApplication([])
-    return app
+
 
 
 def test_approval_modal_display(qapp):

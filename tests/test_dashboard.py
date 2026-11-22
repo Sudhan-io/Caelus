@@ -11,10 +11,7 @@ from caelus.speech.tts import TextToSpeech
 from caelus.types import MemoryRecord
 
 
-@pytest.fixture(scope="module")
-def qapp():
-    app = QApplication.instance() or QApplication([])
-    return app
+
 
 
 def test_dashboard_initialization_all_tabs(qapp, tmp_path):

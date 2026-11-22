@@ -22,11 +22,7 @@ from caelus.agent.orchestrator import TokenChunk, TurnReset, StatusUpdate
 from caelus.app import AgentWorker
 
 
-@pytest.fixture(scope="session")
-def qapp():
-    """Ensure QApplication instance exists for Qt signals and event processing."""
-    app = QApplication.instance() or QApplication([])
-    return app
+
 
 
 @pytest.mark.asyncio

@@ -3,12 +3,7 @@ from PySide6.QtWidgets import QApplication
 from caelus.ui.window import MainWindow, UIBridge, ChatCard
 
 
-@pytest.fixture(scope="session")
-def qapp():
-    app = QApplication.instance()
-    if app is None:
-        app = QApplication([])
-    return app
+
 
 
 def test_ui_bridge_signals(qapp):

@@ -58,13 +58,7 @@ class MockStreamingGateway:
             yield ChatChunk(text_delta="Done", finish_reason="stop")
 
 
-@pytest.fixture(scope="session")
-def qapp():
-    """Ensures a QCoreApplication exists for PySide6 signals."""
-    app = QCoreApplication.instance()
-    if app is None:
-        app = QCoreApplication([])
-    return app
+
 
 
 def test_companion_state_enum_values():

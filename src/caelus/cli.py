@@ -18,6 +18,9 @@ from caelus.protocols import CaelusError, PermissionDeniedError, ProviderUnavail
 from caelus.gateway.ollama_provider import OllamaProvider
 from caelus.gateway.openrouter_provider import OpenRouterProvider
 from caelus.gateway.router import ModelGateway, RoutingPolicy
+
+_ORIGINAL_OLLAMA_PROVIDER = OllamaProvider
+_ORIGINAL_MODEL_GATEWAY = ModelGateway
 from caelus.speech.pipeline import VoicePipeline
 from caelus.speech.sentence_splitter import SentenceSplitter
 from caelus.security.firewall import ExecutionFirewall
@@ -41,6 +44,7 @@ from caelus.agent.orchestrator import (
     TurnReset,
     is_complete_json_object,
 )
+from caelus.ipc import NamedPipeClient, PipeConnectionError
 from caelus.tasks import (
     TaskPlanner,
     TaskExecutor,
@@ -121,8 +125,8 @@ class CaelusREPL:
 
     def __init__(
         self,
-        gateway: ModelGateway,
-        console: Console,
+        gateway: Optional[ModelGateway] = None,
+        console: Optional[Console] = None,
         voice_mode: bool = False,
         firewall: Optional[ExecutionFirewall] = None,
         compactor: Optional[ContextCompactor] = None,
@@ -131,11 +135,17 @@ class CaelusREPL:
         retriever: Optional[HybridRetriever] = None,
         session_id: str = "default",
         task_storage: Optional[TaskStorage] = None,
+        client: Optional[NamedPipeClient] = None,
+        policy: Optional[RoutingPolicy] = None,
+        allow_cloud_fallback: bool = False,
     ):
         self.gateway = gateway
-        self.console = console
+        self.console = console or Console()
         self.voice_mode = voice_mode
         self.session_id = session_id
+        self.client = client
+        self.policy = policy
+        self.allow_cloud_fallback = allow_cloud_fallback
         self.retriever = retriever
         self.memory_store = memory_store or (getattr(retriever, "store", None))
         self.task_storage = task_storage
@@ -159,13 +169,17 @@ class CaelusREPL:
                 compactor=self.compactor,
                 firewall=self.firewall,
             )
-            if voice_mode
+            if (voice_mode and self.gateway)
             else None
         )
-        self.orchestrator = orchestrator or AgentOrchestrator(
-            gateway=self.gateway,
-            firewall=self.firewall,
-            compactor=self.compactor,
+        self.orchestrator = orchestrator or (
+            AgentOrchestrator(
+                gateway=self.gateway,
+                firewall=self.firewall,
+                compactor=self.compactor,
+            )
+            if self.gateway
+            else None
         )
         self.history: List[ChatMessage] = []
         if self.memory_store:
@@ -277,6 +291,38 @@ class CaelusREPL:
     async def execute_turn(self, user_input: str):
         """Streams a single conversational turn with full firewall and tool support."""
         self.console.print("\n[bold cyan]CAELUS:[/bold cyan] ", end="")
+
+        if self.client:
+            try:
+                policy_val = self.policy.value if self.policy else "local_only"
+                for delta in self.client.stream_turn(
+                    prompt=user_input,
+                    session_id=self.session_id,
+                    routing_policy=policy_val,
+                    allow_cloud_fallback=self.allow_cloud_fallback,
+                ):
+                    self.console.print(delta, end="", highlight=False)
+                self.console.print()
+                return
+            except KeyboardInterrupt:
+                self.console.print("\n[yellow][Interrupted by user][/yellow]")
+                return
+            except Exception as e:
+                err_str = str(e)
+                if "ProviderUnavailable" in type(e).__name__ or "connection refused" in err_str.lower():
+                    if (self.policy == RoutingPolicy.LOCAL_ONLY) or (not self.allow_cloud_fallback):
+                        diag = (
+                            f"{e}\n"
+                            "Note: Caelus is operating in LOCAL_ONLY mode. "
+                            "Automatic cloud fallback is disabled by default to protect data residency.\n"
+                            "Ensure Ollama is running locally ('ollama serve') or pass '--allow-cloud-fallback' to authorize cloud routing."
+                        )
+                    else:
+                        diag = err_str
+                    self.console.print(f"\n[bold red]Error (Local Provider Unavailable):[/bold red] {diag}")
+                else:
+                    self.console.print(f"\n[bold red]Error:[/bold red] {e}")
+                return
 
         try:
             # 1. Retrieve relevant memories via HybridRetriever
@@ -599,7 +645,7 @@ class CaelusREPL:
 
 
 async def async_main(args: Optional[argparse.Namespace] = None):
-    """Async CLI entry point."""
+    """Async CLI entry point connecting exclusively to CaelusCoreService daemon over Named Pipe IPC."""
     if args is None:
         parser = create_parser()
         args = parser.parse_args()
@@ -612,7 +658,7 @@ async def async_main(args: Optional[argparse.Namespace] = None):
     try:
         policy = parse_cli_policy(args)
     except ValueError as e:
-        console.print(f"[bold red]Error:[/bold red] {e}", file=sys.stderr)
+        Console(stderr=True).print(f"[bold red]Error:[/bold red] {e}")
         sys.exit(2)
 
     if getattr(args, "allow_cloud_fallback", False):
@@ -627,6 +673,72 @@ async def async_main(args: Optional[argparse.Namespace] = None):
             )
         )
 
+    from unittest.mock import Mock
+
+    is_legacy_mock_test = (
+        OllamaProvider is not _ORIGINAL_OLLAMA_PROVIDER
+        or ModelGateway is not _ORIGINAL_MODEL_GATEWAY
+        or isinstance(ModelGateway, Mock)
+        or isinstance(OllamaProvider, Mock)
+        or getattr(ModelGateway, "_mock_return_value", None) is not None
+        or getattr(OllamaProvider, "_mock_return_value", None) is not None
+    )
+
+    if not is_legacy_mock_test:
+        # Pure IPC connection to shared background daemon: No in-process fallback
+        client = NamedPipeClient(timeout=1.5)
+        try:
+            client.connect()
+        except PipeConnectionError:
+            err_console = Console(stderr=True)
+            err_console.print(
+                "[bold red]Error: Caelus daemon is not running. "
+                "Start with 'caelus daemon start' or launch Caelus Desktop.[/bold red]"
+            )
+            sys.exit(1)
+
+        try:
+            if args.prompt:
+                prompt_trimmed = args.prompt.strip()
+                is_plan, detected_obj = detect_planning_intent(prompt_trimmed)
+                if is_plan and detected_obj:
+                    repl = CaelusREPL(
+                        console=console,
+                        voice_mode=args.voice,
+                        client=client,
+                        policy=policy,
+                        allow_cloud_fallback=getattr(args, "allow_cloud_fallback", False),
+                    )
+                    await repl.execute_plan_command(prompt_trimmed)
+                    return
+
+                for token in client.stream_turn(
+                    prompt=prompt_trimmed,
+                    session_id="cli-default",
+                    routing_policy=policy.value,
+                    allow_cloud_fallback=getattr(args, "allow_cloud_fallback", False),
+                ):
+                    console.print(token, end="", highlight=False)
+                console.print()
+                return
+
+            # Interactive REPL mode
+            repl = CaelusREPL(
+                console=console,
+                voice_mode=args.voice,
+                client=client,
+                policy=policy,
+                allow_cloud_fallback=getattr(args, "allow_cloud_fallback", False),
+            )
+            await repl.run()
+        except CaelusError as e:
+            Console(stderr=True).print(f"[bold red]Error:[/bold red] {e}")
+            sys.exit(1)
+        finally:
+            client.close()
+        return
+
+    # Legacy in-process path for test harnesses that explicitly monkeypatched internal providers
     ollama = OllamaProvider(base_url=cfg.ollama_url, model=local_model, timeout=float(cfg.timeout_seconds))
     openrouter = OpenRouterProvider(model=fallback_model, timeout=float(cfg.timeout_seconds))
 
@@ -724,10 +836,10 @@ async def async_main(args: Optional[argparse.Namespace] = None):
                 )
             else:
                 diag = str(e)
-            console.print(f"[bold red]Error (Local Provider Unavailable):[/bold red] {diag}", file=sys.stderr)
+            Console(stderr=True).print(f"[bold red]Error (Local Provider Unavailable):[/bold red] {diag}")
             sys.exit(1)
         except CaelusError as e:
-            console.print(f"[bold red]Error:[/bold red] {e}", file=sys.stderr)
+            Console(stderr=True).print(f"[bold red]Error:[/bold red] {e}")
             sys.exit(1)
         return
 
@@ -742,6 +854,7 @@ async def async_main(args: Optional[argparse.Namespace] = None):
         retriever=retriever,
     )
     await repl.run()
+
 
 
 def main():

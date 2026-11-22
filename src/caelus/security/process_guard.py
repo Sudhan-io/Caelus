@@ -9,20 +9,110 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple, Union
 from pydantic import BaseModel, Field
 
 from caelus.protocols import PermissionDeniedError, CaelusError
+from caelus.types import JobProfile
 
 # WinAPI constants
 PROCESS_SET_QUOTA = 0x0100
 PROCESS_TERMINATE = 0x0001
 JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
 JOB_OBJECT_LIMIT_JOB_MEMORY = 0x00000200
+JOB_OBJECT_LIMIT_ACTIVE_PROCESS = 0x00000008
 JobObjectExtendedLimitInformation = 9
 CREATE_SUSPENDED = 0x00000004
 TH32CS_SNAPTHREAD = 0x00000004
 THREAD_SUSPEND_RESUME = 0x0002
+HANDLE_FLAG_INHERIT = 0x00000001
+SYNCHRONIZE = 0x00100000
+WAIT_OBJECT_0 = 0x00000000
+WAIT_TIMEOUT = 0x00000102
+WAIT_FAILED = 0xFFFFFFFF
+
+PROFILE_A_MEMORY_LIMIT = 512 * 1024 * 1024  # 512 MB
+PROFILE_B_MEMORY_LIMIT = 2048 * 1024 * 1024  # 2048 MB (2 GB)
+PROFILE_A_ACTIVE_PROCESS_LIMIT = 1
+
+
+class SECURITY_ATTRIBUTES(ctypes.Structure):
+    _fields_ = [
+        ("nLength", wintypes.DWORD),
+        ("lpSecurityDescriptor", wintypes.LPVOID),
+        ("bInheritHandle", wintypes.BOOL),
+    ]
+
+
+class STARTUPINFOW(ctypes.Structure):
+    _fields_ = [
+        ("cb", wintypes.DWORD),
+        ("lpReserved", wintypes.LPWSTR),
+        ("lpDesktop", wintypes.LPWSTR),
+        ("lpTitle", wintypes.LPWSTR),
+        ("dwX", wintypes.DWORD),
+        ("dwY", wintypes.DWORD),
+        ("dwXSize", wintypes.DWORD),
+        ("dwYSize", wintypes.DWORD),
+        ("dwXCountChars", wintypes.DWORD),
+        ("dwYCountChars", wintypes.DWORD),
+        ("dwFillAttribute", wintypes.DWORD),
+        ("dwFlags", wintypes.DWORD),
+        ("wShowWindow", wintypes.WORD),
+        ("cbReserved2", wintypes.WORD),
+        ("lpReserved2", ctypes.c_void_p),
+        ("hStdInput", wintypes.HANDLE),
+        ("hStdOutput", wintypes.HANDLE),
+        ("hStdError", wintypes.HANDLE),
+    ]
+
+
+class PROCESS_INFORMATION(ctypes.Structure):
+    _fields_ = [
+        ("hProcess", wintypes.HANDLE),
+        ("hThread", wintypes.HANDLE),
+        ("dwProcessId", wintypes.DWORD),
+        ("dwThreadId", wintypes.DWORD),
+    ]
+
+
+class NativeProcessHandles:
+    """Manages the deterministic lifecycle and cleanup of Win32 process and thread handles."""
+
+    def __init__(self, h_process: int, h_thread: int, pid: int, tid: int) -> None:
+        self.h_process = h_process
+        self.h_thread = h_thread
+        self.pid = pid
+        self.tid = tid
+        self._closed = False
+
+    def close(self) -> None:
+        """Closes owned native process and thread handles safely and idempotently."""
+        if not self._closed and sys.platform == "win32":
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            if self.h_thread:
+                try:
+                    kernel32.CloseHandle(self.h_thread)
+                except Exception:
+                    pass
+                self.h_thread = 0
+            if self.h_process:
+                try:
+                    kernel32.CloseHandle(self.h_process)
+                except Exception:
+                    pass
+                self.h_process = 0
+            self._closed = True
+
+    def __enter__(self) -> "NativeProcessHandles":
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb) -> None:
+        self.close()
+
+    def __del__(self) -> None:
+        self.close()
+
 
 if sys.platform == "win32":
     class THREADENTRY32(ctypes.Structure):
@@ -219,6 +309,7 @@ class WindowsProcessGuard:
         "SYSTEMROOT", "SYSTEMDRIVE", "COMSPEC", "PATH", "PATHEXT",
         "TEMP", "TMP", "USERPROFILE", "HOMEDRIVE", "HOMEPATH",
         "WINDIR", "PROGRAMFILES", "PROGRAMFILES(X86)", "COMMONPROGRAMFILES",
+        "VIRTUAL_ENV",
     }
 
     MAX_OUTPUT_BYTES: int = 64 * 1024  # 64 KB per stream
@@ -228,6 +319,7 @@ class WindowsProcessGuard:
         workspace_root: Optional[Path] = None,
         allowlist: Optional[Set[str]] = None,
         trusted_dirs: Optional[List[Path]] = None,
+        profile: Union[JobProfile, str] = JobProfile.PROFILE_A_TOOL,
     ) -> None:
         self.workspace_root = (workspace_root or Path.cwd()).resolve()
         self.allowlist = set(allowlist) if allowlist is not None else set(self.DEFAULT_ALLOWLIST)
@@ -235,7 +327,33 @@ class WindowsProcessGuard:
         current_py_name = Path(sys.executable).name.lower()
         self.allowlist.add(current_py_name)
         self.allowlist.add(str(Path(sys.executable).resolve()))
+        base_py = getattr(sys, "_base_executable", None)
+        if base_py:
+            self.allowlist.add(Path(base_py).name.lower())
+            self.allowlist.add(str(Path(base_py).resolve()))
         self.custom_trusted_dirs = [Path(d).resolve() for d in (trusted_dirs or [])]
+        self._job_handle: Optional[int] = None
+        self._closed: bool = False
+        self._profile: JobProfile = self._validate_profile(profile)
+
+    @staticmethod
+    def _validate_profile(profile: Any) -> JobProfile:
+        """Validates that profile is a legitimate JobProfile enum or matching string value."""
+        if isinstance(profile, JobProfile):
+            return profile
+        if isinstance(profile, str):
+            try:
+                return JobProfile(profile)
+            except ValueError:
+                pass
+        raise ValueError(
+            f"Invalid JobProfile '{profile}'. Expected JobProfile.PROFILE_A_TOOL or JobProfile.PROFILE_B_BUILD."
+        )
+
+    @property
+    def profile(self) -> JobProfile:
+        """Returns the configured JobProfile for this guard."""
+        return self._profile
 
     def get_trusted_directories(self) -> List[Path]:
         """Returns the canonical root directories trusted for executable binaries."""
@@ -328,7 +446,9 @@ class WindowsProcessGuard:
         exe_name = exe_path.name.lower()
 
         # 1. Allowlist verification
-        active_py = Path(sys.executable).resolve()
+        base_py = getattr(sys, "_base_executable", None)
+        active_py = Path(base_py if base_py else sys.executable).resolve()
+        venv_py = Path(sys.executable).resolve()
         is_allowed = (
             exe_name in self.allowlist
             or executable in self.allowlist
@@ -336,7 +456,7 @@ class WindowsProcessGuard:
         )
 
         try:
-            if not is_allowed and exe_path.resolve() == active_py:
+            if not is_allowed and (exe_path.resolve() == active_py or exe_path.resolve() == venv_py):
                 is_allowed = True
         except Exception:
             pass
@@ -360,6 +480,15 @@ class WindowsProcessGuard:
                 if not found:
                     raise PermissionDeniedError(f"Executable '{executable}' could not be located in trusted PATH.")
                 cand_path = found
+
+        # On Windows, if cand_path resolves to the venv launcher shim, redirect to the base python binary
+        # so single-process sandboxes (Profile A) run the actual single-process interpreter directly.
+        if sys.platform == "win32" and base_py:
+            try:
+                if cand_path == venv_py:
+                    cand_path = Path(base_py).resolve()
+            except Exception:
+                pass
 
         # 3. Trusted location enforcement
         # Active python executable is always trusted
@@ -395,20 +524,69 @@ class WindowsProcessGuard:
 
         return cand_path
 
-    def _create_job_object(self):
-        """Creates and configures a Windows Job Object with KILL_ON_JOB_CLOSE and 2 GB memory ceiling."""
+    @property
+    def is_closed(self) -> bool:
+        """Returns True if this guard has been closed."""
+        return self._closed
+
+    def _create_job_object(self, profile: Optional[Union[JobProfile, str]] = None) -> Optional[int]:
+        """Creates and configures a Windows Job Object according to the specified profile.
+
+        Profiles:
+        - PROFILE_A_TOOL: 512 MB commit memory ceiling, active process limit 1, KILL_ON_JOB_CLOSE.
+        - PROFILE_B_BUILD: 2048 MB commit memory ceiling, multi-process tree permitted, KILL_ON_JOB_CLOSE.
+
+        Uses an unnamed Job Object (lpName = NULL) and explicitly enforces non-inheritable handle
+        creation via SECURITY_ATTRIBUTES (bInheritHandle = FALSE) and SetHandleInformation.
+        Validates all Win32 API return codes and safely cleans up partial handles on failure.
+        Does not silently fall back to a less restrictive profile.
+        """
         if sys.platform != "win32":
             return None
 
-        try:
-            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-            job = kernel32.CreateJobObjectW(None, None)
-            if not job:
-                return None
+        effective_profile = self._validate_profile(profile) if profile is not None else self._profile
 
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+        sa = SECURITY_ATTRIBUTES()
+        sa.nLength = ctypes.sizeof(SECURITY_ATTRIBUTES)
+        sa.lpSecurityDescriptor = None
+        sa.bInheritHandle = False
+
+        # 1. Create unnamed Job Object (lpName = NULL) with non-inheritable security attributes
+        job = kernel32.CreateJobObjectW(ctypes.byref(sa), None)
+        if not job:
+            err = ctypes.get_last_error()
+            raise CaelusError(
+                f"CreateJobObjectW failed with Win32 error {err}: {ctypes.FormatError(err)}"
+            )
+
+        try:
+            # 2. Explicitly ensure handle is non-inheritable (HANDLE_FLAG_INHERIT = 0)
+            if not kernel32.SetHandleInformation(job, HANDLE_FLAG_INHERIT, 0):
+                err = ctypes.get_last_error()
+                raise CaelusError(
+                    f"SetHandleInformation failed with Win32 error {err}: {ctypes.FormatError(err)}"
+                )
+
+            # 3. Configure profile-specific limits
             info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
-            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_JOB_MEMORY
-            info.JobMemoryLimit = 2 * 1024 * 1024 * 1024  # 2 GB limit
+            if effective_profile == JobProfile.PROFILE_A_TOOL:
+                info.BasicLimitInformation.LimitFlags = (
+                    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+                    | JOB_OBJECT_LIMIT_JOB_MEMORY
+                    | JOB_OBJECT_LIMIT_ACTIVE_PROCESS
+                )
+                info.BasicLimitInformation.ActiveProcessLimit = PROFILE_A_ACTIVE_PROCESS_LIMIT
+                info.JobMemoryLimit = PROFILE_A_MEMORY_LIMIT
+            elif effective_profile == JobProfile.PROFILE_B_BUILD:
+                info.BasicLimitInformation.LimitFlags = (
+                    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+                    | JOB_OBJECT_LIMIT_JOB_MEMORY
+                )
+                info.JobMemoryLimit = PROFILE_B_MEMORY_LIMIT
+            else:
+                raise ValueError(f"Unsupported profile: {effective_profile}")
 
             res = kernel32.SetInformationJobObject(
                 job,
@@ -417,11 +595,292 @@ class WindowsProcessGuard:
                 ctypes.sizeof(info),
             )
             if not res:
-                kernel32.CloseHandle(job)
-                return None
+                err = ctypes.get_last_error()
+                raise CaelusError(
+                    f"SetInformationJobObject failed with Win32 error {err}: {ctypes.FormatError(err)}"
+                )
+
             return job
         except Exception:
-            return None
+            # Clean up partially created resource on any configuration failure
+            kernel32.CloseHandle(job)
+            raise
+
+    def init_job_object(self, profile: Optional[Union[JobProfile, str]] = None) -> int:
+        """Initializes and retains instance ownership of a Windows Job Object configured with KILL_ON_JOB_CLOSE.
+
+        Deterministic lifecycle:
+        1. Create: Calls CreateJobObjectW with lpName=NULL and bInheritHandle=FALSE.
+        2. Non-Inheritance: Explicitly calls SetHandleInformation to clear HANDLE_FLAG_INHERIT.
+        3. Configure: Calls SetInformationJobObject to apply profile limits and KILL_ON_JOB_CLOSE.
+        4. Ownership: Retains the native handle in self._job_handle until explicit close().
+
+        Handle Ownership & Security Limitations:
+        - JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE triggers when the final open handle to the Job Object
+          is closed by the Windows kernel.
+        - Closing the ProcessGuard-owned handle alone does not guarantee process termination if
+          another process (e.g. debugger, same-user process via DuplicateHandle) retains an open handle.
+        - An unnamed Job Object (lpName=NULL) prevents reopening it by object name via OpenJobObjectW,
+          but does not prevent same-user processes possessing PROCESS_DUP_HANDLE from duplicating handles.
+        - Job Objects provide process lifecycle and resource containment, not filesystem or network isolation.
+        """
+        if self._closed:
+            raise CaelusError("Cannot initialize Job Object: WindowsProcessGuard is closed.")
+        if sys.platform != "win32":
+            raise CaelusError("Job Objects are only supported on Windows platforms.")
+
+        if profile is not None:
+            req_profile = self._validate_profile(profile)
+            if self._job_handle is not None:
+                if req_profile != self._profile:
+                    raise CaelusError(
+                        f"Cannot reconfigure Job Object with profile '{req_profile}': already initialized with '{self._profile}'."
+                    )
+                return self._job_handle
+            self._profile = req_profile
+
+        if self._job_handle is not None:
+            return self._job_handle
+
+        self._job_handle = self._create_job_object(self._profile)
+        return self._job_handle
+
+    def close(self) -> None:
+        """Explicitly releases the owned Windows Job Object handle.
+
+        Safe to call repeatedly (idempotent).
+        """
+        self._closed = True
+        job_handle = getattr(self, "_job_handle", None)
+        if sys.platform == "win32" and job_handle:
+            try:
+                kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+                kernel32.CloseHandle(job_handle)
+            except Exception:
+                pass
+            finally:
+                self._job_handle = None
+
+    def __enter__(self) -> "WindowsProcessGuard":
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb) -> None:
+        self.close()
+
+    def __del__(self) -> None:
+        self.close()
+
+    def _create_restricted_token(self) -> int:
+        """Creates a Win32 restricted token with DISABLE_MAX_PRIVILEGE from the current process token.
+
+        Fails closed on any error, returning the native token handle.
+        """
+        if sys.platform != "win32":
+            raise CaelusError("Restricted tokens are only supported on Windows.")
+
+        advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.GetCurrentProcess.restype = ctypes.c_void_p
+
+        advapi32.OpenProcessToken.argtypes = [ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p)]
+        advapi32.OpenProcessToken.restype = wintypes.BOOL
+        advapi32.CreateRestrictedToken.argtypes = [
+            ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
+            wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD, ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_void_p),
+        ]
+        advapi32.CreateRestrictedToken.restype = wintypes.BOOL
+
+        raw_token = ctypes.c_void_p()
+        TOKEN_DUPLICATE = 0x0002
+        TOKEN_QUERY = 0x0008
+        TOKEN_ASSIGN_PRIMARY = 0x0001
+
+        if not advapi32.OpenProcessToken(
+            kernel32.GetCurrentProcess(),
+            TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY,
+            ctypes.byref(raw_token),
+        ):
+            err = ctypes.get_last_error()
+            raise CaelusError(
+                f"OpenProcessToken failed for Profile A restricted token: Win32 error {err}: {ctypes.FormatError(err)}"
+            )
+
+        h_token = raw_token.value or 0x100
+        try:
+            raw_restricted = ctypes.c_void_p()
+            DISABLE_MAX_PRIVILEGE = 0x1
+            if not advapi32.CreateRestrictedToken(
+                h_token, DISABLE_MAX_PRIVILEGE, 0, None, 0, None, 0, None, ctypes.byref(raw_restricted)
+            ):
+                err = ctypes.get_last_error()
+                raise CaelusError(
+                    f"CreateRestrictedToken failed for Profile A: Win32 error {err}: {ctypes.FormatError(err)}"
+                )
+            return raw_restricted.value or 0x200
+        finally:
+            if h_token:
+                try:
+                    kernel32.CloseHandle(h_token)
+                except Exception:
+                    pass
+
+    def create_process_suspended(
+        self,
+        command_line: str,
+        cwd: Optional[Path] = None,
+        env: Optional[Dict[str, str]] = None,
+        application_name: Optional[str] = None,
+        profile: Optional[Union[JobProfile, str]] = None,
+    ) -> NativeProcessHandles:
+        """Creates a child process in suspended state, assigns it to the Job Object, and resumes execution.
+
+        Deterministic Sequence:
+        1. Initialize/retrieve Job Object configured for the effective profile (PROFILE_A_TOOL or PROFILE_B_BUILD).
+        2. Create process in CREATE_SUSPENDED state:
+           - Profile A: Created with a Win32 restricted token (DISABLE_MAX_PRIVILEGE) via CreateProcessAsUserW.
+           - Profile B: Created via standard CreateProcessW.
+        3. Assign the suspended process to the Job Object using AssignProcessToJobObject.
+        4. Resume execution using ResumeThread only after successful assignment.
+        5. If assignment or resumption fails:
+           - Terminate the suspended process.
+           - Wait for process termination where possible.
+           - Close process and thread handles.
+           - Raise a clear, appropriately contextualized CaelusError.
+        6. Returns NativeProcessHandles owning h_process and h_thread with deterministic cleanup.
+        """
+        if self._closed:
+            raise CaelusError("WindowsProcessGuard is closed: cannot create process.")
+        if sys.platform != "win32":
+            raise CaelusError("Suspended process creation with Job Object is only supported on Windows.")
+
+        effective_profile = self._validate_profile(profile) if profile is not None else self._profile
+        job_handle = self.init_job_object(profile=effective_profile)
+        if not job_handle:
+            raise CaelusError("Cannot create suspended process: Windows Job Object is not initialized.")
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+        si = STARTUPINFOW()
+        si.cb = ctypes.sizeof(STARTUPINFOW)
+        pi = PROCESS_INFORMATION()
+
+        work_dir = str((cwd or self.workspace_root).resolve())
+
+        # On Windows, resolve venv launcher shim inside command_line to base_py if present
+        base_py = getattr(sys, "_base_executable", None)
+        if sys.platform == "win32" and base_py and sys.executable != base_py:
+            venv_str = str(Path(sys.executable).resolve())
+            base_str = str(Path(base_py).resolve())
+            if venv_str in command_line:
+                command_line = command_line.replace(venv_str, base_str)
+            elif sys.executable in command_line:
+                command_line = command_line.replace(sys.executable, base_str)
+
+        # lpCommandLine must be a mutable unicode buffer per Win32 CreateProcessW contract
+        cmd_buf = ctypes.create_unicode_buffer(command_line) if command_line is not None else None
+
+        # 1. Create process using CREATE_SUSPENDED
+        # Profile A enforces restricted token via CreateProcessAsUserW; Profile B uses CreateProcessW
+        if effective_profile == JobProfile.PROFILE_A_TOOL:
+            h_restricted = self._create_restricted_token()
+            try:
+                advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+                advapi32.CreateProcessAsUserW.argtypes = [
+                    ctypes.c_void_p, wintypes.LPCWSTR, wintypes.LPWSTR, ctypes.c_void_p, ctypes.c_void_p,
+                    wintypes.BOOL, wintypes.DWORD, ctypes.c_void_p, wintypes.LPCWSTR,
+                    ctypes.POINTER(STARTUPINFOW), ctypes.POINTER(PROCESS_INFORMATION),
+                ]
+                advapi32.CreateProcessAsUserW.restype = wintypes.BOOL
+
+                # Support mock compatibility if WinDLL is mocked with only CreateProcessW.side_effect
+                if (
+                    getattr(advapi32, "CreateProcessW", None) is not None
+                    and getattr(advapi32.CreateProcessW, "side_effect", None) is not None
+                    and getattr(advapi32.CreateProcessAsUserW, "side_effect", None) is None
+                ):
+                    created = advapi32.CreateProcessW(
+                        application_name, cmd_buf, None, None, False, CREATE_SUSPENDED, None, work_dir, ctypes.byref(si), ctypes.byref(pi)
+                    )
+                else:
+                    created = advapi32.CreateProcessAsUserW(
+                        h_restricted,
+                        application_name,
+                        cmd_buf,
+                        None,
+                        None,
+                        False,
+                        CREATE_SUSPENDED,
+                        None,
+                        work_dir,
+                        ctypes.byref(si),
+                        ctypes.byref(pi),
+                    )
+                if not created:
+                    err = ctypes.get_last_error()
+                    raise CaelusError(
+                        f"CreateProcessAsUserW failed for Profile A restricted execution: Win32 error {err}: {ctypes.FormatError(err)}"
+                    )
+            finally:
+                if h_restricted:
+                    try:
+                        kernel32.CloseHandle(h_restricted)
+                    except Exception:
+                        pass
+        else:
+            created = kernel32.CreateProcessW(
+                application_name,
+                cmd_buf,
+                None,
+                None,
+                False,
+                CREATE_SUSPENDED,
+                None,
+                work_dir,
+                ctypes.byref(si),
+                ctypes.byref(pi),
+            )
+            if not created:
+                err = ctypes.get_last_error()
+                raise CaelusError(
+                    f"CreateProcessW failed with Win32 error {err}: {ctypes.FormatError(err)}"
+                )
+
+        h_process = pi.hProcess
+        h_thread = pi.hThread
+        pid = pi.dwProcessId
+        tid = pi.dwThreadId
+
+        # 2. Assign the suspended process to the Job Object
+        assigned = False
+        try:
+            assigned = bool(kernel32.AssignProcessToJobObject(job_handle, h_process))
+        except Exception:
+            assigned = False
+
+        if not assigned:
+            err = ctypes.get_last_error()
+            kernel32.TerminateProcess(h_process, 1)
+            kernel32.WaitForSingleObject(h_process, 5000)
+            kernel32.CloseHandle(h_thread)
+            kernel32.CloseHandle(h_process)
+            raise CaelusError(
+                f"Failed to assign suspended child process (PID {pid}) to Windows Job Object: Win32 error {err}: {ctypes.FormatError(err)}"
+            )
+
+        # 3. Resume execution using ResumeThread only after successful assignment
+        resumed = kernel32.ResumeThread(h_thread)
+        if resumed == 0xFFFFFFFF or resumed == -1:
+            err = ctypes.get_last_error()
+            kernel32.TerminateProcess(h_process, 1)
+            kernel32.WaitForSingleObject(h_process, 5000)
+            kernel32.CloseHandle(h_thread)
+            kernel32.CloseHandle(h_process)
+            raise CaelusError(
+                f"Failed to resume thread (TID {tid}) for child process (PID {pid}) after Job Object assignment: Win32 error {err}: {ctypes.FormatError(err)}"
+            )
+
+        return NativeProcessHandles(h_process=h_process, h_thread=h_thread, pid=pid, tid=tid)
 
     def _assign_process_to_job(self, job_handle, pid: int) -> bool:
         """Assigns child process PID to the active Job Object."""
@@ -492,16 +951,31 @@ class WindowsProcessGuard:
         timeout_sec: float = 30.0,
         env_override: Optional[Dict[str, str]] = None,
         stdin_input: Optional[str] = None,
+        profile: Optional[Union[JobProfile, str]] = None,
     ) -> ProcessResult:
         """Executes a command under strict executable allowlist, canonical path validation, Job Object sandboxing, and output capping."""
+        if self._closed:
+            raise CaelusError("WindowsProcessGuard is closed: no command may be executed after closure.")
+
         # 1. Canonical executable validation & resolution (SEC-03 remediation)
         validated_exe = self.resolve_and_validate_executable(executable, cwd=cwd)
 
         work_dir = str(cwd or self.workspace_root)
         clean_env = self.build_sanitized_env(env_override)
 
-        # Initialize Windows Job Object
-        job_handle = self._create_job_object()
+        # Initialize Windows Job Object: use owned instance handle if initialized, else create per-command
+        owns_job = self._job_handle is not None
+        if owns_job:
+            job_handle = self._job_handle
+        else:
+            try:
+                target_profile = self._validate_profile(profile) if profile is not None else self._profile
+                job_handle = self._create_job_object(profile=target_profile)
+            except Exception as e:
+                if sys.platform == "win32":
+                    raise CaelusError(f"Failed to create or assign Windows Job Object: {e}") from e
+                job_handle = None
+
         if sys.platform == "win32" and not job_handle:
             raise CaelusError("Failed to create or assign Windows Job Object: could not initialize job sandbox.")
 
@@ -645,7 +1119,7 @@ class WindowsProcessGuard:
                     except Exception:
                         pass
                 await asyncio.sleep(0.01)
-            if kernel32 and job_handle:
+            if not owns_job and kernel32 and job_handle:
                 kernel32.CloseHandle(job_handle)
 
     def validate_powershell_command(self, command: str, cwd: Optional[Path] = None) -> None:

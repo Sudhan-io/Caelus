@@ -470,7 +470,8 @@ def test_process_guard_job_object_constants_and_memory_ceiling(process_guard):
     assert expected_limit_bytes == 2147483648
 
     if sys.platform == "win32":
-        job = process_guard._create_job_object()
+        from caelus.types import JobProfile
+        job = process_guard._create_job_object(JobProfile.PROFILE_B_BUILD)
         assert job is not None
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
         try:
@@ -489,6 +490,747 @@ def test_process_guard_job_object_constants_and_memory_ceiling(process_guard):
             assert info.JobMemoryLimit == 2147483648
         finally:
             kernel32.CloseHandle(job)
+
+
+def test_job_object_creation_uses_unnamed_object(monkeypatch, process_guard):
+    """WP-M1-03 Task 1 Unit Test 1: Verifies Job Object creation uses an unnamed object (lpName=NULL)."""
+    from unittest.mock import MagicMock
+    import ctypes
+
+    created_names = []
+
+    mock_kernel32 = MagicMock()
+    mock_kernel32.CreateJobObjectW.side_effect = lambda sa, name: created_names.append(name) or 1001
+    mock_kernel32.SetHandleInformation.return_value = 1
+    mock_kernel32.SetInformationJobObject.return_value = 1
+    mock_kernel32.CloseHandle.return_value = 1
+
+    monkeypatch.setattr(ctypes, "WinDLL", lambda name, use_last_error=True: mock_kernel32)
+    monkeypatch.setattr(sys, "platform", "win32")
+
+    job = process_guard._create_job_object()
+    assert job == 1001
+    assert len(created_names) == 1
+    assert created_names[0] is None, f"Expected lpName=None, got {created_names[0]}"
+
+
+def test_job_object_handle_created_non_inheritable(monkeypatch, process_guard):
+    """WP-M1-03 Task 1 Unit Test 2: Verifies handle is created non-inheritable (bInheritHandle=FALSE & SetHandleInformation)."""
+    from unittest.mock import MagicMock
+    import ctypes
+    from caelus.security.process_guard import SECURITY_ATTRIBUTES, HANDLE_FLAG_INHERIT
+
+    created_inherit_flags = []
+    set_handle_info_calls = []
+
+    mock_kernel32 = MagicMock()
+
+    def mock_create_job(lp_sa, lp_name):
+        if lp_sa:
+            sa_val = ctypes.cast(lp_sa, ctypes.POINTER(SECURITY_ATTRIBUTES)).contents
+            created_inherit_flags.append(sa_val.bInheritHandle)
+        return 1002
+
+    def mock_set_handle_info(h, mask, flags):
+        set_handle_info_calls.append((h, mask, flags))
+        return 1
+
+    mock_kernel32.CreateJobObjectW.side_effect = mock_create_job
+    mock_kernel32.SetHandleInformation.side_effect = mock_set_handle_info
+    mock_kernel32.SetInformationJobObject.return_value = 1
+    mock_kernel32.CloseHandle.return_value = 1
+
+    monkeypatch.setattr(ctypes, "WinDLL", lambda name, use_last_error=True: mock_kernel32)
+    monkeypatch.setattr(sys, "platform", "win32")
+
+    job = process_guard._create_job_object()
+    assert job == 1002
+    # Verify SECURITY_ATTRIBUTES.bInheritHandle == False (0)
+    assert len(created_inherit_flags) == 1
+    assert created_inherit_flags[0] == 0 or created_inherit_flags[0] is False
+    # Verify SetHandleInformation explicitly cleared HANDLE_FLAG_INHERIT
+    assert (1002, HANDLE_FLAG_INHERIT, 0) in set_handle_info_calls
+
+
+def test_job_object_kill_on_job_close_configured(monkeypatch, process_guard):
+    """WP-M1-03 Task 1 Unit Test 3: Verifies kill-on-job-close configuration is applied."""
+    from unittest.mock import MagicMock
+    import ctypes
+    from caelus.security.process_guard import (
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JobObjectExtendedLimitInformation,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    )
+
+    limit_flags_captured = []
+
+    mock_kernel32 = MagicMock()
+    mock_kernel32.CreateJobObjectW.return_value = 1003
+    mock_kernel32.SetHandleInformation.return_value = 1
+
+    def mock_set_info(job, info_class, ptr_info, size):
+        assert info_class == JobObjectExtendedLimitInformation
+        info_val = ctypes.cast(ptr_info, ctypes.POINTER(JOBOBJECT_EXTENDED_LIMIT_INFORMATION)).contents
+        limit_flags_captured.append(info_val.BasicLimitInformation.LimitFlags)
+        return 1
+
+    mock_kernel32.SetInformationJobObject.side_effect = mock_set_info
+    mock_kernel32.CloseHandle.return_value = 1
+
+    monkeypatch.setattr(ctypes, "WinDLL", lambda name, use_last_error=True: mock_kernel32)
+    monkeypatch.setattr(sys, "platform", "win32")
+
+    job = process_guard._create_job_object()
+    assert job == 1003
+    assert len(limit_flags_captured) == 1
+    assert bool(limit_flags_captured[0] & JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)
+
+
+def test_job_object_win32_api_failures_handled(monkeypatch, process_guard):
+    """WP-M1-03 Task 1 Unit Test 4: Verifies Win32 API failures are caught and report meaningful error codes."""
+    from unittest.mock import MagicMock
+    import ctypes
+
+    # Case A: CreateJobObjectW fails
+    mock_kernel32 = MagicMock()
+    mock_kernel32.CreateJobObjectW.return_value = 0
+    monkeypatch.setattr(ctypes, "WinDLL", lambda name, use_last_error=True: mock_kernel32)
+    monkeypatch.setattr(ctypes, "get_last_error", lambda: 5)  # ERROR_ACCESS_DENIED
+    monkeypatch.setattr(sys, "platform", "win32")
+
+    with pytest.raises(CaelusError, match="CreateJobObjectW failed with Win32 error 5"):
+        process_guard._create_job_object()
+
+    # Case B: SetHandleInformation fails
+    mock_kernel32.CreateJobObjectW.return_value = 1004
+    mock_kernel32.SetHandleInformation.return_value = 0
+    mock_kernel32.CloseHandle.return_value = 1
+    monkeypatch.setattr(ctypes, "get_last_error", lambda: 6)  # ERROR_INVALID_HANDLE
+
+    with pytest.raises(CaelusError, match="SetHandleInformation failed with Win32 error 6"):
+        process_guard._create_job_object()
+
+    # Case C: SetInformationJobObject fails
+    mock_kernel32.SetHandleInformation.return_value = 1
+    mock_kernel32.SetInformationJobObject.return_value = 0
+    monkeypatch.setattr(ctypes, "get_last_error", lambda: 87)  # ERROR_INVALID_PARAMETER
+
+    with pytest.raises(CaelusError, match="SetInformationJobObject failed with Win32 error 87"):
+        process_guard._create_job_object()
+
+
+def test_job_object_failed_init_does_not_leak_handles(monkeypatch, process_guard):
+    """WP-M1-03 Task 1 Unit Test 5: Verifies failed initialization does not leak partially created handles."""
+    from unittest.mock import MagicMock
+    import ctypes
+
+    closed_handles = []
+
+    mock_kernel32 = MagicMock()
+    mock_kernel32.CreateJobObjectW.return_value = 1005
+    mock_kernel32.SetHandleInformation.return_value = 1
+    mock_kernel32.SetInformationJobObject.return_value = 0  # Fail configuration
+    mock_kernel32.CloseHandle.side_effect = lambda h: closed_handles.append(h) or 1
+
+    monkeypatch.setattr(ctypes, "WinDLL", lambda name, use_last_error=True: mock_kernel32)
+    monkeypatch.setattr(ctypes, "get_last_error", lambda: 87)
+    monkeypatch.setattr(sys, "platform", "win32")
+
+    with pytest.raises(CaelusError):
+        process_guard._create_job_object()
+
+    assert closed_handles == [1005], f"Expected handle 1005 to be closed, got {closed_handles}"
+
+
+def test_job_object_explicit_close_releases_owned_handle(monkeypatch, process_guard):
+    """WP-M1-03 Task 1 Unit Test 6: Verifies explicit close() releases the owned handle and clears ownership."""
+    from unittest.mock import MagicMock
+    import ctypes
+
+    closed_handles = []
+
+    mock_kernel32 = MagicMock()
+    mock_kernel32.CreateJobObjectW.return_value = 1006
+    mock_kernel32.SetHandleInformation.return_value = 1
+    mock_kernel32.SetInformationJobObject.return_value = 1
+    mock_kernel32.CloseHandle.side_effect = lambda h: closed_handles.append(h) or 1
+
+    monkeypatch.setattr(ctypes, "WinDLL", lambda name, use_last_error=True: mock_kernel32)
+    monkeypatch.setattr(sys, "platform", "win32")
+
+    handle = process_guard.init_job_object()
+    assert handle == 1006
+    assert process_guard._job_handle == 1006
+    assert not process_guard.is_closed
+
+    process_guard.close()
+    assert process_guard._job_handle is None
+    assert process_guard.is_closed
+    assert closed_handles == [1006]
+
+
+def test_job_object_repeated_close_is_safe(monkeypatch, process_guard):
+    """WP-M1-03 Task 1 Unit Test 7: Verifies repeated close() calls are idempotent and safe."""
+    from unittest.mock import MagicMock
+    import ctypes
+
+    closed_handles = []
+
+    mock_kernel32 = MagicMock()
+    mock_kernel32.CreateJobObjectW.return_value = 1007
+    mock_kernel32.SetHandleInformation.return_value = 1
+    mock_kernel32.SetInformationJobObject.return_value = 1
+    mock_kernel32.CloseHandle.side_effect = lambda h: closed_handles.append(h) or 1
+
+    monkeypatch.setattr(ctypes, "WinDLL", lambda name, use_last_error=True: mock_kernel32)
+    monkeypatch.setattr(sys, "platform", "win32")
+
+    process_guard.init_job_object()
+    process_guard.close()
+    process_guard.close()
+    process_guard.close()
+
+    assert closed_handles == [1007]
+    assert process_guard._job_handle is None
+    assert process_guard.is_closed
+
+
+@pytest.mark.asyncio
+async def test_job_object_no_invalid_handle_used_after_closure(process_guard):
+    """WP-M1-03 Task 1 Unit Test 8: Verifies no invalid handle or command execution is permitted after closure."""
+    process_guard.close()
+    assert process_guard.is_closed
+    assert process_guard._job_handle is None
+
+    # Cannot re-initialize after close
+    with pytest.raises(CaelusError, match="closed"):
+        process_guard.init_job_object()
+
+    # Cannot run command after close
+    with pytest.raises(CaelusError, match="closed"):
+        await process_guard.run_command(
+            executable=sys.executable,
+            args=["-c", "print(1)"],
+        )
+
+
+def test_create_process_suspended_uses_creation_flag(monkeypatch, process_guard):
+    """WP-M1-03 Task 2 Unit Test 1: Verifies CreateProcessW is called with CREATE_SUSPENDED."""
+    from unittest.mock import MagicMock
+    import ctypes
+    from caelus.security.process_guard import CREATE_SUSPENDED
+
+    creation_flags_passed = []
+
+    mock_kernel32 = MagicMock()
+    mock_kernel32.CreateJobObjectW.return_value = 2001
+    mock_kernel32.SetHandleInformation.return_value = 1
+    mock_kernel32.SetInformationJobObject.return_value = 1
+    mock_kernel32.AssignProcessToJobObject.return_value = 1
+    mock_kernel32.ResumeThread.return_value = 1
+    mock_kernel32.CloseHandle.return_value = 1
+
+    def mock_create_proc(app_name, cmd, p_sa, t_sa, inherit, flags, env, cwd, p_si, p_pi):
+        creation_flags_passed.append(flags)
+        pi_obj = getattr(p_pi, "_obj", getattr(p_pi, "contents", None))
+        if pi_obj:
+            pi_obj.hProcess = 5001
+            pi_obj.hThread = 5002
+            pi_obj.dwProcessId = 9001
+            pi_obj.dwThreadId = 9002
+        return 1
+
+    mock_kernel32.CreateProcessW.side_effect = mock_create_proc
+
+    monkeypatch.setattr(ctypes, "WinDLL", lambda name, use_last_error=True: mock_kernel32)
+    monkeypatch.setattr(sys, "platform", "win32")
+
+    handles = process_guard.create_process_suspended("fake.exe")
+    try:
+        assert len(creation_flags_passed) == 1
+        assert bool(creation_flags_passed[0] & CREATE_SUSPENDED)
+        assert handles.h_process == 5001
+        assert handles.h_thread == 5002
+        assert handles.pid == 9001
+        assert handles.tid == 9002
+    finally:
+        handles.close()
+
+
+def test_create_process_suspended_assignment_before_resume(monkeypatch, process_guard):
+    """WP-M1-03 Task 2 Unit Test 2: Verifies AssignProcessToJobObject is invoked BEFORE ResumeThread."""
+    from unittest.mock import MagicMock
+    import ctypes
+
+    call_order = []
+
+    mock_kernel32 = MagicMock()
+    mock_kernel32.CreateJobObjectW.return_value = 2002
+    mock_kernel32.SetHandleInformation.return_value = 1
+    mock_kernel32.SetInformationJobObject.return_value = 1
+
+    def mock_create_proc(app_name, cmd, p_sa, t_sa, inherit, flags, env, cwd, p_si, p_pi):
+        call_order.append("CreateProcessW")
+        pi_obj = getattr(p_pi, "_obj", getattr(p_pi, "contents", None))
+        if pi_obj:
+            pi_obj.hProcess = 5003
+            pi_obj.hThread = 5004
+            pi_obj.dwProcessId = 9003
+            pi_obj.dwThreadId = 9004
+        return 1
+
+    def mock_assign(job, proc):
+        call_order.append("AssignProcessToJobObject")
+        return 1
+
+    def mock_resume(thread):
+        call_order.append("ResumeThread")
+        return 1
+
+    mock_kernel32.CreateProcessW.side_effect = mock_create_proc
+    mock_kernel32.AssignProcessToJobObject.side_effect = mock_assign
+    mock_kernel32.ResumeThread.side_effect = mock_resume
+    mock_kernel32.CloseHandle.return_value = 1
+
+    monkeypatch.setattr(ctypes, "WinDLL", lambda name, use_last_error=True: mock_kernel32)
+    monkeypatch.setattr(sys, "platform", "win32")
+
+    handles = process_guard.create_process_suspended("fake.exe")
+    handles.close()
+
+    assert call_order == ["CreateProcessW", "AssignProcessToJobObject", "ResumeThread"]
+
+
+def test_create_process_suspended_assignment_failure_terminates_and_closes_handles(monkeypatch, process_guard):
+    """WP-M1-03 Task 2 Unit Test 3: Assignment failure terminates child, waits, closes handles, does NOT resume."""
+    from unittest.mock import MagicMock
+    import ctypes
+
+    closed_handles = []
+    actions = []
+
+    mock_kernel32 = MagicMock()
+    mock_kernel32.CreateJobObjectW.return_value = 2003
+    mock_kernel32.SetHandleInformation.return_value = 1
+    mock_kernel32.SetInformationJobObject.return_value = 1
+
+    def mock_create_proc(app_name, cmd, p_sa, t_sa, inherit, flags, env, cwd, p_si, p_pi):
+        actions.append("CreateProcessW")
+        pi_obj = getattr(p_pi, "_obj", getattr(p_pi, "contents", None))
+        if pi_obj:
+            pi_obj.hProcess = 5005
+            pi_obj.hThread = 5006
+            pi_obj.dwProcessId = 9005
+            pi_obj.dwThreadId = 9006
+        return 1
+
+    def mock_assign(job, proc):
+        actions.append("AssignProcessToJobObject")
+        return 0  # Fail assignment!
+
+    def mock_terminate(proc, code):
+        actions.append(f"TerminateProcess_{proc}_{code}")
+        return 1
+
+    def mock_wait(proc, ms):
+        actions.append(f"WaitForSingleObject_{proc}_{ms}")
+        return 0
+
+    def mock_close(h):
+        closed_handles.append(h)
+        return 1
+
+    mock_kernel32.CreateProcessW.side_effect = mock_create_proc
+    mock_kernel32.AssignProcessToJobObject.side_effect = mock_assign
+    mock_kernel32.TerminateProcess.side_effect = mock_terminate
+    mock_kernel32.WaitForSingleObject.side_effect = mock_wait
+    mock_kernel32.CloseHandle.side_effect = mock_close
+    monkeypatch.setattr(ctypes, "get_last_error", lambda: 5)  # ERROR_ACCESS_DENIED
+
+    monkeypatch.setattr(ctypes, "WinDLL", lambda name, use_last_error=True: mock_kernel32)
+    monkeypatch.setattr(sys, "platform", "win32")
+
+    with pytest.raises(CaelusError, match="Failed to assign suspended child process"):
+        process_guard.create_process_suspended("fake.exe")
+
+    # ResumeThread must NOT have been called
+    assert not mock_kernel32.ResumeThread.called
+    assert "TerminateProcess_5005_1" in actions
+    assert "WaitForSingleObject_5005_5000" in actions
+    # Both handles must be closed
+    assert 5006 in closed_handles  # hThread
+    assert 5005 in closed_handles  # hProcess
+
+
+def test_create_process_suspended_resume_failure_terminates_and_closes_handles(monkeypatch, process_guard):
+    """WP-M1-03 Task 2 Unit Test 4: Resume failure terminates child, waits, closes handles."""
+    from unittest.mock import MagicMock
+    import ctypes
+
+    closed_handles = []
+    actions = []
+
+    mock_kernel32 = MagicMock()
+    mock_kernel32.CreateJobObjectW.return_value = 2004
+    mock_kernel32.SetHandleInformation.return_value = 1
+    mock_kernel32.SetInformationJobObject.return_value = 1
+    mock_kernel32.AssignProcessToJobObject.return_value = 1
+
+    def mock_create_proc(app_name, cmd, p_sa, t_sa, inherit, flags, env, cwd, p_si, p_pi):
+        pi_obj = getattr(p_pi, "_obj", getattr(p_pi, "contents", None))
+        if pi_obj:
+            pi_obj.hProcess = 5007
+            pi_obj.hThread = 5008
+            pi_obj.dwProcessId = 9007
+            pi_obj.dwThreadId = 9008
+        return 1
+
+    def mock_resume(thread):
+        actions.append(f"ResumeThread_{thread}")
+        return 0xFFFFFFFF  # Fail resumption!
+
+    def mock_terminate(proc, code):
+        actions.append(f"TerminateProcess_{proc}_{code}")
+        return 1
+
+    def mock_wait(proc, ms):
+        actions.append(f"WaitForSingleObject_{proc}_{ms}")
+        return 0
+
+    def mock_close(h):
+        closed_handles.append(h)
+        return 1
+
+    mock_kernel32.CreateProcessW.side_effect = mock_create_proc
+    mock_kernel32.ResumeThread.side_effect = mock_resume
+    mock_kernel32.TerminateProcess.side_effect = mock_terminate
+    mock_kernel32.WaitForSingleObject.side_effect = mock_wait
+    mock_kernel32.CloseHandle.side_effect = mock_close
+    monkeypatch.setattr(ctypes, "get_last_error", lambda: 87)
+
+    monkeypatch.setattr(ctypes, "WinDLL", lambda name, use_last_error=True: mock_kernel32)
+    monkeypatch.setattr(sys, "platform", "win32")
+
+    with pytest.raises(CaelusError, match="Failed to resume thread"):
+        process_guard.create_process_suspended("fake.exe")
+
+    assert "ResumeThread_5008" in actions
+    assert "TerminateProcess_5007_1" in actions
+    assert "WaitForSingleObject_5007_5000" in actions
+    assert 5008 in closed_handles
+    assert 5007 in closed_handles
+
+
+def test_create_process_suspended_closed_guard_raises(process_guard):
+    """WP-M1-03 Task 2 Unit Test 5: Calling create_process_suspended on closed guard raises CaelusError."""
+    process_guard.close()
+    with pytest.raises(CaelusError, match="closed"):
+        process_guard.create_process_suspended("fake.exe")
+
+
+def test_native_process_handles_deterministic_cleanup(monkeypatch):
+    """WP-M1-03 Task 2 Unit Test 6: NativeProcessHandles closes both handles idempotently."""
+    from unittest.mock import MagicMock
+    import ctypes
+    from caelus.security.process_guard import NativeProcessHandles
+
+    closed_handles = []
+    mock_kernel32 = MagicMock()
+    mock_kernel32.CloseHandle.side_effect = lambda h: closed_handles.append(h) or 1
+
+    monkeypatch.setattr(ctypes, "WinDLL", lambda name, use_last_error=True: mock_kernel32)
+    monkeypatch.setattr(sys, "platform", "win32")
+
+    handles = NativeProcessHandles(h_process=7001, h_thread=7002, pid=1111, tid=2222)
+    assert handles.h_process == 7001
+    assert handles.h_thread == 7002
+
+    handles.close()
+    assert 7002 in closed_handles
+    assert 7001 in closed_handles
+    assert handles.h_process == 0
+    assert handles.h_thread == 0
+
+    # Repeated close is safe
+    handles.close()
+    assert len(closed_handles) == 2
+
+
+# =====================================================================
+# WP-M1-03 Task 3: Dual Execution Profile Configuration Unit Tests
+# =====================================================================
+
+def test_job_profile_enum_values():
+    """WP-M1-03 Task 3 Unit Test 1: Verifies JobProfile enum values."""
+    from caelus.types import JobProfile
+    assert JobProfile.PROFILE_A_TOOL.value == "PROFILE_A_TOOL"
+    assert JobProfile.PROFILE_B_BUILD.value == "PROFILE_B_BUILD"
+    assert JobProfile("PROFILE_A_TOOL") == JobProfile.PROFILE_A_TOOL
+    assert JobProfile("PROFILE_B_BUILD") == JobProfile.PROFILE_B_BUILD
+
+
+def test_job_profile_validation_rejects_invalid(process_guard):
+    """WP-M1-03 Task 3 Unit Test 2: Invalid profile specifications are rejected with ValueError."""
+    from caelus.types import JobProfile
+
+    # Valid profile inputs pass
+    assert process_guard._validate_profile(JobProfile.PROFILE_A_TOOL) == JobProfile.PROFILE_A_TOOL
+    assert process_guard._validate_profile("PROFILE_A_TOOL") == JobProfile.PROFILE_A_TOOL
+    assert process_guard._validate_profile(JobProfile.PROFILE_B_BUILD) == JobProfile.PROFILE_B_BUILD
+    assert process_guard._validate_profile("PROFILE_B_BUILD") == JobProfile.PROFILE_B_BUILD
+
+    # Invalid profile inputs raise ValueError
+    with pytest.raises(ValueError, match="Invalid JobProfile"):
+        process_guard._validate_profile("INVALID_PROFILE")
+
+    with pytest.raises(ValueError, match="Invalid JobProfile"):
+        process_guard._validate_profile(12345)
+
+    with pytest.raises(ValueError, match="Invalid JobProfile"):
+        process_guard._validate_profile(None)
+
+    # Initializing guard with invalid profile raises ValueError
+    with pytest.raises(ValueError, match="Invalid JobProfile"):
+        WindowsProcessGuard(profile="UNKNOWN_PROFILE")
+
+
+def test_profile_a_tool_job_object_configuration(monkeypatch, process_guard):
+    """WP-M1-03 Task 3 Unit Test 3: Profile A sets 512 MB, active process limit 1, and KILL_ON_JOB_CLOSE."""
+    from unittest.mock import MagicMock
+    import ctypes
+    from caelus.types import JobProfile
+    from caelus.security.process_guard import (
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOB_OBJECT_LIMIT_JOB_MEMORY,
+        JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
+        PROFILE_A_MEMORY_LIMIT,
+        PROFILE_A_ACTIVE_PROCESS_LIMIT,
+    )
+
+    mock_kernel32 = MagicMock()
+    mock_kernel32.CreateJobObjectW.return_value = 1001
+    mock_kernel32.SetHandleInformation.return_value = 1
+
+    captured_info = []
+
+    def mock_set_info(job, info_class, p_info, info_size):
+        obj = getattr(p_info, "_obj", getattr(p_info, "contents", None))
+        if obj:
+            captured_info.append({
+                "limit_flags": obj.BasicLimitInformation.LimitFlags,
+                "active_limit": obj.BasicLimitInformation.ActiveProcessLimit,
+                "memory_limit": obj.JobMemoryLimit,
+            })
+        return 1
+
+    mock_kernel32.SetInformationJobObject.side_effect = mock_set_info
+    monkeypatch.setattr(ctypes, "WinDLL", lambda name, use_last_error=True: mock_kernel32)
+    monkeypatch.setattr(sys, "platform", "win32")
+
+    job = process_guard._create_job_object(JobProfile.PROFILE_A_TOOL)
+    assert job == 1001
+    assert len(captured_info) == 1
+
+    cfg = captured_info[0]
+    # 1. Kill-on-close must be enabled
+    assert bool(cfg["limit_flags"] & JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)
+    # 2. Job commit memory limit must be enabled and set to 512 MB
+    assert bool(cfg["limit_flags"] & JOB_OBJECT_LIMIT_JOB_MEMORY)
+    assert cfg["memory_limit"] == PROFILE_A_MEMORY_LIMIT
+    assert cfg["memory_limit"] == 512 * 1024 * 1024
+    # 3. Active process limit must be enabled and set to 1
+    assert bool(cfg["limit_flags"] & JOB_OBJECT_LIMIT_ACTIVE_PROCESS)
+    assert cfg["active_limit"] == PROFILE_A_ACTIVE_PROCESS_LIMIT
+    assert cfg["active_limit"] == 1
+
+
+def test_profile_b_build_job_object_configuration(monkeypatch, process_guard):
+    """WP-M1-03 Task 3 Unit Test 4: Profile B sets 2048 MB, KILL_ON_JOB_CLOSE, and NO active process limit."""
+    from unittest.mock import MagicMock
+    import ctypes
+    from caelus.types import JobProfile
+    from caelus.security.process_guard import (
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOB_OBJECT_LIMIT_JOB_MEMORY,
+        JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
+        PROFILE_B_MEMORY_LIMIT,
+    )
+
+    mock_kernel32 = MagicMock()
+    mock_kernel32.CreateJobObjectW.return_value = 1002
+    mock_kernel32.SetHandleInformation.return_value = 1
+
+    captured_info = []
+
+    def mock_set_info(job, info_class, p_info, info_size):
+        obj = getattr(p_info, "_obj", getattr(p_info, "contents", None))
+        if obj:
+            captured_info.append({
+                "limit_flags": obj.BasicLimitInformation.LimitFlags,
+                "active_limit": obj.BasicLimitInformation.ActiveProcessLimit,
+                "memory_limit": obj.JobMemoryLimit,
+            })
+        return 1
+
+    mock_kernel32.SetInformationJobObject.side_effect = mock_set_info
+    monkeypatch.setattr(ctypes, "WinDLL", lambda name, use_last_error=True: mock_kernel32)
+    monkeypatch.setattr(sys, "platform", "win32")
+
+    job = process_guard._create_job_object(JobProfile.PROFILE_B_BUILD)
+    assert job == 1002
+    assert len(captured_info) == 1
+
+    cfg = captured_info[0]
+    # 1. Kill-on-close must be enabled
+    assert bool(cfg["limit_flags"] & JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)
+    # 2. Job commit memory limit must be enabled and set to 2048 MB
+    assert bool(cfg["limit_flags"] & JOB_OBJECT_LIMIT_JOB_MEMORY)
+    assert cfg["memory_limit"] == PROFILE_B_MEMORY_LIMIT
+    assert cfg["memory_limit"] == 2048 * 1024 * 1024
+    # 3. Active process limit must NOT be set for Profile B (multi-process trees allowed)
+    assert not bool(cfg["limit_flags"] & JOB_OBJECT_LIMIT_ACTIVE_PROCESS)
+    assert cfg["active_limit"] == 0
+
+
+def test_profile_configuration_failure_closes_partial_handle_and_raises(monkeypatch, process_guard):
+    """WP-M1-03 Task 3 Unit Test 5: Configuration failure cleans up handle and does not fall back."""
+    from unittest.mock import MagicMock
+    import ctypes
+    from caelus.types import JobProfile
+
+    closed_handles = []
+    mock_kernel32 = MagicMock()
+    mock_kernel32.CreateJobObjectW.return_value = 8888
+    mock_kernel32.SetHandleInformation.return_value = 1
+    # Fail SetInformationJobObject
+    mock_kernel32.SetInformationJobObject.return_value = 0
+    mock_kernel32.CloseHandle.side_effect = lambda h: closed_handles.append(h) or 1
+    monkeypatch.setattr(ctypes, "get_last_error", lambda: 87)
+
+    monkeypatch.setattr(ctypes, "WinDLL", lambda name, use_last_error=True: mock_kernel32)
+    monkeypatch.setattr(sys, "platform", "win32")
+
+    # Does NOT fall back to less restrictive profile
+    with pytest.raises(CaelusError, match="SetInformationJobObject failed"):
+        process_guard._create_job_object(JobProfile.PROFILE_A_TOOL)
+
+    # Must close the partially created handle
+    assert 8888 in closed_handles
+
+
+def test_profile_a_child_assignment_failure_terminates_and_does_not_resume(monkeypatch, process_guard):
+    """WP-M1-03 Task 3 Unit Test 6: Profile A rejects second process assignment; terminates child without resuming."""
+    from unittest.mock import MagicMock
+    import ctypes
+    from caelus.types import JobProfile
+
+    actions = []
+    closed_handles = []
+
+    mock_kernel32 = MagicMock()
+    mock_kernel32.CreateJobObjectW.return_value = 3001
+    mock_kernel32.SetHandleInformation.return_value = 1
+    mock_kernel32.SetInformationJobObject.return_value = 1
+
+    def mock_create_proc(app, cmd, p_sa, t_sa, inherit, flags, env, cwd, p_si, p_pi):
+        actions.append("CreateProcessW")
+        pi_obj = getattr(p_pi, "_obj", getattr(p_pi, "contents", None))
+        if pi_obj:
+            pi_obj.hProcess = 7701
+            pi_obj.hThread = 7702
+            pi_obj.dwProcessId = 1234
+            pi_obj.dwThreadId = 5678
+        return 1
+
+    def mock_assign(job, proc):
+        actions.append("AssignProcessToJobObject_FAIL")
+        return 0  # Rejection by Job Object
+
+    mock_kernel32.CreateProcessW.side_effect = mock_create_proc
+    mock_kernel32.AssignProcessToJobObject.side_effect = mock_assign
+    mock_kernel32.TerminateProcess.side_effect = lambda p, code: actions.append(f"TerminateProcess_{p}") or 1
+    mock_kernel32.WaitForSingleObject.side_effect = lambda p, ms: actions.append(f"WaitForSingleObject_{p}") or 0
+    mock_kernel32.CloseHandle.side_effect = lambda h: closed_handles.append(h) or 1
+    monkeypatch.setattr(ctypes, "get_last_error", lambda: 1816)  # ERROR_NOT_ENOUGH_QUOTA
+
+    monkeypatch.setattr(ctypes, "WinDLL", lambda name, use_last_error=True: mock_kernel32)
+    monkeypatch.setattr(sys, "platform", "win32")
+
+    guard = WindowsProcessGuard(profile=JobProfile.PROFILE_A_TOOL)
+    with pytest.raises(CaelusError, match="Failed to assign suspended child process"):
+        guard.create_process_suspended("fake.exe")
+
+    assert "CreateProcessW" in actions
+    assert "AssignProcessToJobObject_FAIL" in actions
+    assert "TerminateProcess_7701" in actions
+    assert "WaitForSingleObject_7701" in actions
+    assert not mock_kernel32.ResumeThread.called
+    assert 7702 in closed_handles
+    assert 7701 in closed_handles
+
+
+def test_profile_b_permits_child_process_creation(monkeypatch, process_guard):
+    """WP-M1-03 Task 3 Unit Test 7: Profile B configures multi-process execution successfully."""
+    from unittest.mock import MagicMock
+    import ctypes
+    from caelus.types import JobProfile
+
+    call_order = []
+    mock_kernel32 = MagicMock()
+    mock_kernel32.CreateJobObjectW.return_value = 4001
+    mock_kernel32.SetHandleInformation.return_value = 1
+    mock_kernel32.SetInformationJobObject.return_value = 1
+    mock_kernel32.AssignProcessToJobObject.side_effect = lambda j, p: call_order.append("Assign") or 1
+    mock_kernel32.ResumeThread.side_effect = lambda t: call_order.append("Resume") or 1
+    mock_kernel32.CloseHandle.return_value = 1
+
+    def mock_create_proc(app, cmd, p_sa, t_sa, inherit, flags, env, cwd, p_si, p_pi):
+        call_order.append("Create")
+        pi_obj = getattr(p_pi, "_obj", getattr(p_pi, "contents", None))
+        if pi_obj:
+            pi_obj.hProcess = 8801
+            pi_obj.hThread = 8802
+            pi_obj.dwProcessId = 4321
+            pi_obj.dwThreadId = 8765
+        return 1
+
+    mock_kernel32.CreateProcessW.side_effect = mock_create_proc
+    monkeypatch.setattr(ctypes, "WinDLL", lambda name, use_last_error=True: mock_kernel32)
+    monkeypatch.setattr(sys, "platform", "win32")
+
+    guard = WindowsProcessGuard(profile=JobProfile.PROFILE_B_BUILD)
+    handles = guard.create_process_suspended("compiler.exe")
+    try:
+        assert guard.profile == JobProfile.PROFILE_B_BUILD
+        assert call_order == ["Create", "Assign", "Resume"]
+    finally:
+        handles.close()
+
+
+def test_profile_a_restricted_token_fail_closed(monkeypatch, process_guard):
+    """WP-M1-03: Profile A restricted token creation failure fails closed without fallback."""
+    from unittest.mock import MagicMock
+    import ctypes
+    from caelus.types import JobProfile
+
+    mock_kernel32 = MagicMock()
+    mock_kernel32.CreateJobObjectW.return_value = 5001
+    mock_kernel32.SetHandleInformation.return_value = 1
+    mock_kernel32.SetInformationJobObject.return_value = 1
+    mock_kernel32.OpenProcessToken.return_value = 0  # Fail token opening!
+
+    monkeypatch.setattr(ctypes, "WinDLL", lambda name, use_last_error=True: mock_kernel32)
+    monkeypatch.setattr(ctypes, "get_last_error", lambda: 5)
+    monkeypatch.setattr(sys, "platform", "win32")
+
+    guard = WindowsProcessGuard(profile=JobProfile.PROFILE_A_TOOL)
+    with pytest.raises(CaelusError, match="OpenProcessToken failed for Profile A restricted token"):
+        guard.create_process_suspended("fake.exe")
+
+    # Never fell back to CreateProcessW
+    assert not mock_kernel32.CreateProcessW.called
+
+
 
 
 

@@ -21,12 +21,7 @@ from caelus.tasks.models import (
 )
 
 
-@pytest.fixture(scope="session")
-def qapp():
-    app = QApplication.instance()
-    if app is None:
-        app = QApplication([])
-    return app
+
 
 
 @pytest.fixture
