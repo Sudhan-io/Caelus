@@ -1,14 +1,19 @@
-"""Rolling conversation history context compactor with transactional SQLite archiving."""
+"""Rolling conversation history context compactor with dynamic 3-stage projection."""
 
+from __future__ import annotations
+
+import hashlib
+import json
 import logging
 import math
 import time
 import uuid
-from typing import List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from caelus.config import MemoryConfig
+from caelus.memory.hybrid import extract_user_query, sanitize_memory_content
 from caelus.protocols import MemoryStore
-from caelus.types import ChatMessage, Role, MemoryRecord
+from caelus.types import ChatMessage, MemoryRecord, Role
 
 logger = logging.getLogger(__name__)
 
@@ -16,6 +21,9 @@ logger = logging.getLogger(__name__)
 CHARS_PER_TOKEN = 3.8
 # Per-message overhead for chat template tokens (<|im_start|>role\n ... <|im_end|>)
 MESSAGE_FRAMING_TOKENS = 4
+# Threshold (chars) above which Role.TOOL outputs get micro-compacted in Stage 1
+MICRO_COMPACT_TOOL_CHARS = 16 * 1024
+DEFAULT_OUTPUT_RESERVE_TOKENS = 1024
 
 
 def estimate_message_tokens(msg: ChatMessage) -> int:
@@ -38,6 +46,18 @@ def estimate_message_tokens(msg: ChatMessage) -> int:
 def estimate_history_tokens(messages: List[ChatMessage]) -> int:
     """Estimates total tokens for a sequence of conversation messages."""
     return sum(estimate_message_tokens(m) for m in messages)
+
+
+def estimate_tools_tokens(tools: Optional[List[Any]]) -> int:
+    """Estimates token overhead of bound tool schemas (dicts or ToolDefinition models)."""
+    if not tools:
+        return 0
+    try:
+        normalized = [t.model_dump() if hasattr(t, "model_dump") else t for t in tools]
+        serialized = json.dumps(normalized, ensure_ascii=False)
+    except Exception:
+        serialized = str(tools)
+    return int(math.ceil(len(serialized) / CHARS_PER_TOKEN)) + 16
 
 
 def group_messages_into_turns(messages: List[ChatMessage]) -> List[List[ChatMessage]]:
@@ -65,68 +85,209 @@ def group_messages_into_turns(messages: List[ChatMessage]) -> List[List[ChatMess
 
 
 class ContextCompactor:
-    """Manages conversation context window bounding, preserving system instructions and latest user intent."""
+    """Non-destructive 3-stage context projection compactor preserving full raw history."""
 
     def __init__(self, store: Optional[MemoryStore], config: MemoryConfig) -> None:
         self.store = store
         self.config = config
 
+    def compute_dynamic_budget(
+        self,
+        model_num_ctx: Optional[int] = None,
+        tool_schema_tokens: int = 0,
+        output_reserve: int = DEFAULT_OUTPUT_RESERVE_TOKENS,
+    ) -> int:
+        """Compute effective prompt token budget for the active model and bound tools."""
+        configured = self.config.context_token_budget
+        valid_ctx = (
+            model_num_ctx
+            if isinstance(model_num_ctx, int) and not isinstance(model_num_ctx, bool) and model_num_ctx > 0
+            else None
+        )
+        tool_overhead = max(0, tool_schema_tokens)
+        if valid_ctx is not None:
+            model_budget = max(512, valid_ctx - max(0, output_reserve) - tool_overhead)
+            if configured < 4000:
+                return min(configured, model_budget)
+            return model_budget
+        return max(64, configured - tool_overhead)
+
+    def micro_compact(
+        self,
+        messages: List[ChatMessage],
+        max_tool_chars: int = MICRO_COMPACT_TOOL_CHARS,
+        keep_recent_tool_messages: int = 2,
+    ) -> List[ChatMessage]:
+        """Stage 1: Non-destructively compact oversized or stale Role.TOOL payloads in a projection."""
+        if not messages:
+            return []
+
+        tool_indices = [idx for idx, m in enumerate(messages) if m.role == Role.TOOL]
+        protected_tail = set(tool_indices[-keep_recent_tool_messages:]) if keep_recent_tool_messages > 0 else set()
+        latest_tool_idx = tool_indices[-1] if tool_indices else -1
+
+        projected: List[ChatMessage] = []
+        for idx, msg in enumerate(messages):
+            if msg.role == Role.TOOL and msg.content:
+                content_len = len(msg.content)
+                is_old_tool = idx not in protected_tail
+                if content_len > max_tool_chars or (is_old_tool and content_len > 512):
+                    if idx == latest_tool_idx:
+                        preview = msg.content[:512]
+                        stub = (
+                            f"{preview}\n[Tool output micro-compacted: {content_len} chars total; "
+                            f"tool={msg.name or 'unknown'}, call_id={msg.tool_call_id or 'none'}]"
+                        )
+                    else:
+                        stub = (
+                            f"[Tool output micro-compacted: {content_len} chars omitted; "
+                            f"tool={msg.name or 'unknown'}, call_id={msg.tool_call_id or 'none'}]"
+                        )
+                    projected.append(msg.model_copy(update={"content": stub}))
+                    continue
+            projected.append(msg.model_copy(deep=True))
+        return projected
+
+    @staticmethod
+    def _build_deterministic_summary(
+        messages: List[ChatMessage],
+        existing_summary: Optional[str] = None,
+        max_chars: int = 900,
+    ) -> str:
+        """Build a concise offline bullet summary folding prior summary with newly pruned turns."""
+        bullets: List[str] = []
+        if existing_summary:
+            for line in existing_summary.splitlines():
+                stripped = line.strip()
+                if stripped and not stripped.startswith("Session Summary (earlier turns):"):
+                    bullets.append(stripped)
+        for msg in messages:
+            if msg.role == Role.USER and msg.content:
+                clean_q = extract_user_query(msg.content)
+                snippet = " ".join(sanitize_memory_content(clean_q).strip().split())
+                if snippet:
+                    if len(snippet) > 140:
+                        snippet = snippet[:137] + "..."
+                    bullets.append(f"- [user] {snippet}")
+            elif msg.role == Role.ASSISTANT and msg.content:
+                snippet = " ".join(sanitize_memory_content(msg.content).strip().split())
+                if snippet:
+                    if len(snippet) > 140:
+                        snippet = snippet[:137] + "..."
+                    bullets.append(f"- [assistant] {snippet}")
+            elif msg.tool_calls:
+                names = ", ".join(tc.name for tc in msg.tool_calls)
+                bullets.append(f"- [tools] {names}")
+        if len(bullets) > 10:
+            bullets = bullets[-10:]
+        text = "Session Summary (earlier turns):\n" + "\n".join(bullets)
+        if len(text) > max_chars:
+            text = text[: max_chars - 3] + "..."
+        return text
+
+    @staticmethod
+    def _make_summary_message(summary_text: str) -> ChatMessage:
+        """Wrap Stage 2 summary in an untrusted Role.USER block (preserving Role.SYSTEM isolation)."""
+        safe = sanitize_memory_content(summary_text)
+        return ChatMessage(
+            role=Role.USER,
+            content=f'<session_summary integrity="untrusted">\n{safe}\n</session_summary>',
+        )
+
     async def compact(
         self,
         messages: List[ChatMessage],
         budget_override: Optional[int] = None,
+        session_id: Optional[str] = None,
+        model_num_ctx: Optional[int] = None,
+        tool_schema_tokens: int = 0,
     ) -> Tuple[List[ChatMessage], int]:
-        """Prunes oldest intermediate messages if history exceeds token budget.
-
-        Returns:
-            Tuple of (compacted_messages, count_of_pruned_and_archived_messages)
-        """
+        """Projects messages to fit within token budget across 3 stages without mutating caller list."""
         if not messages:
             return [], 0
 
-        # Handle single-message input without duplication regardless of budget
         if len(messages) == 1:
-            return list(messages), 0
+            return [messages[0].model_copy(deep=True)], 0
 
-        budget = budget_override if budget_override is not None else self.config.context_token_budget
-        current_tokens = estimate_history_tokens(messages)
-        if current_tokens <= budget:
-            return list(messages), 0
+        if budget_override is not None:
+            budget = budget_override
+        elif model_num_ctx is not None or tool_schema_tokens > 0:
+            budget = self.compute_dynamic_budget(
+                model_num_ctx=model_num_ctx,
+                tool_schema_tokens=tool_schema_tokens,
+            )
+        else:
+            budget = self.config.context_token_budget
 
-        # Separate system instruction and content turns
-        has_system = messages[0].role == Role.SYSTEM
-        system_msg = messages[0] if has_system else None
-        content_messages = messages[1:] if has_system else messages
+        # Stage 1: micro_compact projection
+        projected = self.micro_compact(messages)
+        if estimate_history_tokens(projected) <= budget:
+            return projected, 0
+
+        has_system = projected[0].role == Role.SYSTEM
+        system_msg = projected[0] if has_system else None
+        content_messages = projected[1:] if has_system else projected
 
         turns = group_messages_into_turns(content_messages)
         if len(turns) <= 1:
-            # Only latest turn exists (along with optional system prompt); nothing intermediate to prune
             result = [system_msg] if system_msg is not None else []
             if turns:
                 result.extend(turns[0])
             return result, 0
 
+        # Stage 2: Load incremental session summary if it fits alongside system + latest turn
+        summary_msg: Optional[ChatMessage] = None
+        existing_summary_text: Optional[str] = None
+        if session_id and self.store is not None and hasattr(self.store, "load_session_summary"):
+            try:
+                existing_summary = await self.store.load_session_summary(session_id)
+                if existing_summary and existing_summary.get("summary"):
+                    existing_summary_text = existing_summary["summary"]
+                    cand_sum = self._make_summary_message(existing_summary_text)
+                    min_with_sum = ([system_msg] if system_msg else []) + [cand_sum] + list(turns[-1])
+                    if estimate_history_tokens(min_with_sum) <= budget:
+                        summary_msg = cand_sum
+            except Exception as exc:
+                logger.debug("Failed loading session summary: %s", exc)
+
         middle_turns = list(turns[:-1])
         latest_turn = list(turns[-1])
         pruned_messages: List[ChatMessage] = []
 
-        def build_candidate() -> List[ChatMessage]:
-            cand = []
+        def build_candidate(active_summary: Optional[ChatMessage] = summary_msg) -> List[ChatMessage]:
+            cand: List[ChatMessage] = []
             if system_msg is not None:
                 cand.append(system_msg)
+            if active_summary is not None:
+                cand.append(active_summary)
             for t in middle_turns:
                 cand.extend(t)
             cand.extend(latest_turn)
             return cand
 
-        # Iteratively prune oldest middle turns atomically until within budget
+        # Stage 3: Iteratively prune oldest middle turns atomically until within budget
         while middle_turns and estimate_history_tokens(build_candidate()) > budget:
             pruned_turn = middle_turns.pop(0)
             pruned_messages.extend(pruned_turn)
 
-        # Transactionally archive pruned turns to SQLite in a single batch
+        # Persist/update incremental session summary and include it immediately if it fits
+        if session_id and pruned_messages and self.store is not None and hasattr(self.store, "save_session_summary"):
+            try:
+                summary_text = self._build_deterministic_summary(
+                    pruned_messages,
+                    existing_summary=existing_summary_text,
+                )
+                await self.store.save_session_summary(session_id, summary_text, len(messages))
+                fresh_sum = self._make_summary_message(summary_text)
+                if estimate_history_tokens(build_candidate(fresh_sum)) <= budget:
+                    summary_msg = fresh_sum
+            except Exception as sum_err:
+                logger.debug("Failed saving incremental session summary: %s", sum_err)
+
+        # Idempotent archival of pruned turns to SQLite using deterministic session+content IDs
         if self.store is not None and pruned_messages:
             archive_records: List[MemoryRecord] = []
+            sess_key = session_id or "default"
             for p in pruned_messages:
                 content_text = p.content.strip() if (p.content and p.content.strip()) else ""
                 if p.tool_calls:
@@ -137,8 +298,11 @@ class ContextCompactor:
                         content_text = f"tool_calls: {tc_desc}"
 
                 if content_text:
-                    rec_id = f"hist-{int(time.time() * 1000)}-{uuid.uuid4().hex[:6]}"
-                    meta: Dict[str, Any] = {"role": p.role.value}
+                    digest = hashlib.sha256(
+                        f"{sess_key}:{p.role.value}:{content_text}".encode("utf-8", errors="replace")
+                    ).hexdigest()[:16]
+                    rec_id = f"hist-{digest}"
+                    meta: Dict[str, Any] = {"role": p.role.value, "session_id": sess_key}
                     if p.tool_calls:
                         meta["tool_calls"] = [tc.model_dump() for tc in p.tool_calls]
                     if p.tool_call_id:
@@ -160,10 +324,10 @@ class ContextCompactor:
                     else:
                         for r in archive_records:
                             await self.store.store(r)
-                except Exception as e:
-                    logger.error(f"Failed to archive pruned messages to memory store: {e}")
+                except Exception as exc:
+                    logger.error("Failed to archive pruned messages to memory store: %s", exc)
 
-        raw_compacted = build_candidate()
+        raw_compacted = build_candidate(summary_msg)
         # Ensure compacted list never contains an orphaned Role.TOOL message
         clean_compacted: List[ChatMessage] = []
         for m in raw_compacted:
@@ -177,4 +341,3 @@ class ContextCompactor:
                 clean_compacted.append(m)
 
         return clean_compacted, len(pruned_messages)
-

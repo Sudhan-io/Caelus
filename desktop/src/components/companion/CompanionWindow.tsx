@@ -1,0 +1,873 @@
+/**
+ * CAELUS Floating Companion & Tactical Cockpit Window
+ *
+ * Implements the native companion interface inspired by SATURA holographic AI,
+ * tactical cybernetic terminals, and the Roamies particle sphere architecture.
+ *
+ * Capabilities:
+ * - 3D Golden-spiral SATURA particle sphere with acoustic wave ripples
+ * - Minimal mode with floating interactive prompt bar
+ * - Expanded 380x520 px tactical observatory cockpit
+ * - Synchronized Named Pipe IPC turn streaming
+ * - Zero emoji dependency — pure monospace / cybernetic glyph hierarchy
+ */
+
+import React, { useState, useEffect, useRef } from "react";
+import "../../companion.css";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import {
+  LunaCharacter,
+  OrbitaCharacter,
+  ThenaCharacter,
+  CharacterFamily,
+} from "../characters/CelestialCharacters";
+import { SaturaParticleCanvas } from "../characters/satura/SaturaParticleCanvas";
+import { CompanionVisualState } from "./CompanionOrb";
+
+export interface CompanionMessage {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  timestamp: string;
+  isInterrupted?: boolean;
+}
+
+export const CompanionWindow: React.FC = () => {
+  const [mode, setMode] = useState<"expanded" | "minimal">("minimal");
+  const [characterFamily, setCharacterFamily] = useState<CharacterFamily>(() => {
+    try {
+      const saved = localStorage.getItem("caelus_character_family");
+      if (saved && ["satura", "luna", "orbita", "thena"].includes(saved)) {
+        return saved as CharacterFamily;
+      }
+    } catch {}
+    return "satura";
+  });
+  const [companionState, setCompanionState] = useState<CompanionVisualState>("IDLE");
+  const [speechBubbleText, setSpeechBubbleText] = useState(
+    "CAELUS Core operational. Tactical quantum runtime online."
+  );
+  const [promptPillOpen, setPromptPillOpen] = useState(false);
+  const [pillView, setPillView] = useState<"input" | "response">("input");
+  const [lastResponse, setLastResponse] = useState<string>("");
+  const [messages, setMessages] = useState<CompanionMessage[]>([
+    {
+      id: "cm_init",
+      role: "assistant",
+      content: "CAELUS tactical cockpit active. Ready for instructions.",
+      timestamp: "READY",
+    },
+  ]);
+  const [inputValue, setInputValue] = useState("");
+  const [isGenerating, setIsGenerating] = useState(false);
+  const [streamingText, setStreamingText] = useState("");
+  const [entryKey, setEntryKey] = useState(1);
+  const [orbFlash, setOrbFlash] = useState(false);
+  const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const minimalInputRef = useRef<HTMLInputElement | null>(null);
+  const lastActivityRef = useRef<number>(Date.now());
+  const activeRequestIdRef = useRef<number>(0);
+  const characterFamilyRef = useRef<CharacterFamily>(characterFamily);
+  characterFamilyRef.current = characterFamily;
+
+  const markActivity = () => {
+    lastActivityRef.current = Date.now();
+  };
+
+  // Auto-scroll chat history
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages, streamingText]);
+
+  // Trigger orb summon flash when entryKey increments (companion re-summoned via hotkey)
+  useEffect(() => {
+    if (entryKey <= 1) return; // skip initial mount
+    setOrbFlash(true);
+    const timer = setTimeout(() => setOrbFlash(false), 400);
+    return () => clearTimeout(timer);
+  }, [entryKey]);
+
+  // Listen to Tauri events (stream deltas, tray mode changes, hotkey triggers)
+  useEffect(() => {
+    let cancelled = false;
+    const unlisteners: (() => void)[] = [];
+
+    const reg = async <T,>(event: string, handler: (e: { payload: T }) => void) => {
+      const { listen } = await import("@tauri-apps/api/event");
+      const unlisten = await listen<T>(event, handler);
+      if (cancelled) {
+        unlisten();
+      } else {
+        unlisteners.push(unlisten);
+      }
+    };
+
+    async function setupListeners() {
+      if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+        try {
+          await reg<{ delta: string }>("caelus://stream-delta", (event) => {
+            setCompanionState("TEXT_STREAMING");
+            setStreamingText((prev) => prev + event.payload.delta);
+          });
+          await reg("caelus://companion-summoned", () => {
+            markActivity();
+            setEntryKey((k) => k + 1);
+          });
+          await reg("caelus://toggle-prompt-pill", () => {
+            markActivity();
+            setEntryKey((k) => k + 1);
+            setPromptPillOpen((prev) => {
+              const next = !prev;
+              if (next) {
+                setPillView("input");
+                setTimeout(() => minimalInputRef.current?.focus(), 50);
+              }
+              return next;
+            });
+          });
+          await reg<"expanded" | "minimal">("caelus://set-companion-mode", (event) => {
+            setMode(event.payload);
+          });
+          await reg<string>("caelus://set-character-family", (event) => {
+            if (event.payload && ["satura", "luna", "orbita", "thena"].includes(event.payload)) {
+              const next = event.payload as CharacterFamily;
+              characterFamilyRef.current = next;
+              setCharacterFamily(next);
+            }
+          });
+          await reg("caelus://cycle-companion", () => {
+            markActivity();
+            cycleFamily();
+          });
+          await reg("caelus://ptt-triggered", () => {
+            markActivity();
+            setCompanionState((prev) => (prev === "LISTENING" ? "IDLE" : "LISTENING"));
+          });
+        } catch (e) {
+          console.warn("[Companion] Event listener registration notice:", e);
+        }
+      }
+    }
+    setupListeners();
+    const handleVisChange = () => {
+      if (!document.hidden) {
+        markActivity();
+        setEntryKey((k) => k + 1);
+      }
+    };
+    document.addEventListener("visibilitychange", handleVisChange);
+    return () => {
+      cancelled = true;
+      document.removeEventListener("visibilitychange", handleVisChange);
+      unlisteners.forEach((u) => u());
+    };
+  }, []);
+
+  // Keyboard shortcut listener for prompt pill, chat focus, and listening mode
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      markActivity();
+      if ((e.ctrlKey && e.key === "Tab") || (e.altKey && e.key === "ArrowRight")) {
+        e.preventDefault();
+        cycleFamily();
+      } else if ((e.ctrlKey && e.altKey) || (e.ctrlKey && (e.key === "l" || e.key === "L"))) {
+        e.preventDefault();
+        setCompanionState((prev) => (prev === "LISTENING" ? "IDLE" : "LISTENING"));
+      } else if ((e.ctrlKey && e.code === "Space") || (e.ctrlKey && e.key === "Enter") || (e.ctrlKey && e.shiftKey && (e.key === "c" || e.key === "C"))) {
+        e.preventDefault();
+        setEntryKey((k) => k + 1);
+        setPromptPillOpen((prev) => {
+          const next = e.key === "Enter" ? true : !prev;
+          if (next) {
+            setPillView("input");
+            setTimeout(() => minimalInputRef.current?.focus(), 50);
+          }
+          return next;
+        });
+      } else if (e.key === "Escape") {
+        if (pillView === "response") {
+          setPillView("input");
+        } else {
+          setPromptPillOpen(false);
+        }
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [promptPillOpen, pillView]);
+
+  // 10-second inactivity auto-hide timer (minimal mode, IDLE, pill closed)
+  useEffect(() => {
+    const onPointer = () => markActivity();
+    const onFocus = () => {
+      markActivity();
+      setEntryKey((k) => k + 1);
+    };
+    window.addEventListener("mousemove", onPointer);
+    window.addEventListener("mousedown", onPointer);
+    window.addEventListener("focus", onFocus);
+
+    const idleInterval = setInterval(() => {
+      if (
+        mode === "minimal" &&
+        !promptPillOpen &&
+        !isGenerating &&
+        companionState === "IDLE" &&
+        Date.now() - lastActivityRef.current >= 10000
+      ) {
+        if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+          getCurrentWindow().hide().catch(() => {});
+        }
+      }
+    }, 1000);
+
+    return () => {
+      window.removeEventListener("mousemove", onPointer);
+      window.removeEventListener("mousedown", onPointer);
+      window.removeEventListener("focus", onFocus);
+      clearInterval(idleInterval);
+    };
+  }, [mode, promptPillOpen, isGenerating, companionState]);
+
+  // Restore saved companion position (clamped to monitor bounds) or center on startup
+  useEffect(() => {
+    if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+      import("@tauri-apps/api/core").then(async ({ invoke }) => {
+        try {
+          const saved = await invoke<{ x: number; y: number } | null>("load_companion_position");
+          if (saved && saved.x > -16000 && saved.y > -16000) {
+            const { PhysicalPosition } = await import("@tauri-apps/api/dpi");
+            await getCurrentWindow().setPosition(new PhysicalPosition(saved.x, saved.y));
+            await invoke("clamp_companion");
+            return;
+          }
+        } catch {}
+        invoke("center_companion").catch(() => {});
+      });
+    }
+  }, []);
+
+  const isDraggingRef = useRef(false);
+  const dragStartPos = useRef<{ x: number; y: number } | null>(null);
+  const clickTimeoutRef = useRef<number | null>(null);
+
+  const togglePromptPill = () => {
+    setPromptPillOpen((prev) => {
+      const next = !prev;
+      if (next) {
+        setPillView("input");
+        setTimeout(() => minimalInputRef.current?.focus(), 50);
+      }
+      return next;
+    });
+  };
+
+  const handleOrbMouseDown = (e: React.MouseEvent<HTMLElement>) => {
+    if (e.button !== 0) return; // Only primary left mouse button
+    e.stopPropagation();
+
+    isDraggingRef.current = false;
+    dragStartPos.current = { x: e.screenX, y: e.screenY };
+
+    const cleanup = () => {
+      window.removeEventListener("mousemove", handleMouseMove);
+      window.removeEventListener("mouseup", handleMouseUp);
+      window.removeEventListener("blur", cleanup);
+      dragStartPos.current = null;
+    };
+
+    const handleMouseMove = (moveEvent: MouseEvent) => {
+      if (!dragStartPos.current) return;
+      const dx = Math.abs(moveEvent.screenX - dragStartPos.current.x);
+      const dy = Math.abs(moveEvent.screenY - dragStartPos.current.y);
+
+      // Movement past 4px threshold triggers native OS window dragging once
+      if (dx > 4 || dy > 4) {
+        isDraggingRef.current = true;
+        cleanup();
+        getCurrentWindow()
+          .startDragging()
+          .catch(() => {})
+          .finally(() => {
+            if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+              import("@tauri-apps/api/core")
+                .then(({ invoke }) => invoke("clamp_companion"))
+                .catch(() => {});
+            }
+            window.setTimeout(() => {
+              isDraggingRef.current = false;
+            }, 250);
+          });
+      }
+    };
+
+    const handleMouseUp = () => {
+      cleanup();
+    };
+
+    window.addEventListener("mousemove", handleMouseMove);
+    window.addEventListener("mouseup", handleMouseUp);
+    window.addEventListener("blur", cleanup);
+  };
+
+  const handleOrbClick = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    markActivity();
+    if (isDraggingRef.current) return; // Ignore drag release
+    // Single click immediately opens/toggles chat prompt pill (no 280ms delay)
+    togglePromptPill();
+  };
+
+  const handleOrbDoubleClick = (e?: React.MouseEvent) => {
+    if (e) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+    if (clickTimeoutRef.current !== null) {
+      clearTimeout(clickTimeoutRef.current);
+      clickTimeoutRef.current = null;
+    }
+    togglePromptPill();
+  };
+
+  const handleToggleMode = async (newMode: "expanded" | "minimal") => {
+    setMode(newMode);
+    if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+      try {
+        const { invoke } = await import("@tauri-apps/api/core");
+        await invoke("set_companion_mode", { mode: newMode });
+      } catch (err) {
+        console.warn("Failed to set companion mode:", err);
+      }
+    }
+  };
+
+  const handleOpenDashboard = async (targetRoute?: string) => {
+    if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+      try {
+        const { invoke } = await import("@tauri-apps/api/core");
+        const { emit } = await import("@tauri-apps/api/event");
+        if (targetRoute) {
+          try {
+            localStorage.setItem("caelus_pending_route", targetRoute);
+          } catch {}
+          await emit("caelus://navigate", { route: targetRoute });
+        }
+        await invoke("focus_main_dashboard");
+      } catch (err) {
+        console.warn("Failed to focus main dashboard:", err);
+      }
+    }
+  };
+
+  const handleCloseWindow = async () => {
+    if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+      try {
+        const { invoke } = await import("@tauri-apps/api/core");
+        await invoke("toggle_companion");
+      } catch (err) {
+        console.warn("Failed to hide companion:", err);
+      }
+    }
+  };
+
+  const handleSendMessage = async (textToSend?: string) => {
+    const text = (textToSend || inputValue).trim();
+    if (!text || isGenerating) return;
+
+    const userMsg: CompanionMessage = {
+      id: `usr_${Date.now()}`,
+      role: "user",
+      content: text,
+      timestamp: "TRANS",
+    };
+
+    const reqId = activeRequestIdRef.current + 1;
+    activeRequestIdRef.current = reqId;
+    setMessages((prev) => [...prev, userMsg]);
+    setInputValue("");
+    setIsGenerating(true);
+    setStreamingText("");
+    setPillView("response");
+    setLastResponse("");
+    setCompanionState("THINKING");
+    setSpeechBubbleText(`Processing turn: "${text.slice(0, 35)}..."`);
+
+    try {
+      if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+        const { invoke } = await import("@tauri-apps/api/core");
+        const reply = await invoke<string>("send_prompt", {
+          prompt: text,
+          companionId: characterFamily,
+        });
+        if (activeRequestIdRef.current !== reqId) return;
+        setCompanionState("TEXT_STREAMING");
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `asst_${Date.now()}`,
+            role: "assistant",
+            content: reply,
+            timestamp: "RECV",
+          },
+        ]);
+        setLastResponse(reply);
+        setSpeechBubbleText(reply);
+        setTimeout(() => {
+          if (activeRequestIdRef.current === reqId) setCompanionState("SUCCESS");
+        }, 900);
+        setTimeout(() => {
+          if (activeRequestIdRef.current === reqId) setCompanionState("IDLE");
+        }, 2800);
+      } else {
+        // Simulated local dev response
+        setTimeout(() => {
+          if (activeRequestIdRef.current !== reqId) return;
+          setCompanionState("TEXT_STREAMING");
+          const reply = `Acknowledged: "${text}". Turn processed by local intelligence runtime.`;
+          setMessages((prev) => [
+            ...prev,
+            {
+              id: `asst_${Date.now()}`,
+              role: "assistant",
+              content: reply,
+              timestamp: "RECV",
+            },
+          ]);
+          setLastResponse(reply);
+          setSpeechBubbleText(reply);
+          setCompanionState("SUCCESS");
+          setTimeout(() => {
+            if (activeRequestIdRef.current === reqId) setCompanionState("IDLE");
+          }, 2000);
+        }, 1000);
+      }
+    } catch (err) {
+      if (activeRequestIdRef.current !== reqId) return;
+      setCompanionState("ERROR");
+      const errStr = String(err);
+      if (errStr.includes("Failed to connect") || errStr.includes("cannot find the file")) {
+        const offlineNotice = "CAELUS Core daemon is currently quiescent. Start with 'caelus daemon start' for live cognition.";
+        setLastResponse(offlineNotice);
+        setSpeechBubbleText(offlineNotice);
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `err_${Date.now()}`,
+            role: "assistant",
+            content: `[NOTICE] ${offlineNotice}`,
+            timestamp: "QUIESCENT",
+          },
+        ]);
+      } else {
+        const msg = `Execution error: ${err}`;
+        setLastResponse(msg);
+        setSpeechBubbleText(msg);
+      }
+    } finally {
+      if (activeRequestIdRef.current === reqId) {
+        setIsGenerating(false);
+        setStreamingText("");
+      }
+    }
+  };
+
+  const handleInterrupt = () => {
+    if (!isGenerating) return;
+    activeRequestIdRef.current += 1;
+    setIsGenerating(false);
+    setStreamingText("");
+    setCompanionState("IDLE");
+    setMessages((prev) => {
+      const updated = [...prev];
+      if (updated.length > 0 && updated[updated.length - 1].role === "assistant") {
+        updated[updated.length - 1].isInterrupted = true;
+      }
+      return updated;
+    });
+    setSpeechBubbleText("Stream halted.");
+  };
+
+  const getStatusLabel = () => {
+    switch (companionState) {
+      case "IDLE":
+        return "IDLE";
+      case "LISTENING":
+        return "LISTENING [PROTOTYPE]";
+      case "THINKING":
+        return "THINKING";
+      case "TEXT_STREAMING":
+        return "STREAMING";
+      case "AUDIO_SPEAKING":
+        return "AUDIO [PROTOTYPE]";
+      case "WORKING":
+        return "WORKING";
+      case "WAITING":
+        return "WAITING";
+      case "APPROVAL":
+        return "APPROVAL (PROTOTYPE)";
+      case "SUCCESS":
+        return "SUCCESS";
+      case "ERROR":
+        return "ERROR";
+    }
+  };
+
+  const cycleFamily = async () => {
+    const families: CharacterFamily[] = ["satura", "thena", "luna", "orbita"];
+    const cur = characterFamilyRef.current;
+    const idx = (families.indexOf(cur) + 1) % families.length;
+    const nextFam = families[idx];
+    characterFamilyRef.current = nextFam;
+    setCharacterFamily(nextFam);
+    try {
+      localStorage.setItem("caelus_character_family", nextFam);
+      if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+        const { invoke } = await import("@tauri-apps/api/core");
+        await invoke("broadcast_character_family", { family: nextFam });
+      }
+    } catch {}
+  };
+
+  const renderActiveCharacter = (sizePx: number) => {
+    const isStreaming = companionState === "TEXT_STREAMING" || companionState === "AUDIO_SPEAKING";
+    switch (characterFamily) {
+      case "satura":
+        return (
+          <SaturaParticleCanvas
+            size={sizePx}
+            state={companionState}
+            isStreaming={isStreaming}
+            interactive={true}
+            entryKey={entryKey}
+            onDoubleClick={handleOrbDoubleClick}
+          />
+        );
+      case "luna":
+        return (
+          <LunaCharacter
+            size={sizePx}
+            state={companionState}
+            isStreaming={isStreaming}
+            interactive={true}
+            entryKey={entryKey}
+            onDoubleClick={handleOrbDoubleClick}
+          />
+        );
+      case "orbita":
+        return (
+          <OrbitaCharacter
+            size={sizePx}
+            state={companionState}
+            isStreaming={isStreaming}
+            interactive={true}
+            entryKey={entryKey}
+            onDoubleClick={handleOrbDoubleClick}
+          />
+        );
+      case "thena":
+        return (
+          <ThenaCharacter
+            size={sizePx}
+            state={companionState}
+            isStreaming={isStreaming}
+            interactive={true}
+            entryKey={entryKey}
+            onDoubleClick={handleOrbDoubleClick}
+          />
+        );
+      default:
+        return (
+          <SaturaParticleCanvas
+            size={sizePx}
+            state={companionState}
+            isStreaming={isStreaming}
+            interactive={true}
+            entryKey={entryKey}
+            onDoubleClick={handleOrbDoubleClick}
+          />
+        );
+    }
+  };
+
+  // Minimal Mode: Standalone Frameless 3D Saturnian Orb with Unified Prompt & Response Box
+  if (mode === "minimal") {
+    return (
+      <div className="companion-window-root minimal-mode">
+        <div className="minimal-floating-container">
+          {/* Standalone Frameless Orb (No border, No card background, Pure 3D Sphere) */}
+          <div
+            className={`minimal-frameless-orb${orbFlash ? " orb-summon-flash" : ""}`}
+            onMouseDown={handleOrbMouseDown}
+            onClick={handleOrbClick}
+            onDoubleClick={handleOrbDoubleClick}
+            title="SATURA • Drag to reposition • Double-click or Ctrl+Space for Chat"
+          >
+            {renderActiveCharacter(104)}
+          </div>
+
+          {/* Unified Prompt & Response Pill (Single Box) */}
+          {promptPillOpen && (
+            <div
+              className={`minimal-prompt-pill ${pillView === "response" || isGenerating ? "response-mode" : ""}`}
+              onMouseDown={(e) => {
+                if (e.button === 0 && !(e.target as HTMLElement).closest("input, button")) {
+                  handleOrbMouseDown(e);
+                }
+              }}
+            >
+              <span
+                className={`pill-dot ${isGenerating ? "pulsing" : companionState.toLowerCase()}`}
+              />
+
+              {pillView === "response" || isGenerating ? (
+                <div className="pill-response-wrapper">
+                  <div
+                    className="pill-response-text"
+                    onClick={() => {
+                      if (!isGenerating) {
+                        setPillView("input");
+                        setTimeout(() => minimalInputRef.current?.focus(), 50);
+                      }
+                    }}
+                    title="Click to ask another question"
+                  >
+                    {isGenerating ? (streamingText || "Synthesizing...") : (lastResponse || speechBubbleText)}
+                    {isGenerating && <span className="blinking-cursor">_</span>}
+                  </div>
+                  <div className="pill-action-group">
+                    {isGenerating ? (
+                      <button
+                        className="pill-action-btn halt"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleInterrupt();
+                          setPillView("input");
+                        }}
+                        title="Halt synthesis"
+                      >
+                        ✕
+                      </button>
+                    ) : (
+                      <>
+                        <button
+                          className="pill-action-btn edit"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setPillView("input");
+                            setTimeout(() => minimalInputRef.current?.focus(), 50);
+                          }}
+                          title="Ask follow-up (Click to type)"
+                        >
+                          ✎
+                        </button>
+                        <button
+                          className="pill-action-btn close"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setLastResponse("");
+                            setPillView("input");
+                          }}
+                          title="Clear response"
+                        >
+                          ✕
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <input
+                    ref={minimalInputRef}
+                    type="text"
+                    className="pill-input"
+                    placeholder={
+                      companionState === "LISTENING"
+                        ? "Listening... (speak or type)"
+                        : "Ask anything..."
+                    }
+                    value={inputValue}
+                    disabled={isGenerating}
+                    onChange={(e) => setInputValue(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && !e.shiftKey) {
+                        e.preventDefault();
+                        handleSendMessage();
+                      } else if (e.key === "Escape") {
+                        setPromptPillOpen(false);
+                      }
+                    }}
+                  />
+                  <button
+                    className="pill-send-btn"
+                    onClick={() => handleSendMessage()}
+                    disabled={!inputValue.trim() || isGenerating}
+                    title="Send Prompt (Enter)"
+                  >
+                    ↵
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  // Expanded Cockpit Mode: Full 380x520 px Cybernetic HUD Terminal (Images 2, 4, 5, 6, 7 style)
+  return (
+    <div className="companion-window-root expanded-cockpit">
+      {/* Tactical Header */}
+      <header
+        className="cockpit-header"
+        onMouseDown={(e) => {
+          if (e.button === 0 && !(e.target as HTMLElement).closest("button")) {
+            handleOrbMouseDown(e);
+          }
+        }}
+      >
+        <div className="cockpit-title-group">
+          <span className="cockpit-reticle-glyph">⌖</span>
+          <div className="cockpit-title-text">
+            <span className="cockpit-brand">■ CAELUS CORE v1.0.0</span>
+            <span className="cockpit-sub">PROFILE A [512MB] • WIN32 PIPE</span>
+          </div>
+        </div>
+
+        <div className="cockpit-actions">
+          <button
+            className="cockpit-btn-glyph"
+            onClick={() => handleOpenDashboard()}
+            title="Open Main Workspace Dashboard"
+          >
+            [DASHBOARD]
+          </button>
+          <button
+            className="cockpit-btn-glyph"
+            onClick={() => handleToggleMode("minimal")}
+            title="Minimize to Floating Orb"
+          >
+            [—]
+          </button>
+          <button
+            className="cockpit-btn-glyph close"
+            onClick={handleCloseWindow}
+            title="Dismiss Companion (Ctrl+Space to Summon)"
+          >
+            [✕]
+          </button>
+        </div>
+      </header>
+
+      {/* Holographic SATURA Saturnian Particle Viewport & Telemetry Strip */}
+      <section className="cockpit-character-strip" data-tauri-drag-region>
+        <div
+          className="cockpit-avatar-anchor"
+          onClick={cycleFamily}
+          title={`Active Model: ${characterFamily.toUpperCase()} (Click to cycle)`}
+        >
+          {renderActiveCharacter(92)}
+          <div className="cockpit-avatar-tag">[{characterFamily.toUpperCase()}]</div>
+        </div>
+
+        <div className="cockpit-speech-preview">
+          <div className="cockpit-state-badge">
+            <span className={`status-indicator ${companionState.toLowerCase()}`} />
+            <span className="status-label">■ {getStatusLabel()}</span>
+          </div>
+          <p className="cockpit-speech-text">{speechBubbleText}</p>
+        </div>
+      </section>
+
+      {/* Monospace Dialogue Stream */}
+      <section className="cockpit-chat-thread">
+        {messages.map((m) => (
+          <div key={m.id} className={`cockpit-msg-bubble ${m.role}`}>
+            <div className="msg-meta">
+              <span className="msg-role">{m.role === "user" ? "OPERATOR ›" : "CAELUS ›"}</span>
+              <span className="msg-time">{m.timestamp}</span>
+            </div>
+            <div className="msg-text">
+              {m.content}
+              {m.isInterrupted && (
+                <span className="msg-interrupted-tag"> [DISPLAY HALTED]</span>
+              )}
+            </div>
+          </div>
+        ))}
+        {isGenerating && streamingText && (
+          <div className="cockpit-msg-bubble assistant streaming">
+            <div className="msg-meta">
+              <span className="msg-role">CAELUS (STREAMING) ›</span>
+            </div>
+            <div className="msg-text">{streamingText}</div>
+          </div>
+        )}
+        <div ref={messagesEndRef} />
+      </section>
+
+      {/* Quick Capability Pills */}
+      <div className="cockpit-quick-chips">
+        <button
+          className="quick-chip"
+          onClick={() => handleOpenDashboard("observatory")}
+          title="Open Observatory in Main Workspace"
+        >
+          <span>[ ⌖ OBSERVATORY ]</span>
+        </button>
+        <button
+          className="quick-chip"
+          onClick={() => handleOpenDashboard("models")}
+          title="Open Model Gateway in Main Workspace"
+        >
+          <span>[ ⌬ MODELS ]</span>
+        </button>
+        <button
+          className="quick-chip"
+          onClick={() => handleOpenDashboard("tasks")}
+          title="Open Task DAGs in Main Workspace"
+        >
+          <span>[ ☵ TASKS ]</span>
+        </button>
+      </div>
+
+      {/* Tactical Rounded Pill Composer (Image 1 & 2 style) */}
+      <footer className="cockpit-composer-bar">
+        <input
+          type="text"
+          className="cockpit-input-field"
+          placeholder={isGenerating ? "Synthesizing response tokens..." : "Type your prompt... (Enter to send)"}
+          value={inputValue}
+          disabled={isGenerating}
+          onChange={(e) => setInputValue(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey) {
+              e.preventDefault();
+              handleSendMessage();
+            }
+          }}
+        />
+        {isGenerating ? (
+          <button
+            className="cockpit-send-btn interrupt"
+            onClick={handleInterrupt}
+            title="Halt stream display"
+          >
+            [HALT]
+          </button>
+        ) : (
+          <button
+            className="cockpit-send-btn"
+            onClick={() => handleSendMessage()}
+            disabled={!inputValue.trim()}
+            title="Dispatch Turn over Win32 Named Pipe"
+          >
+            [SEND]
+          </button>
+        )}
+      </footer>
+    </div>
+  );
+};

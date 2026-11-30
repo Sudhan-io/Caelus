@@ -2,7 +2,6 @@
 
 import pytest
 from unittest.mock import AsyncMock, MagicMock
-from PySide6.QtWidgets import QApplication
 
 from caelus.config import MemoryConfig
 from caelus.types import ChatMessage, Role, MemoryRecord
@@ -14,8 +13,7 @@ from caelus.memory.hybrid import (
     UNTRUSTED_CONTEXT_CLOSE,
     ANTI_INJECTION_NOTICE,
 )
-from caelus.app import AgentWorker
-from caelus.ui.window import UIBridge
+from caelus.core.bridge import HeadlessAgentWorker as AgentWorker, HeadlessBridge as UIBridge
 
 
 
@@ -111,7 +109,7 @@ def test_delimiter_breakout_preserves_single_envelope():
 
 
 @pytest.mark.asyncio
-async def test_agent_worker_treats_memories_as_untrusted(qapp):
+async def test_agent_worker_treats_memories_as_untrusted():
     """AgentWorker attaches retrieved memories into Role.USER, keeping Role.SYSTEM immutable."""
     bridge = UIBridge()
     mock_retriever = MagicMock(spec=HybridRetriever)
@@ -156,7 +154,7 @@ async def test_agent_worker_treats_memories_as_untrusted(qapp):
 
 
 @pytest.mark.asyncio
-async def test_agent_worker_multi_turn_clean_replacement(qapp):
+async def test_agent_worker_multi_turn_clean_replacement():
     """Subsequent chat turns attach new context to current turn's user message without contaminating system prompt."""
     bridge = UIBridge()
     mock_retriever = MagicMock(spec=HybridRetriever)
@@ -197,7 +195,7 @@ async def test_agent_worker_multi_turn_clean_replacement(qapp):
 
 
 @pytest.mark.asyncio
-async def test_agent_worker_initial_empty_history(qapp):
+async def test_agent_worker_initial_empty_history():
     """When worker history is initially empty, no Role.SYSTEM message is generated; context attaches to Role.USER."""
     bridge = UIBridge()
     mock_retriever = MagicMock(spec=HybridRetriever)

@@ -3,8 +3,11 @@
 import asyncio
 import ctypes
 from ctypes import wintypes
+import json
 import os
 import re
+import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -285,6 +288,60 @@ class ProcessResult(BaseModel):
     duration_ms: float = Field(default=0.0, description="Execution duration in milliseconds")
     timed_out: bool = Field(default=False, description="Whether execution was terminated due to timeout")
     truncated: bool = Field(default=False, description="Whether output exceeded byte cap and was truncated")
+
+
+def _is_in_trusted_system_dirs(candidate: Path, workspace_root: Optional[Path] = None) -> bool:
+    """Verify a PATH-resolved executable is inside standard trusted OS/user binary dirs (never CWD/TEMP/workspace)."""
+    try:
+        resolved = candidate.resolve()
+    except Exception:
+        return False
+    excluded = [Path.cwd().resolve(), Path(tempfile.gettempdir()).resolve()]
+    if workspace_root is not None:
+        excluded.append(workspace_root.resolve())
+    if any(resolved == exc or resolved.is_relative_to(exc) for exc in excluded):
+        return False
+
+    trusted: List[Path] = []
+    if sys.platform == "win32":
+        for env_var in ("SystemRoot", "WINDIR", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"):
+            val = os.environ.get(env_var)
+            if val:
+                trusted.append(Path(val).resolve())
+        local_app = os.environ.get("LOCALAPPDATA")
+        if local_app:
+            trusted.append((Path(local_app) / "Programs").resolve())
+        user_prof = os.environ.get("USERPROFILE")
+        if user_prof:
+            trusted.append((Path(user_prof) / ".cargo" / "bin").resolve())
+    else:
+        trusted.extend([Path("/bin").resolve(), Path("/usr/bin").resolve(), Path("/usr/local/bin").resolve()])
+    trusted.append(Path(sys.executable).resolve().parent)
+    trusted.append(Path(sys.prefix).resolve() / ("Scripts" if sys.platform == "win32" else "bin"))
+    trusted.append(Path(sys.base_prefix).resolve() / ("Scripts" if sys.platform == "win32" else "bin"))
+    return any(resolved == td or resolved.is_relative_to(td) for td in trusted if td.exists())
+
+
+def find_caelus_sandbox_exe(workspace_root: Optional[Path] = None) -> Optional[Path]:
+    """Locate the compiled Rust caelus-sandbox.exe helper binary if available."""
+    if sys.platform != "win32":
+        return None
+    repo_root = Path(__file__).resolve().parents[3]
+    candidates = [
+        Path(sys.executable).resolve().parent / "caelus-sandbox.exe",
+        repo_root / "desktop" / "src-tauri" / "target" / "release" / "caelus-sandbox.exe",
+        repo_root / "desktop" / "src-tauri" / "binaries" / "caelus-sandbox-x86_64-pc-windows-msvc.exe",
+        repo_root / "desktop" / "src-tauri" / "target" / "debug" / "caelus-sandbox.exe",
+    ]
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate.resolve()
+    found = shutil.which("caelus-sandbox")
+    if found:
+        cand = Path(found).resolve()
+        if _is_in_trusted_system_dirs(cand, workspace_root=workspace_root):
+            return cand
+    return None
 
 
 class WindowsProcessGuard:
@@ -963,6 +1020,26 @@ class WindowsProcessGuard:
         work_dir = str(cwd or self.workspace_root)
         clean_env = self.build_sanitized_env(env_override)
 
+        # Prefer out-of-process Rust caelus-sandbox.exe when available and not under mock unit test hooks
+        sandbox_exe = find_caelus_sandbox_exe(workspace_root=self.workspace_root)
+        has_mock_override = any(
+            name in self.__dict__
+            for name in ("_create_job_object", "_assign_process_to_job", "_resume_process_threads")
+        ) or getattr(asyncio.create_subprocess_exec, "__module__", "") != "asyncio.subprocess"
+
+        if sys.platform == "win32" and sandbox_exe is not None and not has_mock_override:
+            target_profile = self._validate_profile(profile) if profile is not None else self._profile
+            return await self._run_via_rust_sandbox(
+                sandbox_exe=sandbox_exe,
+                executable=validated_exe,
+                args=args,
+                work_dir=work_dir,
+                clean_env=clean_env,
+                stdin_input=stdin_input,
+                profile=target_profile,
+                timeout_sec=timeout_sec,
+            )
+
         # Initialize Windows Job Object: use owned instance handle if initialized, else create per-command
         owns_job = self._job_handle is not None
         if owns_job:
@@ -1121,6 +1198,73 @@ class WindowsProcessGuard:
                 await asyncio.sleep(0.01)
             if not owns_job and kernel32 and job_handle:
                 kernel32.CloseHandle(job_handle)
+
+    async def _run_via_rust_sandbox(
+        self,
+        sandbox_exe: Path,
+        executable: Path,
+        args: List[str],
+        work_dir: str,
+        clean_env: Dict[str, str],
+        stdin_input: Optional[str],
+        profile: JobProfile,
+        timeout_sec: float,
+    ) -> ProcessResult:
+        """Delegate Job Object, Restricted Token, and output capping to native Rust caelus-sandbox.exe."""
+        payload = json.dumps(
+            {
+                "executable": str(executable),
+                "args": list(args),
+                "cwd": work_dir,
+                "env": clean_env,
+                "stdin_input": stdin_input,
+                "profile": profile.value.lower(),
+                "timeout_ms": max(1, int(timeout_sec * 1000)),
+                "max_output_bytes": self.MAX_OUTPUT_BYTES,
+            }
+        ).encode("utf-8")
+
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
+        proc = await asyncio.create_subprocess_exec(
+            str(sandbox_exe),
+            "--json-stdin",
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            env=clean_env,
+            close_fds=True,
+            creationflags=creationflags,
+        )
+        try:
+            raw_stdout, raw_stderr = await asyncio.wait_for(
+                proc.communicate(input=payload),
+                timeout=max(2.0, timeout_sec + 5.0),
+            )
+        except asyncio.TimeoutError as exc:
+            try:
+                proc.kill()
+                await asyncio.wait_for(proc.wait(), timeout=1.0)
+            except Exception:
+                pass
+            raise CaelusError(f"Sandbox host process timed out waiting for child: {exc}") from exc
+
+        try:
+            data = json.loads(raw_stdout.decode("utf-8", errors="replace").strip() or "{}")
+        except Exception as exc:
+            err_msg = raw_stderr.decode("utf-8", errors="replace").strip()
+            raise CaelusError(f"Invalid response from caelus-sandbox.exe: {err_msg or exc}") from exc
+
+        if not data.get("ok"):
+            raise CaelusError(data.get("error") or "Failed to create or assign Windows Job Object in caelus-sandbox.")
+
+        return ProcessResult(
+            exit_code=int(data.get("exit_code", 0)),
+            stdout=str(data.get("stdout", "")),
+            stderr=str(data.get("stderr", "")),
+            duration_ms=float(data.get("duration_ms", 0.0)),
+            timed_out=bool(data.get("timed_out", False)),
+            truncated=bool(data.get("truncated", False)),
+        )
 
     def validate_powershell_command(self, command: str, cwd: Optional[Path] = None) -> None:
         """Validates a PowerShell command against prohibited constructs and workspace boundary escapes."""

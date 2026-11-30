@@ -36,7 +36,7 @@ from caelus.protocols import PermissionDeniedError, ModelProvider
 from caelus.security.firewall import ExecutionFirewall
 from caelus.security.tool_registry import PermissionTier, ToolCapability
 from caelus.types import ChatChunk, ChatMessage, Role, ToolCall
-from caelus.ui.window import UIBridge
+from caelus.core.bridge import HeadlessBridge as UIBridge
 
 
 class MockScriptedGateway:

@@ -3,15 +3,14 @@ import json
 from pathlib import Path
 from typing import List, Optional
 import pytest
-from PySide6.QtWidgets import QApplication
 
 from caelus.agent.orchestrator import AgentOrchestrator, ToolExecuted
-from caelus.app import AgentWorker, sanitize_error_message
+from caelus.core.bridge import HeadlessAgentWorker as AgentWorker, HeadlessBridge as UIBridge
+from caelus.agent.orchestrator import sanitize_error_message
 from caelus.protocols import PermissionDeniedError
 from caelus.security.approval_manager import ApprovalRequest, ApprovalResponse
 from caelus.security.firewall import ExecutionFirewall
 from caelus.types import ChatChunk, ChatMessage, Role, ToolCall
-from caelus.ui.window import UIBridge
 
 
 
@@ -55,7 +54,7 @@ class ToolCapableTestWorker(AgentWorker):
 
 
 @pytest.mark.asyncio
-async def test_ordinary_chat_without_tools(qapp, tmp_path: Path):
+async def test_ordinary_chat_without_tools(tmp_path: Path):
     """Ordinary conversation without tools should function normally with chunks emitted to UI."""
     bridge = UIBridge()
     received_ui_chunks = []
@@ -85,7 +84,7 @@ async def test_ordinary_chat_without_tools(qapp, tmp_path: Path):
 
 
 @pytest.mark.asyncio
-async def test_permitted_tools_passed_to_gateway(qapp, tmp_path: Path):
+async def test_permitted_tools_passed_to_gateway(tmp_path: Path):
     """Gateway must be supplied with authorized tool definitions, excluding prohibited tools."""
     chunks = [ChatChunk(text_delta="Hi", finish_reason="stop")]
     gateway = MockStreamingGateway([chunks])
@@ -115,7 +114,7 @@ async def test_permitted_tools_passed_to_gateway(qapp, tmp_path: Path):
 
 
 @pytest.mark.asyncio
-async def test_agent_worker_tier1_chat_passes_no_tools_to_gateway(qapp, tmp_path: Path):
+async def test_agent_worker_tier1_chat_passes_no_tools_to_gateway(tmp_path: Path):
     """In Tier 1, AgentWorker._process_chat must unconditionally pass tools=[] to the gateway."""
     bridge = UIBridge()
     chunks = [ChatChunk(text_delta="Response", finish_reason="stop")]
@@ -132,7 +131,7 @@ async def test_agent_worker_tier1_chat_passes_no_tools_to_gateway(qapp, tmp_path
 
 
 @pytest.mark.asyncio
-async def test_unauthorized_tool_call_rejected_and_audited_when_tools_suppressed(qapp, tmp_path: Path):
+async def test_unauthorized_tool_call_rejected_and_audited_when_tools_suppressed(tmp_path: Path):
     """Unsolicited tool calls when tools are suppressed must be rejected with PermissionDeniedError and audited."""
     turn1_chunks = [
         ChatChunk(
@@ -173,7 +172,7 @@ async def test_unauthorized_tool_call_rejected_and_audited_when_tools_suppressed
 
 
 @pytest.mark.asyncio
-async def test_unauthorized_tool_call_stays_blocked_when_audit_logging_fails(qapp, tmp_path: Path, monkeypatch):
+async def test_unauthorized_tool_call_stays_blocked_when_audit_logging_fails(tmp_path: Path, monkeypatch):
     """If audit ledger logging raises an exception, the unauthorized tool call must still remain blocked."""
     turn1_chunks = [
         ChatChunk(
@@ -223,7 +222,7 @@ async def test_unauthorized_tool_call_stays_blocked_when_audit_logging_fails(qap
 
 
 @pytest.mark.asyncio
-async def test_valid_tool_call_executed_through_firewall(qapp, tmp_path: Path):
+async def test_valid_tool_call_executed_through_firewall(tmp_path: Path):
     """Model tool call must be intercepted and executed via ExecutionFirewall, feeding result back."""
     target_file = tmp_path / "secret.txt"
     target_file.write_text("TOP SECRET CONTENT", encoding="utf-8")
@@ -271,7 +270,7 @@ async def test_valid_tool_call_executed_through_firewall(qapp, tmp_path: Path):
 
 
 @pytest.mark.asyncio
-async def test_unknown_tool_rejected_and_audited(qapp, tmp_path: Path):
+async def test_unknown_tool_rejected_and_audited(tmp_path: Path):
     """Unknown or unapproved tool calls must fail closed, return error safely, and be logged to audit."""
     bridge = UIBridge()
     turn1_chunks = [
@@ -307,7 +306,7 @@ async def test_unknown_tool_rejected_and_audited(qapp, tmp_path: Path):
 
 
 @pytest.mark.asyncio
-async def test_malformed_arguments_rejected(qapp, tmp_path: Path):
+async def test_malformed_arguments_rejected(tmp_path: Path):
     """Malformed non-JSON arguments must not crash the worker or execute any tool."""
     bridge = UIBridge()
     turn1_chunks = [
@@ -338,7 +337,7 @@ async def test_malformed_arguments_rejected(qapp, tmp_path: Path):
 
 
 @pytest.mark.asyncio
-async def test_denied_approval_aborts_execution(qapp, tmp_path: Path):
+async def test_denied_approval_aborts_execution(tmp_path: Path):
     """When human user or policy denies an approval request, tool must not execute."""
     dest_file = tmp_path / "never_write.txt"
     bridge = UIBridge()
@@ -378,7 +377,7 @@ async def test_denied_approval_aborts_execution(qapp, tmp_path: Path):
 
 
 @pytest.mark.asyncio
-async def test_streaming_duplicate_execution_prevention(qapp, tmp_path: Path):
+async def test_streaming_duplicate_execution_prevention(tmp_path: Path):
     """During streaming, multiple partial chunks for the same tool call must not trigger multiple executions."""
     target_file = tmp_path / "stream_read.txt"
     target_file.write_text("STREAM TEST", encoding="utf-8")
@@ -409,7 +408,7 @@ async def test_streaming_duplicate_execution_prevention(qapp, tmp_path: Path):
 
 
 @pytest.mark.asyncio
-async def test_prohibited_tool_call_hard_denied(qapp, tmp_path: Path):
+async def test_prohibited_tool_call_hard_denied(tmp_path: Path):
     """Prohibited actions like format_disk or reg_delete are hard-denied and audited without execution."""
     bridge = UIBridge()
     turn1_chunks = [
@@ -445,7 +444,7 @@ async def test_prohibited_tool_call_hard_denied(qapp, tmp_path: Path):
 
 
 @pytest.mark.asyncio
-async def test_tool_execution_failure_safe_delivery(qapp, tmp_path: Path):
+async def test_tool_execution_failure_safe_delivery(tmp_path: Path):
     """When a tool raises an unexpected runtime exception, it is caught safely without leaking secrets or crashing."""
     bridge = UIBridge()
     # Read a non-existent file in workspace
@@ -479,7 +478,7 @@ async def test_tool_execution_failure_safe_delivery(qapp, tmp_path: Path):
 
 
 @pytest.mark.asyncio
-async def test_sec01_a_duplicate_tool_call_in_same_turn_preserves_protocol(qapp, tmp_path: Path):
+async def test_sec01_a_duplicate_tool_call_in_same_turn_preserves_protocol(tmp_path: Path):
     """When a model declares two tool calls with the same ID, side effects run once, but protocol requires two corresponding tool responses."""
     target_file = tmp_path / "dup_test.txt"
     target_file.write_text("DUP DATA", encoding="utf-8")
@@ -542,7 +541,7 @@ async def test_sec01_a_duplicate_tool_call_in_same_turn_preserves_protocol(qapp,
 
 
 @pytest.mark.asyncio
-async def test_sec01_b_distinct_calls_without_ids_not_overwritten(qapp, tmp_path: Path):
+async def test_sec01_b_distinct_calls_without_ids_not_overwritten(tmp_path: Path):
     """When a provider omits tool IDs, multiple distinct calls to the same tool must not overwrite each other."""
     f1 = tmp_path / "file1.txt"
     f1.write_text("CONTENT 1", encoding="utf-8")
@@ -594,7 +593,7 @@ async def test_sec01_b_distinct_calls_without_ids_not_overwritten(qapp, tmp_path
 
 
 @pytest.mark.asyncio
-async def test_sec01_c_tool_turn_limit_triggers_final_response(qapp, tmp_path: Path):
+async def test_sec01_c_tool_turn_limit_triggers_final_response(tmp_path: Path):
     """When max_tool_turns (5) is reached, worker must request a final assistant response with tools=None, preventing silent truncation."""
     f = tmp_path / "loop.txt"
     f.write_text("LOOP DATA", encoding="utf-8")
@@ -636,7 +635,7 @@ async def test_sec01_c_tool_turn_limit_triggers_final_response(qapp, tmp_path: P
 
 
 @pytest.mark.asyncio
-async def test_sec01_d_error_message_sanitization(qapp, tmp_path: Path):
+async def test_sec01_d_error_message_sanitization(tmp_path: Path):
     """Exceptions containing API keys and private user paths must be sanitized before being added to history or emitted."""
     bridge = UIBridge()
 
@@ -691,7 +690,7 @@ async def test_sec01_d_error_message_sanitization(qapp, tmp_path: Path):
 
 
 @pytest.mark.asyncio
-async def test_sec01_a_repeated_id_across_iterations(qapp, tmp_path: Path):
+async def test_sec01_a_repeated_id_across_iterations(tmp_path: Path):
     """When a model hallucinates and repeats a tool call ID in a subsequent loop iteration, side-effects are not repeated and protocol is preserved."""
     target_file = tmp_path / "iter_test.txt"
     target_file.write_text("ITERATION DATA", encoding="utf-8")
@@ -755,7 +754,7 @@ async def test_sec01_a_repeated_id_across_iterations(qapp, tmp_path: Path):
 
 
 @pytest.mark.asyncio
-async def test_sec01_c_normal_completion_before_limit(qapp, tmp_path: Path):
+async def test_sec01_c_normal_completion_before_limit(tmp_path: Path):
     """When a model finishes naturally on turn 2, the extra tools=None final turn is not triggered."""
     f = tmp_path / "normal.txt"
     f.write_text("NORMAL DATA", encoding="utf-8")
@@ -827,7 +826,7 @@ def test_finding_a_forward_slash_and_mixed_path_sanitization():
 
 
 @pytest.mark.asyncio
-async def test_finding_a_agent_worker_forward_slash_sanitization(qapp, tmp_path: Path):
+async def test_finding_a_agent_worker_forward_slash_sanitization(tmp_path: Path):
     """AgentWorker._process_chat must redact forward-slash user paths when exceptions occur."""
     bridge = UIBridge()
     turn1_chunks = [
@@ -873,7 +872,7 @@ async def test_finding_a_agent_worker_forward_slash_sanitization(qapp, tmp_path:
 
 
 @pytest.mark.asyncio
-async def test_finding_b_stale_cached_tool_results_across_iterations(qapp, tmp_path: Path):
+async def test_finding_b_stale_cached_tool_results_across_iterations(tmp_path: Path):
     """Finding B: Provider omitting tool IDs must not cause stale cached results in later iterations.
     
     1. read_file('config.json') -> returns 'v1'
@@ -952,7 +951,7 @@ async def test_finding_b_stale_cached_tool_results_across_iterations(qapp, tmp_p
 
 
 @pytest.mark.asyncio
-async def test_finding_b_within_response_dedup_without_ids(qapp, tmp_path: Path):
+async def test_finding_b_within_response_dedup_without_ids(tmp_path: Path):
     """Duplicate calls without IDs within the SAME assistant response must not execute twice."""
     target_file = tmp_path / "within_response.txt"
     target_file.write_text("INITIAL", encoding="utf-8")
@@ -1009,7 +1008,7 @@ async def test_finding_b_within_response_dedup_without_ids(qapp, tmp_path: Path)
 
 
 @pytest.mark.asyncio
-async def test_agent_worker_voice_listen_integration(qapp):
+async def test_agent_worker_voice_listen_integration():
     """ARCH-03: AgentWorker.submit_listen triggers voice pipeline and emits user message."""
     from unittest.mock import AsyncMock, MagicMock
     from caelus.speech.pipeline import VoicePipeline
@@ -1032,7 +1031,7 @@ async def test_agent_worker_voice_listen_integration(qapp):
 
 
 @pytest.mark.asyncio
-async def test_agent_worker_memory_context_injection(qapp, tmp_path):
+async def test_agent_worker_memory_context_injection(tmp_path):
     """ARCH-03: AgentWorker retrieves memories via HybridRetriever and injects into history."""
     from unittest.mock import AsyncMock, MagicMock
     from caelus.memory.hybrid import HybridRetriever

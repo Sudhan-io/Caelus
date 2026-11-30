@@ -1,4 +1,4 @@
-"""UI bridge for task planning and execution across CLI (Rich) and GUI (PySide6)."""
+"""UI bridge for task planning and execution across CLI (Rich) and Desktop IPC."""
 
 from __future__ import annotations
 
@@ -11,18 +11,7 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
-from enum import Enum
-
-try:
-    from caelus.ui.bridge import CompanionState
-except Exception:
-    class CompanionState(str, Enum):  # type: ignore
-        IDLE = "idle"
-        LISTENING = "listening"
-        THINKING = "thinking"
-        SPEAKING = "speaking"
-        WAITING_APPROVAL = "waiting_approval"
-        ERROR = "error"
+from caelus.core.bridge import CompanionState
 
 from caelus.tasks.models import (
     PlanCompletedEvent,
@@ -42,7 +31,7 @@ logger = logging.getLogger(__name__)
 
 
 class TaskUIBridge:
-    """Bridges task events and models to terminal (Rich) and desktop GUI (PySide6)."""
+    """Bridges task events and models to terminal (Rich) and desktop bridge signals."""
 
     def __init__(
         self,
@@ -72,7 +61,7 @@ class TaskUIBridge:
         return (event.plan_id, type(event).__name__, id(event))
 
     def _emit_gui_signal(self, signal_name: str, args_multi: tuple, arg_single: Any = None) -> None:
-        """Safely forwards a payload to a PySide6 signal on gui_bridge, handling both multi-arg and single-arg forms."""
+        """Safely forwards a payload to a bridge signal on gui_bridge, handling multi-arg and single-arg forms."""
         if self.gui_bridge is None:
             return
         sig = getattr(self.gui_bridge, signal_name, None)
@@ -363,14 +352,6 @@ class TaskUIBridge:
         """Renders the TaskExecutionReport into clean Markdown."""
         return render_report_markdown(report)
 
-    def render_plan_html(self, plan: TaskPlan) -> str:
-        """Renders the TaskPlan into styled dark-theme HTML for Qt GUI views."""
-        return render_plan_html(plan)
-
-    def render_report_html(self, report: TaskExecutionReport) -> str:
-        """Renders the TaskExecutionReport into styled dark-theme HTML for Qt GUI views."""
-        return render_report_html(report)
-
 
 def _get_status_badge(status: Union[TaskStatus, str]) -> Tuple[str, str]:
     """Returns (display_text, hex_color) for a task or step status."""
@@ -464,144 +445,3 @@ def render_report_markdown(report: TaskExecutionReport) -> str:
         lines.append(f"| `{s_id}` | {title} | {tool} | **{step_badge}** | {ver_display} | {details_single} |")
 
     return "\n".join(lines)
-
-
-def render_plan_html(plan: TaskPlan) -> str:
-    """Renders a TaskPlan into a styled dark-theme HTML card."""
-    total_steps = len(plan.steps)
-    completed_steps = sum(1 for s in plan.steps if s.status == TaskStatus.COMPLETED)
-    pct = int((completed_steps / total_steps * 100)) if total_steps > 0 else 0
-
-    badge, color = _get_status_badge(plan.status)
-
-    html = f"""
-    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background: #1a202c; color: #e2e8f0; border-radius: 8px; padding: 16px; border: 1px solid #2d3748; margin-bottom: 12px;">
-      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px;">
-        <h3 style="margin: 0; color: #63b3ed; font-size: 16px;">📋 {escape(plan.objective)}</h3>
-        <span style="background: {color}; color: #1a202c; padding: 3px 8px; border-radius: 12px; font-size: 11px; font-weight: bold;">{badge}</span>
-      </div>
-      <div style="color: #a0aec0; font-size: 12px; margin-bottom: 8px;">
-        <span>Plan ID: <code style="background: #2d3748; padding: 2px 4px; border-radius: 3px;">{escape(plan.id)}</code></span> &bull;
-        <span>Steps: {completed_steps}/{total_steps} ({pct}%)</span> &bull;
-        <span>Approved: {'Yes' if plan.approved else 'No'}</span>
-      </div>
-      <div style="background: #2d3748; border-radius: 4px; height: 6px; overflow: hidden; margin-bottom: 12px;">
-        <div style="background: {color}; width: {pct}%; height: 100%;"></div>
-      </div>
-    """
-
-    if plan.final_summary:
-        html += f"""
-        <div style="background: #2d3748; border-left: 3px solid {color}; padding: 8px 12px; border-radius: 4px; font-size: 13px; margin-bottom: 12px;">
-          {escape(plan.final_summary)}
-        </div>
-        """
-
-    html += """
-      <table style="width: 100%; border-collapse: collapse; font-size: 12px;">
-        <thead>
-          <tr style="border-bottom: 1px solid #4a5568; text-align: left; color: #a0aec0;">
-            <th style="padding: 6px 4px;">#</th>
-            <th style="padding: 6px 4px;">Step</th>
-            <th style="padding: 6px 4px;">Tool</th>
-            <th style="padding: 6px 4px;">Prereqs</th>
-            <th style="padding: 6px 4px;">Status</th>
-          </tr>
-        </thead>
-        <tbody>
-    """
-
-    for idx, s in enumerate(plan.steps, 1):
-        s_badge, s_color = _get_status_badge(s.status)
-        tool_str = escape(s.tool_name) if s.tool_name else "<span style='color: #718096;'>None</span>"
-        deps_str = escape(", ".join(s.dependencies)) if s.dependencies else "<span style='color: #718096;'>None</span>"
-
-        html += f"""
-          <tr style="border-bottom: 1px solid #2d3748;">
-            <td style="padding: 6px 4px; color: #718096;">{idx}</td>
-            <td style="padding: 6px 4px; font-weight: 500;">{escape(s.title)}</td>
-            <td style="padding: 6px 4px; color: #81e6d9;">{tool_str}</td>
-            <td style="padding: 6px 4px; color: #d6bcfa;">{deps_str}</td>
-            <td style="padding: 6px 4px;"><span style="color: {s_color}; font-weight: bold;">{s_badge}</span></td>
-          </tr>
-        """
-
-    html += """
-        </tbody>
-      </table>
-    </div>
-    """
-    return html
-
-
-def render_report_html(report: TaskExecutionReport) -> str:
-    """Renders a TaskExecutionReport into a styled dark-theme HTML card."""
-    pct = int((report.completed_steps / report.total_steps * 100)) if report.total_steps > 0 else 0
-    badge, color = _get_status_badge(report.status)
-
-    html = f"""
-    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background: #1a202c; color: #e2e8f0; border-radius: 8px; padding: 16px; border: 1px solid #2d3748; margin-bottom: 12px;">
-      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px;">
-        <h3 style="margin: 0; color: #63b3ed; font-size: 16px;">📊 {escape(report.objective)}</h3>
-        <span style="background: {color}; color: #1a202c; padding: 3px 8px; border-radius: 12px; font-size: 11px; font-weight: bold;">{badge}</span>
-      </div>
-      <div style="color: #a0aec0; font-size: 12px; margin-bottom: 8px;">
-        <span>Plan ID: <code style="background: #2d3748; padding: 2px 4px; border-radius: 3px;">{escape(report.plan_id)}</code></span> &bull;
-        <span>Completed: {report.completed_steps}/{report.total_steps} ({pct}%)</span> &bull;
-        <span>Failed: {report.failed_steps}</span> &bull;
-        <span>Duration: {report.duration_seconds:.2f}s</span>
-      </div>
-      <div style="background: #2d3748; border-radius: 4px; height: 6px; overflow: hidden; margin-bottom: 12px;">
-        <div style="background: {color}; width: {pct}%; height: 100%;"></div>
-      </div>
-    """
-
-    if report.final_output:
-        html += f"""
-        <div style="background: #2d3748; padding: 10px; border-radius: 4px; font-size: 12px; margin-bottom: 12px; white-space: pre-wrap; font-family: monospace;">
-          {escape(report.final_output)}
-        </div>
-        """
-
-    html += """
-      <table style="width: 100%; border-collapse: collapse; font-size: 12px;">
-        <thead>
-          <tr style="border-bottom: 1px solid #4a5568; text-align: left; color: #a0aec0;">
-            <th style="padding: 6px 4px;">Step</th>
-            <th style="padding: 6px 4px;">Tool</th>
-            <th style="padding: 6px 4px;">Status</th>
-            <th style="padding: 6px 4px;">Verified</th>
-            <th style="padding: 6px 4px;">Details</th>
-          </tr>
-        </thead>
-        <tbody>
-    """
-
-    for s in report.step_summaries:
-        status_val = s.get("status", "")
-        s_badge, s_color = _get_status_badge(status_val)
-        tool_str = escape(s.get("tool") or "") or "<span style='color: #718096;'>None</span>"
-        ver_val = s.get("verified")
-        ver_str = "<span style='color: #48bb78;'>✓ Passed</span>" if ver_val is True else ("<span style='color: #f56565;'>✗ Failed</span>" if ver_val is False else "<span style='color: #718096;'>-</span>")
-
-        details = s.get("error") or s.get("result") or ""
-        details_single = escape(details.replace("\n", " ").strip())
-        if len(details_single) > 50:
-            details_single = details_single[:47] + "..."
-
-        html += f"""
-          <tr style="border-bottom: 1px solid #2d3748;">
-            <td style="padding: 6px 4px; font-weight: 500;">{escape(s.get("title", ""))}</td>
-            <td style="padding: 6px 4px; color: #81e6d9;">{tool_str}</td>
-            <td style="padding: 6px 4px;"><span style="color: {s_color}; font-weight: bold;">{s_badge}</span></td>
-            <td style="padding: 6px 4px;">{ver_str}</td>
-            <td style="padding: 6px 4px; color: #a0aec0; font-size: 11px;">{details_single}</td>
-          </tr>
-        """
-
-    html += """
-        </tbody>
-      </table>
-    </div>
-    """
-    return html

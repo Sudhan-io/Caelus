@@ -213,9 +213,7 @@ async def test_cli_local_unavailable_diagnostic():
 
 
 def test_gui_enforces_local_only_policy():
-    """Ensure desktop GUI unconditionally enforces RoutingPolicy.LOCAL_ONLY."""
-    from PySide6.QtWidgets import QApplication
-    _ = QApplication.instance() or QApplication([])
+    """Ensure headless CaelusApp unconditionally enforces RoutingPolicy.LOCAL_ONLY."""
     from unittest.mock import MagicMock
     from caelus.app import CaelusApp
     from caelus.gateway.router import RoutingPolicy
@@ -655,5 +653,39 @@ async def test_cli_repl_plan_approval_handler_auto_approve():
     resp = await appr_mgr.handler(req)
     assert resp.approved is True
     assert "Auto-approved" in resp.reason
+
+
+@pytest.mark.asyncio
+async def test_cli_daemon_stop_calls_named_pipe_client_call(monkeypatch):
+    """Ensure `caelus daemon stop` calls NamedPipeClient.call('caelus.stop', {})."""
+    import caelus.cli
+    from io import StringIO
+    from rich.console import Console
+    from unittest.mock import MagicMock
+
+    mock_client = MagicMock()
+    mock_client.call.return_value = {"status": "stopping"}
+    monkeypatch.setattr(caelus.cli, "NamedPipeClient", lambda *args, **kwargs: mock_client)
+
+    buf = StringIO()
+    code = await caelus.cli.handle_daemon_command(["stop"], console=Console(file=buf))
+    assert code == 0
+    mock_client.connect.assert_called_once()
+    mock_client.call.assert_called_once_with("caelus.stop", {})
+    mock_client.close.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_cli_daemon_help():
+    """Ensure `caelus daemon --help` exits 0 with usage instructions."""
+    import caelus.cli
+    from io import StringIO
+    from rich.console import Console
+
+    buf = StringIO()
+    code = await caelus.cli.handle_daemon_command(["--help"], console=Console(file=buf))
+    assert code == 0
+    assert "Usage: caelus daemon" in buf.getvalue()
+
 
 

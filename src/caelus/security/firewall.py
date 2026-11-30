@@ -195,12 +195,15 @@ TIER_1_TOOLS: Set[str] = {
     "list_directory",
     "get_system_metrics",
     "search_local_history",
+    "search_obsidian_vault",
+    "query_knowledge_graph",
 }
 
 TIER_2_TOOLS: Set[str] = {
     "write_file",
     "append_file",
     "focus_application",
+    "write_obsidian_note",
 }
 
 TIER_3_TOOLS: Set[str] = {
@@ -493,6 +496,29 @@ class PolicyAuthorizer:
                 )
                 raise
 
+        # 3b. Fail-closed Quarantine Mode enforcement before Tier-2 approval or EXECUTE_INTENT
+        if tool_name in {"search_local_history", "search_obsidian_vault", "query_knowledge_graph", "write_obsidian_note"}:
+            fw = getattr(self, "_firewall", None)
+            q_active = bool(
+                getattr(self, "quarantine_mode", False)
+                or (fw is not None and getattr(fw, "quarantine_mode", False))
+                or (callable(getattr(self, "quarantine_check", None)) and self.quarantine_check())
+                or (fw is not None and callable(getattr(fw, "quarantine_check", None)) and fw.quarantine_check())
+            )
+            if q_active:
+                err_msg = f"Tool '{tool_name}' is disabled while Core Quarantine Mode is active."
+                self.audit_ledger.append_event(
+                    session_id=session_id,
+                    turn_id=turn_id,
+                    tool_name=tool_name,
+                    arguments=arguments,
+                    tier=cap.tier,
+                    decision="DENY",
+                    outcome="DENIED",
+                    error=err_msg,
+                )
+                raise PermissionDeniedError(err_msg)
+
         # 4. Tiered Approval Engine
         approval_id: Optional[str] = None
         decision = "ALLOW"
@@ -665,7 +691,18 @@ class ToolExecutor:
                 "ram_percent": psutil.virtual_memory().percent,
             }
 
+        def _is_quarantined() -> bool:
+            fw = getattr(self, "_firewall", None)
+            return bool(
+                getattr(self, "quarantine_mode", False)
+                or (fw is not None and getattr(fw, "quarantine_mode", False))
+                or (callable(getattr(self, "quarantine_check", None)) and self.quarantine_check())
+                or (fw is not None and callable(getattr(fw, "quarantine_check", None)) and fw.quarantine_check())
+            )
+
         if tool_name == "search_local_history":
+            if _is_quarantined():
+                return "Local memory retrieval is disabled while Core Quarantine Mode is active."
             query = arguments["query"]
             retriever = self.retriever
             store = self.memory_store
@@ -708,6 +745,87 @@ class ToolExecutor:
                 return "Local memory store is not configured or unavailable."
 
             return HistorySearchResult(raw_matches or [])
+
+        if tool_name == "search_obsidian_vault":
+            if _is_quarantined():
+                raise PermissionDeniedError("Obsidian vault retrieval is disabled while Core Quarantine Mode is active.")
+            query = arguments["query"]
+            limit = max(1, min(int(arguments.get("limit", 5)), 20))
+            fw = getattr(self, "_firewall", None)
+            vault = getattr(self, "obsidian_vault", None) or (getattr(fw, "obsidian_vault", None) if fw else None)
+            if vault is None or (hasattr(vault, "is_available") and not vault.is_available()):
+                return "Obsidian vault is not configured or enabled."
+            if hasattr(vault, "sync_vault_to_store") and self.memory_store is not None:
+                try:
+                    await vault.sync_vault_to_store(self.memory_store)
+                except Exception:
+                    pass
+            if self.retriever is not None and hasattr(self.retriever, "retrieve"):
+                try:
+                    hits = await self.retriever.retrieve(query, limit=limit, categories=["obsidian_note"])
+                    return [
+                        {
+                            "title": (r.metadata or {}).get("title", r.id),
+                            "path": (r.metadata or {}).get("vault_rel_path", ""),
+                            "tags": (r.metadata or {}).get("tags", []),
+                            "kg_neighbors": (r.metadata or {}).get("kg_neighbors", []),
+                            "snippet": r.content[:400],
+                        }
+                        for r in hits
+                    ]
+                except Exception as exc:
+                    return f"Error searching Obsidian vault: {exc}"
+            if self.memory_store is not None and hasattr(self.memory_store, "search_lexical"):
+                try:
+                    hits = await self.memory_store.search_lexical(query, limit=limit, category="obsidian_note")
+                except TypeError:
+                    hits = [
+                        r for r in await self.memory_store.search_lexical(query, limit=limit * 4)
+                        if r.category == "obsidian_note"
+                    ][:limit]
+                return [
+                    {"title": (r.metadata or {}).get("title", r.id), "snippet": r.content[:400]}
+                    for r in hits
+                ]
+            return "Obsidian vault / memory store is not configured."
+
+        if tool_name == "query_knowledge_graph":
+            if _is_quarantined():
+                raise PermissionDeniedError("Knowledge Graph access is disabled while Core Quarantine Mode is active.")
+            entity = arguments["entity"]
+            depth = max(1, min(int(arguments.get("depth", 1)), 2))
+            if self.memory_store is None or not hasattr(self.memory_store, "get_kg_neighbors"):
+                return "Knowledge Graph store is not configured."
+            graph = await self.memory_store.get_kg_neighbors(entity, depth=depth)
+            if not graph.get("edges") and hasattr(self.memory_store, "search_kg_nodes"):
+                matches = await self.memory_store.search_kg_nodes(entity, limit=5)
+                graph["matching_nodes"] = matches
+            return graph
+
+        if tool_name == "write_obsidian_note":
+            if _is_quarantined():
+                raise PermissionDeniedError("Obsidian note writing is disabled while Core Quarantine Mode is active.")
+            fw = getattr(self, "_firewall", None)
+            vault = getattr(self, "obsidian_vault", None) or (getattr(fw, "obsidian_vault", None) if fw else None)
+            if vault is None or (hasattr(vault, "is_available") and not vault.is_available()):
+                return "Obsidian vault is not configured or enabled."
+            try:
+                written = await asyncio.to_thread(
+                    vault.write_note,
+                    arguments["relative_path"],
+                    arguments["content"],
+                    bool(arguments.get("append", False)),
+                    False,
+                )
+            except (PathSecurityViolationError, ValueError) as exc:
+                raise PermissionDeniedError(f"Obsidian note path rejected: {exc}") from exc
+            if self.memory_store is not None and hasattr(vault, "sync_vault_to_store"):
+                await vault.sync_vault_to_store(self.memory_store)
+            try:
+                rel_out = written.relative_to(vault.vault_path).as_posix()
+            except Exception:
+                rel_out = written.name
+            return f"Obsidian note written: {rel_out}"
 
         if tool_name == "focus_application":
             window_title = arguments["window_title"]

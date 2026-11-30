@@ -1,0 +1,13 @@
+[package]
+name = "caelus-sandbox"
+version = "0.1.0"
+edition = "2021"
+description = "Out-of-process Win32 Job Object & Restricted Token sandbox runner for CAELUS."
+
+[[bin]]
+name = "caelus-sandbox"
+path = "src/main.rs"
+
+[dependencies]
+caelus-win32 = { path = "../caelus-win32" }
+serde_json = "1.0"

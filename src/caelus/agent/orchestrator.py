@@ -18,7 +18,11 @@ from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List, Optional, Tuple, Union
 
 from caelus.gateway.router import ModelGateway
-from caelus.memory.context_compactor import ContextCompactor
+from caelus.memory.context_compactor import (
+    ContextCompactor,
+    estimate_history_tokens,
+    estimate_tools_tokens,
+)
 from caelus.protocols import PermissionDeniedError
 from caelus.security.firewall import ExecutionFirewall
 from caelus.types import ChatChunk, ChatMessage, Role, ToolCall
@@ -292,13 +296,47 @@ class AgentOrchestrator:
             yield evt_cancel
             return
 
-        # 1. Compact history if ContextCompactor is wired
+        # 1. Project history non-destructively for active model & tools (raw history stays intact)
         self.last_compaction_error = None
+        initial_tools = tools if tools is not None else (self.firewall.get_tool_definitions() if self.firewall else None)
+        model_num_ctx: Optional[int] = None
+        try:
+            policy_val = getattr(getattr(self.gateway, "policy", None), "value", "")
+            if policy_val == "cloud_only":
+                cand_ctx = getattr(getattr(self.gateway, "openrouter", None), "context_window", None)
+            else:
+                cand_ctx = getattr(getattr(getattr(self.gateway, "ollama", None), "inference_config", None), "num_ctx", None)
+            if isinstance(cand_ctx, int) and not isinstance(cand_ctx, bool) and cand_ctx > 0:
+                model_num_ctx = cand_ctx
+        except Exception:
+            model_num_ctx = None
+        tool_schema_tokens = estimate_tools_tokens(initial_tools)
+        dynamic_budget: Optional[int] = None
+        working_history: List[ChatMessage] = [m.model_copy(deep=True) for m in history]
+
         if self.compactor:
             _transition_state(TurnState.COMPACTING, "Compacting conversational context")
             try:
-                compacted, _ = await self.compactor.compact(list(history))
-                history[:] = list(compacted)
+                if hasattr(self.compactor, "compute_dynamic_budget"):
+                    cand_budget = self.compactor.compute_dynamic_budget(
+                        model_num_ctx=model_num_ctx,
+                        tool_schema_tokens=tool_schema_tokens,
+                    )
+                    if isinstance(cand_budget, int) and not isinstance(cand_budget, bool):
+                        dynamic_budget = cand_budget
+                sig_params = inspect.signature(self.compactor.compact).parameters
+                if "session_id" in sig_params or any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_params.values()
+                ):
+                    compacted, _ = await self.compactor.compact(
+                        list(history),
+                        session_id=session_id,
+                        model_num_ctx=model_num_ctx,
+                        tool_schema_tokens=tool_schema_tokens,
+                    )
+                else:
+                    compacted, _ = await self.compactor.compact(list(history))
+                working_history = list(compacted)
             except Exception as e:
                 self.last_compaction_error = str(e)
                 logger.warning("Context compaction failed during turn: %s", e)
@@ -330,7 +368,7 @@ class AgentOrchestrator:
                 _transition_state(TurnState.STREAMING_LLM, f"Streaming LLM iteration {turn_counter}")
 
                 try:
-                    async for chunk in self.gateway.stream_chat(history, tools=active_tools):
+                    async for chunk in self.gateway.stream_chat(working_history, tools=active_tools):
                         if _is_cancelled():
                             _transition_state(TurnState.CANCELLED, _get_cancel_reason())
                             evt_cancel = TurnCancelled(reason=_get_cancel_reason(), turn_counter=turn_counter)
@@ -411,7 +449,9 @@ class AgentOrchestrator:
 
                 if not completed_tool_calls:
                     if reply_text:
-                        history.append(ChatMessage(role=Role.ASSISTANT, content=reply_text))
+                        final_asst = ChatMessage(role=Role.ASSISTANT, content=reply_text)
+                        history.append(final_asst)
+                        working_history.append(final_asst.model_copy(deep=True))
                     _transition_state(TurnState.COMPLETED, "Response completed without tool calls")
                     evt_done = TurnCompleted(
                         final_text=reply_text,
@@ -423,13 +463,13 @@ class AgentOrchestrator:
                     break
 
                 # Record assistant message containing tool calls
-                history.append(
-                    ChatMessage(
-                        role=Role.ASSISTANT,
-                        content=reply_text or None,
-                        tool_calls=completed_tool_calls,
-                    )
+                asst_tc_msg = ChatMessage(
+                    role=Role.ASSISTANT,
+                    content=reply_text or None,
+                    tool_calls=completed_tool_calls,
                 )
+                history.append(asst_tc_msg)
+                working_history.append(asst_tc_msg.model_copy(deep=True))
 
                 # Process all completed tool calls strictly via ExecutionFirewall
                 _transition_state(TurnState.EXECUTING_TOOL, f"Executing {len(completed_tool_calls)} tool calls")
@@ -473,14 +513,26 @@ class AgentOrchestrator:
                     yield req_evt
 
                     if cached_result is not None:
-                        history.append(
-                            ChatMessage(
-                                role=Role.TOOL,
-                                content=cached_result,
-                                name=tc.name,
-                                tool_call_id=tc.id or None,
-                            )
+                        tool_msg_cached = ChatMessage(
+                            role=Role.TOOL,
+                            content=cached_result,
+                            name=tc.name,
+                            tool_call_id=tc.id or None,
                         )
+                        history.append(tool_msg_cached)
+                        working_history.append(tool_msg_cached.model_copy(deep=True))
+                        if (
+                            self.compactor
+                            and isinstance(dynamic_budget, int)
+                            and estimate_history_tokens(working_history) > dynamic_budget
+                        ):
+                            working_history = self.compactor.micro_compact(working_history)
+                            if estimate_history_tokens(working_history) > dynamic_budget:
+                                working_history, _ = await self.compactor.compact(
+                                    working_history,
+                                    budget_override=dynamic_budget,
+                                    session_id=session_id,
+                                )
                         exec_evt = ToolExecuted(tool_call=tc, result=cached_result, is_cached=True, is_error=False)
                         await _emit_and_yield(exec_evt)
                         yield exec_evt
@@ -549,15 +601,29 @@ class AgentOrchestrator:
                     if tc.id:
                         executed_id_cache[tc.id] = res_str
 
-                    history.append(
-                        ChatMessage(
-                            role=Role.TOOL,
-                            content=res_str,
-                            name=tc.name,
-                            tool_call_id=tc.id or None,
-                        )
+                    tool_msg_exec = ChatMessage(
+                        role=Role.TOOL,
+                        content=res_str,
+                        name=tc.name,
+                        tool_call_id=tc.id or None,
                     )
+                    history.append(tool_msg_exec)
+                    working_history.append(tool_msg_exec.model_copy(deep=True))
                     total_tool_calls_executed += 1
+
+                    # Mid-loop Stage 1 micro-compaction + Stage 2/3 escalation if tool outputs exceed budget
+                    if (
+                        self.compactor
+                        and isinstance(dynamic_budget, int)
+                        and estimate_history_tokens(working_history) > dynamic_budget
+                    ):
+                        working_history = self.compactor.micro_compact(working_history)
+                        if estimate_history_tokens(working_history) > dynamic_budget:
+                            working_history, _ = await self.compactor.compact(
+                                working_history,
+                                budget_override=dynamic_budget,
+                                session_id=session_id,
+                            )
 
                     exec_evt = ToolExecuted(tool_call=tc, result=res_str, is_cached=False, is_error=is_error)
                     await _emit_and_yield(exec_evt)
@@ -576,7 +642,7 @@ class AgentOrchestrator:
 
                     final_reply = []
                     try:
-                        async for chunk in self.gateway.stream_chat(history, tools=None):
+                        async for chunk in self.gateway.stream_chat(working_history, tools=None):
                             if _is_cancelled():
                                 _transition_state(TurnState.CANCELLED, _get_cancel_reason())
                                 evt_cancel = TurnCancelled(reason=_get_cancel_reason(), turn_counter=turn_counter)
@@ -592,7 +658,9 @@ class AgentOrchestrator:
                                 yield tok_evt
                         final_text = "".join(final_reply)
                         if final_text:
-                            history.append(ChatMessage(role=Role.ASSISTANT, content=final_text))
+                            final_end_msg = ChatMessage(role=Role.ASSISTANT, content=final_text)
+                            history.append(final_end_msg)
+                            working_history.append(final_end_msg.model_copy(deep=True))
                         _transition_state(TurnState.COMPLETED, "Turn finalized successfully")
                         comp_evt = TurnCompleted(
                             final_text=final_text,

@@ -19,6 +19,11 @@ dist/
 *.egg-info/
 *.egg
 
+# Tauri / Node / Rust Build Artifacts
+desktop/node_modules/
+desktop/dist/
+desktop/src-tauri/target/
+
 # Private product and engineering references
 /docs/private-reference/
 

@@ -131,10 +131,13 @@ def test_synchronized_builtin_tools_match_firewall_tiers():
         "list_directory",
         "get_system_metrics",
         "search_local_history",
+        "search_obsidian_vault",
+        "query_knowledge_graph",
         "focus_application",
         "powershell_exec",
         "delete_file",
         "kill_process",
+        "write_obsidian_note",
     }
 
     # Verify disjointness

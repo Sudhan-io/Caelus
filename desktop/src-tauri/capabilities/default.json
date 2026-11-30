@@ -1,0 +1,12 @@
+{
+  "$schema": "https://raw.githubusercontent.com/tauri-apps/tauri/dev/crates/tauri-config-schema/schema.json",
+  "identifier": "default",
+  "description": "Default least-privilege capability set for Caelus Desktop",
+  "windows": ["main", "companion"],
+  "permissions": [
+    "core:default",
+    "global-shortcut:default",
+    "core:window:default",
+    "core:window:allow-start-dragging"
+  ]
+}

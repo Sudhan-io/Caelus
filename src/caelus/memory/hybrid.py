@@ -1,14 +1,15 @@
 """Hybrid retrieval engine combining lexical FTS5 BM25 and vector search with RRF."""
 
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 import re
 import time
-from typing import Dict, List, Optional, Sequence
+from typing import Dict, List, Optional, Sequence, Set
 
 from caelus.config import MemoryConfig
 from caelus.protocols import MemoryStore
 from caelus.types import MemoryRecord
 from caelus.memory.embedding import EmbeddingEngine
+from caelus.memory.memory_age import format_memory_staleness_caveat, memory_age_days, memory_age_label
 
 UNTRUSTED_CONTEXT_OPEN = '<retrieved_context integrity="untrusted">'
 UNTRUSTED_CONTEXT_CLOSE = "</retrieved_context>"
@@ -55,7 +56,7 @@ def reciprocal_rank_fusion(
     return dict(scores)
 
 
-def format_retrieved_context(memories: List[MemoryRecord]) -> str:
+def format_retrieved_context(memories: List[MemoryRecord], include_age_warnings: bool = True) -> str:
     """Formats retrieved memories into an untrusted context envelope with anti-injection boundaries."""
     if not memories:
         return ""
@@ -65,10 +66,19 @@ def format_retrieved_context(memories: List[MemoryRecord]) -> str:
         ANTI_INJECTION_NOTICE,
         "### Retrieved Relevant Knowledge & Context:",
     ]
+    now = time.time()
     for m in memories:
         category_tag = f"[{m.category}]"
         safe_content = sanitize_memory_content(m.content)
-        lines.append(f"- {category_tag} {safe_content}")
+        created_at = getattr(m, "created_at", None)
+        if include_age_warnings and created_at and memory_age_days(created_at, now=now) > 1.0:
+            label = memory_age_label(created_at, now=now)
+            lines.append(f"- {category_tag} [age: {label}] {safe_content}")
+            caveat = format_memory_staleness_caveat(created_at, now=now)
+            if caveat:
+                lines.append(f"  {caveat}")
+        else:
+            lines.append(f"- {category_tag} {safe_content}")
     lines.append(UNTRUSTED_CONTEXT_CLOSE)
     return "\n".join(lines)
 
@@ -119,6 +129,48 @@ class HybridRetriever:
         self.embedding_engine = embedding_engine
         self.config = config
         self._is_canonical_retriever = True
+        self._surfaced_by_session: "OrderedDict[str, Dict[str, float]]" = OrderedDict()
+        self._max_tracked_sessions = 64
+
+    def reset_session_dedup(self, session_id: Optional[str] = None) -> None:
+        """Clears per-session surfaced memory tracking."""
+        if session_id is None:
+            self._surfaced_by_session.clear()
+        else:
+            self._surfaced_by_session.pop(session_id, None)
+
+    def get_surfaced_ids(self, session_id: str) -> Set[str]:
+        """Returns a copy of memory IDs already surfaced in the given session."""
+        return set(self._surfaced_by_session.get(session_id, {}).keys())
+
+    def mark_surfaced(self, session_id: str, records: Sequence[MemoryRecord]) -> None:
+        """Records surfaced memory IDs with their created_at timestamps in a bounded LRU map."""
+        if not session_id or not records:
+            return
+        bucket = self._surfaced_by_session.get(session_id)
+        if bucket is None:
+            bucket = {}
+            self._surfaced_by_session[session_id] = bucket
+        self._surfaced_by_session.move_to_end(session_id)
+        while len(self._surfaced_by_session) > self._max_tracked_sessions:
+            self._surfaced_by_session.popitem(last=False)
+        for rec in records:
+            bucket[rec.id] = float(getattr(rec, "created_at", 0.0) or 0.0)
+
+    def unmark_surfaced(self, session_id: str, records: Sequence[MemoryRecord]) -> None:
+        """Removes surfaced records (e.g. if a turn fails before delivery)."""
+        bucket = self._surfaced_by_session.get(session_id)
+        if not bucket:
+            return
+        for rec in records:
+            bucket.pop(rec.id, None)
+
+    def _is_already_surfaced(self, seen_map: Dict[str, float], record: MemoryRecord) -> bool:
+        if record.id not in seen_map:
+            return False
+        prev_ts = seen_map[record.id]
+        cur_ts = float(getattr(record, "created_at", 0.0) or 0.0)
+        return cur_ts <= prev_ts
 
     async def retrieve(
         self,
@@ -126,15 +178,26 @@ class HybridRetriever:
         limit: Optional[int] = None,
         categories: Optional[Sequence[str]] = None,
         boost_recent: bool = True,
+        session_id: Optional[str] = None,
+        dedup_session: bool = False,
     ) -> List[MemoryRecord]:
         """Retrieves top relevant memories for the query using hybrid ranking or lexical fallback."""
         effective_limit = limit if limit is not None else self.config.max_retrieved_memories
+        seen_map = self._surfaced_by_session.get(session_id, {}) if (dedup_session and session_id) else {}
 
-        # Candidate pool: up to 20 for fusion
-        candidate_pool_size = max(20, effective_limit * 2)
+        # Candidate pool: up to 20 for fusion (expanded slightly when deduplicating)
+        candidate_pool_size = max(20, (effective_limit + len(seen_map)) * 2)
 
-        # 1. Lexical candidate search
-        lexical_candidates = await self.store.search_lexical(query, limit=candidate_pool_size)
+        # 1. Lexical candidate search (pass single category into SQLite to prevent post-filter starvation)
+        if categories and len(categories) == 1:
+            try:
+                lexical_candidates = await self.store.search_lexical(
+                    query, limit=candidate_pool_size, category=categories[0]
+                )
+            except TypeError:
+                lexical_candidates = await self.store.search_lexical(query, limit=candidate_pool_size)
+        else:
+            lexical_candidates = await self.store.search_lexical(query, limit=candidate_pool_size)
 
         # 2. Vector candidate search if embedding engine is available
         vector_candidates: List[MemoryRecord] = []
@@ -156,12 +219,16 @@ class HybridRetriever:
         if not vector_candidates:
             filtered = [
                 m for m in lexical_candidates
-                if m.score >= self.config.min_relevance_score
+                if m.score >= self.config.min_relevance_score and not self._is_already_surfaced(seen_map, m)
             ]
             if boost_recent:
                 self._apply_recency_boost(filtered, query)
             filtered.sort(key=lambda r: r.score, reverse=True)
-            return filtered[:effective_limit]
+            selected = filtered[:effective_limit]
+            await self._enrich_kg_neighbors(selected)
+            if dedup_session and session_id and selected:
+                self.mark_surfaced(session_id, selected)
+            return selected
 
         # 3. Reciprocal Rank Fusion
         lexical_ids = [m.id for m in lexical_candidates]
@@ -187,10 +254,10 @@ class HybridRetriever:
             if m.id not in id_to_record:
                 id_to_record[m.id] = m
 
-        # Batch fetch any candidates not already present (eliminating N+1 queries)
+        # Batch fetch any candidates not already present (skipping records already surfaced cleanly)
         missing_ids = [
             doc_id for doc_id, score in normalized_scores.items()
-            if score >= self.config.min_relevance_score and doc_id not in id_to_record
+            if score >= self.config.min_relevance_score and doc_id not in id_to_record and doc_id not in seen_map
         ]
         if missing_ids:
             allowed_cats = {c.strip().lower() for c in categories} if categories else set()
@@ -207,7 +274,7 @@ class HybridRetriever:
 
         fused_records: List[MemoryRecord] = []
         for doc_id, score in normalized_scores.items():
-            if score >= self.config.min_relevance_score and doc_id in id_to_record:
+            if score >= self.config.min_relevance_score and doc_id in id_to_record and not self._is_already_surfaced(seen_map, id_to_record[doc_id]):
                 record = id_to_record[doc_id]
                 record.score = score
                 fused_records.append(record)
@@ -217,7 +284,44 @@ class HybridRetriever:
 
         # Sort descending by fused RRF score
         fused_records.sort(key=lambda r: r.score, reverse=True)
-        return fused_records[:effective_limit]
+        selected = fused_records[:effective_limit]
+        await self._enrich_kg_neighbors(selected)
+        if dedup_session and session_id and selected:
+            self.mark_surfaced(session_id, selected)
+        return selected
+
+    async def _enrich_kg_neighbors(self, selected: List[MemoryRecord]) -> None:
+        """Attach 1-hop Knowledge Graph neighbors to retrieved Obsidian note records."""
+        if not selected or self.store is None or not hasattr(self.store, "get_kg_neighbors"):
+            return
+        from pathlib import Path
+
+        for rec in selected:
+            if getattr(rec, "category", "") != "obsidian_note":
+                continue
+            meta = rec.metadata or {}
+            node_key = meta.get("kg_node_id")
+            if not isinstance(node_key, str) or not node_key.strip():
+                vpath = meta.get("vault_rel_path")
+                if isinstance(vpath, str) and vpath.strip():
+                    node_key = " ".join(Path(vpath).stem.strip().split()).lower()
+                else:
+                    title = meta.get("title")
+                    node_key = " ".join(str(title or "").strip().split()).lower()
+            if not node_key:
+                continue
+            try:
+                norm_key = " ".join(node_key.strip().split()).lower()
+                graph = await self.store.get_kg_neighbors(norm_key, depth=1, limit=6)
+                neighbors = [
+                    e["target"] if e["source"] == norm_key else e["source"]
+                    for e in graph.get("edges", [])
+                ]
+                if neighbors:
+                    rec.metadata = dict(meta)
+                    rec.metadata["kg_neighbors"] = list(dict.fromkeys(neighbors))[:5]
+            except Exception:
+                pass
 
     def _apply_recency_boost(self, records: List[MemoryRecord], query: str) -> None:
         """Applies recency weighting and task intent boosting to retrieved candidate records."""
@@ -269,8 +373,15 @@ class HybridRetriever:
                     results.append(rec)
         return results
 
-    async def hybrid_retrieve(self, query: str, top_k: Optional[int] = None, limit: Optional[int] = None) -> List[MemoryRecord]:
+    async def hybrid_retrieve(
+        self,
+        query: str,
+        top_k: Optional[int] = None,
+        limit: Optional[int] = None,
+        session_id: Optional[str] = None,
+        dedup_session: bool = False,
+    ) -> List[MemoryRecord]:
         """Backward-compatible alias for retrieve()."""
         effective_limit = limit if limit is not None else top_k
-        return await self.retrieve(query, limit=effective_limit)
+        return await self.retrieve(query, limit=effective_limit, session_id=session_id, dedup_session=dedup_session)
 

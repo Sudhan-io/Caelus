@@ -79,6 +79,14 @@ class VoicePipeline:
         self._audio_queue: Optional[asyncio.Queue] = None
         self._playback_task: Optional[asyncio.Task] = None
 
+    def set_companion_voice(self, companion_id: str) -> str:
+        """Updates the TTS voice to match the given companion's Kokoro voice ID."""
+        from caelus.companions import get_companion
+        voice_id = get_companion(companion_id).voice_id
+        if hasattr(self.tts, "voice"):
+            self.tts.voice = voice_id
+        return voice_id
+
     @property
     def is_playing(self) -> bool:
         """Returns True if audio is actively being played or queued for playback."""
@@ -317,7 +325,14 @@ class VoicePipeline:
         if self.retriever:
             try:
                 if hasattr(self.retriever, "retrieve"):
-                    res = await self.retriever.retrieve(user_text, limit=3)
+                    import inspect
+                    sig = inspect.signature(self.retriever.retrieve)
+                    if "dedup_session" in sig.parameters:
+                        res = await self.retriever.retrieve(
+                            user_text, limit=3, session_id="voice", dedup_session=True
+                        )
+                    else:
+                        res = await self.retriever.retrieve(user_text, limit=3)
                     if hasattr(res, "_mock_return_value") and hasattr(self.retriever, "hybrid_retrieve"):
                         hr_res = await self.retriever.hybrid_retrieve(user_text, top_k=3)
                         memories = hr_res if not hasattr(hr_res, "_mock_return_value") else res

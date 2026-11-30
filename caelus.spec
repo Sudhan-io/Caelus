@@ -13,7 +13,6 @@ from PyInstaller.utils.hooks import (
     collect_dynamic_libs,
     collect_submodules,
 )
-from PyInstaller.utils.hooks.qt import get_qt_library_info
 
 block_cipher = None
 
@@ -47,10 +46,10 @@ assets_dir = project_dir / "assets"
 if assets_dir.exists():
     datas.append((str(assets_dir), "assets"))
 
-# Desktop companion WebEngine assets (HTML/JS/CSS/SFX)
-desktop_web_dir = Path(src_dir) / "caelus" / "desktop" / "web"
-if desktop_web_dir.exists():
-    datas.append((str(desktop_web_dir), "caelus/desktop/web"))
+# Bundled Tauri desktop binaries (rg, caelus-sandbox) if present
+tauri_bins_dir = project_dir / "desktop" / "src-tauri" / "binaries"
+if tauri_bins_dir.exists():
+    datas.append((str(tauri_bins_dir), "desktop/src-tauri/binaries"))
 
 # Deduplicate datas
 datas = list({(str(src), dst): (src, dst) for src, dst in datas}.values())
@@ -63,14 +62,6 @@ binaries += collect_dynamic_libs("onnxruntime")
 binaries += collect_dynamic_libs("_sounddevice_data")
 try:
     binaries += collect_dynamic_libs("_soundfile_data")
-except Exception:
-    pass
-
-# PySide6 Qt plugins (styles, platforms, iconengines, imageformats)
-try:
-    qt_info = get_qt_library_info("PySide6")
-    for plugin in ["styles", "platforms", "iconengines", "imageformats"]:
-        binaries += qt_info.collect_plugins(plugin)
 except Exception:
     pass
 
@@ -121,13 +112,9 @@ hiddenimports = [
     "caelus.speech.stt",
     "caelus.speech.tts",
     "caelus.speech.vad",
-    # UI
-    "caelus.ui",
-    "caelus.ui.hotkey",
-    "caelus.ui.modal",
-    "caelus.ui.theme",
-    "caelus.ui.tray",
-    "caelus.ui.window",
+    # Tools
+    "caelus.tools",
+    "caelus.tools.ripgrep",
     # Windows native & PyWin32
     "win32api",
     "win32gui",
@@ -156,10 +143,6 @@ hiddenimports = [
     "pydantic",
     "numpy",
     "fastembed",
-    "PySide6",
-    "PySide6.QtCore",
-    "PySide6.QtGui",
-    "PySide6.QtWidgets",
 ]
 
 # Collect all win32ctypes submodules dynamically
@@ -216,7 +199,7 @@ exe_gui = EXE(
 )
 
 # ---------------------------------------------------------
-# CLI Analysis & Executable Target (caelus-cli.exe)
+# CLI Analysis & Executable Target (caelus.exe)
 # ---------------------------------------------------------
 a_cli = Analysis(
     ['src/caelus/cli.py'],
@@ -241,7 +224,7 @@ exe_cli = EXE(
     a_cli.scripts,
     [],
     exclude_binaries=True,
-    name='caelus-cli',
+    name='caelus',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,

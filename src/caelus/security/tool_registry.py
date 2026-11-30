@@ -112,7 +112,52 @@ class ToolRegistry:
             },
         ))
 
+        self.register(ToolCapability(
+            name="search_obsidian_vault",
+            tier=PermissionTier.TIER_1_READ_ONLY,
+            description="Searches indexed Obsidian Markdown notes and tags in the configured vault",
+            parameters_schema={
+                "type": "object",
+                "required": ["query"],
+                "properties": {
+                    "query": {"type": "string"},
+                    "limit": {"type": "integer"},
+                },
+                "additionalProperties": False,
+            },
+        ))
+
+        self.register(ToolCapability(
+            name="query_knowledge_graph",
+            tier=PermissionTier.TIER_1_READ_ONLY,
+            description="Queries connected entities, [[wikilinks]], and tags in the Knowledge Graph",
+            parameters_schema={
+                "type": "object",
+                "required": ["entity"],
+                "properties": {
+                    "entity": {"type": "string"},
+                    "depth": {"type": "integer"},
+                },
+                "additionalProperties": False,
+            },
+        ))
+
         # Tier 2: Safe Workspace Mutations (Requires Interactive Approval)
+        self.register(ToolCapability(
+            name="write_obsidian_note",
+            tier=PermissionTier.TIER_2_MUTATION,
+            description="Writes or appends a Markdown note inside the CAELUS subfolder of the Obsidian vault",
+            parameters_schema={
+                "type": "object",
+                "required": ["relative_path", "content"],
+                "properties": {
+                    "relative_path": {"type": "string"},
+                    "content": {"type": "string"},
+                    "append": {"type": "boolean"},
+                },
+                "additionalProperties": False,
+            },
+        ))
         self.register(ToolCapability(
             name="write_file",
             tier=PermissionTier.TIER_2_MUTATION,

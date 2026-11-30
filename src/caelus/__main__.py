@@ -1,24 +1,33 @@
 """Entry point for python -m caelus.
 
-By default, launches the Phase 3 graphical desktop companion.
-If --cli or CLI-specific arguments are provided, launches the terminal REPL.
+By default, launches the Tauri desktop shell via caelus.app.
+If CLI arguments or the daemon subcommand are provided, dispatches to caelus.cli.
 """
 
 import sys
 
 
 def main():
-    cli_flags = {"--cli", "-c", "--prompt", "-p", "--offline", "--cloud", "--voice", "--help", "-h", "--repl"}
+    cli_flags = {
+        "--cli", "-c", "--prompt", "-p", "--offline", "--cloud",
+        "--allow-cloud-fallback", "--model", "--fallback", "--voice",
+        "--help", "-h", "--repl", "--version", "-V", "--standalone", "-s",
+    }
+    subcommands = {"daemon", "chat", "ask", "repl", "cli"}
     args_set = set(sys.argv[1:])
 
-    if args_set.intersection(cli_flags) or "--cli" in sys.argv:
+    if (
+        args_set.intersection(cli_flags)
+        or "--cli" in sys.argv
+        or (len(sys.argv) > 1 and sys.argv[1] in subcommands)
+    ):
         if "--cli" in sys.argv:
             sys.argv.remove("--cli")
         from caelus.cli import main as cli_main
         cli_main()
     else:
-        from caelus.desktop.main import main as desktop_main
-        sys.exit(desktop_main())
+        from caelus.app import main as app_main
+        sys.exit(app_main())
 
 
 if __name__ == "__main__":

@@ -34,8 +34,6 @@ from caelus.tasks.ui_bridge import (
     TaskUIBridge,
     render_plan_markdown,
     render_report_markdown,
-    render_plan_html,
-    render_report_html,
 )
 
 __all__ = [
@@ -66,6 +64,4 @@ __all__ = [
     "TaskUIBridge",
     "render_plan_markdown",
     "render_report_markdown",
-    "render_plan_html",
-    "render_report_html",
 ]

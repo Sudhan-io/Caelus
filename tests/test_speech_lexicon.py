@@ -12,7 +12,7 @@ def test_dynamic_lexicon_defaults(tmp_path: Path):
     prompt = lex.build_initial_prompt()
 
     assert "Caelus" in prompt
-    assert "PySide6" in prompt
+    assert "Tauri" in prompt
     assert "Ollama" in prompt
     # Check that lexicon file was automatically created
     assert lexicon_file.exists()
@@ -49,14 +49,14 @@ def test_dynamic_lexicon_workspace_extraction(tmp_path: Path):
 
 def test_dynamic_lexicon_deduplication(tmp_path: Path):
     lexicon_file = tmp_path / "lexicon.json"
-    lexicon_file.write_text(json.dumps({"terms": ["pyside6", "PySide6", "OLLAMA", "ollama"]}), encoding="utf-8")
+    lexicon_file.write_text(json.dumps({"terms": ["tauri", "Tauri", "OLLAMA", "ollama"]}), encoding="utf-8")
 
     lex = DynamicLexicon(custom_lexicon_path=lexicon_file)
     terms = lex.collect_terms()
 
     # Case-insensitive deduplication check
     lower_terms = [t.lower() for t in terms]
-    assert lower_terms.count("pyside6") == 1
+    assert lower_terms.count("tauri") == 1
     assert lower_terms.count("ollama") == 1
 
 

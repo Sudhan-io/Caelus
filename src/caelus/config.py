@@ -8,7 +8,7 @@ from pathlib import Path
 import shutil
 import sys
 from typing import Optional, Union
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError, field_validator
 import keyring
 
 logger = logging.getLogger(__name__)
@@ -153,6 +153,75 @@ class LoggingConfig(BaseModel):
         return self.resolved_log_dir / self.log_filename
 
 
+class ObsidianConfig(BaseModel):
+    """Configuration for local-first Obsidian vault sync and Knowledge Graph."""
+    enabled: bool = Field(default=False, description="Enable Obsidian vault synchronization and knowledge graph")
+    vault_path: Optional[Path] = Field(default=None, description="Absolute path to the local Obsidian vault directory")
+    caelus_folder: str = Field(default="_caelus", description="Dedicated subfolder inside vault for CAELUS-authored notes")
+    exclude_folders: list[str] = Field(
+        default_factory=lambda: [".obsidian", ".git", ".trash"],
+        description="Vault subfolders excluded from indexing",
+    )
+    auto_export_memories: bool = Field(
+        default=True,
+        description="Export curated non-history memories as Markdown notes during autoDream idle cycles",
+    )
+    max_note_bytes: int = Field(default=512 * 1024, description="Maximum Markdown file size in bytes to index")
+
+    @field_validator("vault_path", mode="before")
+    @classmethod
+    def _normalize_vault_path(cls, v: object) -> Optional[Path]:
+        if v is None:
+            return None
+        if isinstance(v, str):
+            s = v.strip()
+            if not s or s == ".":
+                return None
+            return Path(s)
+        if isinstance(v, Path):
+            if str(v).strip() in {"", "."}:
+                return None
+            return v
+        return None
+
+    @property
+    def resolved_vault_path(self) -> Optional[Path]:
+        if self.vault_path is None:
+            return None
+        raw = str(self.vault_path).strip()
+        if not raw or raw == ".":
+            return None
+        p = Path(raw).expanduser()
+        if not p.is_absolute():
+            return None
+        return p.resolve()
+
+    @property
+    def safe_caelus_folder(self) -> str:
+        raw = (self.caelus_folder or "_caelus").strip("/\\ ")
+        name = raw.rstrip(".")
+        if (
+            not name
+            or name.lower() in {".", "..", ".obsidian", ".git", ".trash"}
+            or name.startswith(".")
+            or "/" in name
+            or "\\" in name
+            or ":" in name
+        ):
+            return "_caelus"
+        return name
+
+
+class CompanionConfig(BaseModel):
+    """Configuration for companion persona, voice assignment, and personality growth."""
+    default_companion: str = Field(default="satura", description="Default companion identifier on startup")
+    active_companion: str = Field(default="satura", description="Currently selected companion identifier")
+    personality_growth_enabled: bool = Field(
+        default=True,
+        description="Allow user interactions to feed and evolve companion personality traits",
+    )
+
+
 class CaelusConfig(BaseModel):
     """Global CAELUS assistant settings."""
     local_model: str = Field(default="llama3.2:3b", description="Primary local Ollama model")
@@ -165,6 +234,8 @@ class CaelusConfig(BaseModel):
     memory: MemoryConfig = Field(default_factory=MemoryConfig, description="Persistent hybrid memory configuration")
     inference: InferenceConfig = Field(default_factory=InferenceConfig, description="Local inference optimization configuration")
     logging: LoggingConfig = Field(default_factory=LoggingConfig, description="Centralized disk logging configuration")
+    obsidian: ObsidianConfig = Field(default_factory=ObsidianConfig, description="Obsidian vault and knowledge graph configuration")
+    companion: CompanionConfig = Field(default_factory=CompanionConfig, description="Companion persona and voice configuration")
 
     @classmethod
     def load_from_file(cls, path: Path) -> "CaelusConfig":

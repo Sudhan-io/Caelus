@@ -30,6 +30,7 @@ from caelus.agent.orchestrator import (
 )
 from caelus.config import CaelusConfig, get_config
 from caelus.gateway.router import ModelGateway, RoutingPolicy
+from caelus.memory.consolidator import AutoDreamConsolidator
 from caelus.memory.context_compactor import ContextCompactor
 from caelus.memory.embedding import EmbeddingEngine
 from caelus.memory.hybrid import (
@@ -181,16 +182,78 @@ class CaelusCoreService:
 
         # Subsystems
         self.gateway = gateway or ModelGateway(policy=RoutingPolicy.LOCAL_ONLY)
-        self.firewall = firewall or ExecutionFirewall()
-        self.audit_ledger = audit_ledger or getattr(self.firewall, "audit_ledger", None) or AuditLedger()
+        self.audit_ledger = audit_ledger or (getattr(firewall, "audit_ledger", None) if firewall is not None else None) or AuditLedger()
+        self.firewall = firewall or ExecutionFirewall(
+            workspace_root=self.cfg.workspace_root,
+            audit_ledger=self.audit_ledger,
+        )
 
         self.memory_store = memory_store
         self.embedding_engine: Optional[EmbeddingEngine] = None
         self.retriever: Optional[HybridRetriever] = None
         self.compactor: Optional[ContextCompactor] = None
+        self.obsidian_vault: Optional[Any] = None
 
         self.orchestrator: Optional[AgentOrchestrator] = None
+        self.consolidator: Optional[AutoDreamConsolidator] = None
         self._session_histories: Dict[str, List[ChatMessage]] = {}
+        self._active_turns: int = 0
+        self.quarantine_mode: bool = False
+        comp_cfg = getattr(self.cfg, "companion", None)
+        self.active_companion_id: str = (
+            getattr(comp_cfg, "active_companion", None)
+            or getattr(comp_cfg, "default_companion", None)
+            or "satura"
+        )
+
+    def get_active_companion(self, companion_id: Optional[str] = None):
+        """Returns the active CompanionPersonality (defaulting to Satura)."""
+        from caelus.companions import get_companion
+        return get_companion(companion_id or self.active_companion_id)
+
+    def set_active_companion(self, companion_id: str):
+        """Switches the active companion and returns its CompanionPersonality."""
+        from caelus.companions import get_companion
+        companion = get_companion(companion_id)
+        self.active_companion_id = companion.id
+        return companion
+
+    def get_active_voice_id(self, companion_id: Optional[str] = None) -> str:
+        """Returns the Kokoro voice ID for the active (or specified) companion."""
+        return self.get_active_companion(companion_id).voice_id
+
+    def list_local_models(self) -> Dict[str, Any]:
+        """Returns installed Ollama models and the currently active local model."""
+        from caelus.gateway.ollama_provider import get_installed_ollama_models
+        models = get_installed_ollama_models(self.cfg.ollama_url)
+        active = getattr(getattr(self.gateway, "ollama", None), "model", None) or self.cfg.local_model
+        return {"active_model": active, "models": models}
+
+    def set_local_model(self, model_name: str) -> str:
+        """Switches the active local Ollama model and persists it to config.json."""
+        if self._active_turns > 0:
+            raise ValueError("Cannot switch local model while a turn is active")
+        clean = (model_name or "").strip()
+        if not clean:
+            raise ValueError("Model name cannot be empty")
+        self.cfg.local_model = clean
+        if getattr(self.gateway, "ollama", None) is not None and hasattr(self.gateway.ollama, "model"):
+            self.gateway.ollama.model = clean
+        try:
+            cfg_path = (self.cfg.data_dir / "config.json") if getattr(self.cfg, "data_dir", None) else (Path.home() / ".caelus" / "config.json")
+            self.cfg.save_to_file(cfg_path)
+        except Exception as exc:
+            logger.debug("Could not persist local_model to config: %s", exc)
+        return clean
+
+    def set_quarantine_mode(self, enabled: bool) -> None:
+        """Enable or disable Core Quarantine Mode (blocks memory retrieval and pauses autoDream)."""
+        self.quarantine_mode = bool(enabled)
+        if self.firewall is not None:
+            try:
+                self.firewall.quarantine_mode = self.quarantine_mode
+            except Exception:
+                pass
 
     @property
     def is_running(self) -> bool:
@@ -201,6 +264,19 @@ class CaelusCoreService:
         """Starts the core service daemon, acquiring mutex and validating audit integrity."""
         if self._running:
             return
+
+        # 0. Ensure Per-Monitor V2 DPI awareness for headless UIA / Windows coordinate fidelity
+        if sys.platform == "win32":
+            try:
+                user32 = ctypes.WinDLL("user32", use_last_error=True)
+                # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4 (void*)
+                if hasattr(user32, "SetProcessDpiAwarenessContext"):
+                    user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+                else:
+                    shcore = ctypes.WinDLL("shcore", use_last_error=True)
+                    shcore.SetProcessDpiAwareness(2)
+            except Exception:
+                pass
 
         # 1. Enforce single-instance mutex
         if self.enforce_mutex:
@@ -244,7 +320,20 @@ class CaelusCoreService:
         except Exception as mem_err:
             logger.warning("Memory subsystem initialization failed: %s", mem_err)
 
-        # 4. Wire Firewall with memory references
+        # 3b. Initialize Obsidian Vault & Knowledge Graph connector if enabled
+        try:
+            obs_cfg = getattr(self.cfg, "obsidian", None)
+            if obs_cfg is not None and obs_cfg.enabled and obs_cfg.resolved_vault_path is not None:
+                from caelus.memory.obsidian import ObsidianVault
+                vault = ObsidianVault(obs_cfg.resolved_vault_path, config=obs_cfg)
+                if vault.is_available():
+                    self.obsidian_vault = vault
+                    if self.memory_store is not None and not self.quarantine_mode:
+                        await vault.sync_vault_to_store(self.memory_store)
+        except Exception as obs_err:
+            logger.warning("Obsidian vault initialization failed: %s", obs_err)
+
+        # 4. Wire Firewall with memory & Obsidian references
         try:
             if self.firewall:
                 if getattr(self.firewall, "memory_store", None) is None and self.memory_store:
@@ -253,6 +342,8 @@ class CaelusCoreService:
                     self.firewall.retriever = self.retriever
                 if getattr(self.firewall, "audit_ledger", None) is None and self.audit_ledger:
                     self.firewall.audit_ledger = self.audit_ledger
+                if getattr(self.firewall, "obsidian_vault", None) is None and self.obsidian_vault:
+                    self.firewall.obsidian_vault = self.obsidian_vault
         except Exception:
             pass
 
@@ -262,6 +353,26 @@ class CaelusCoreService:
             firewall=self.firewall,
             compactor=self.compactor,
         )
+
+        if self.firewall:
+            try:
+                self.firewall.quarantine_check = lambda: self.quarantine_mode
+                self.firewall.quarantine_mode = self.quarantine_mode
+            except Exception:
+                pass
+
+        # 6. Start in-daemon autoDream consolidator on the persistent asyncio loop
+        if self.memory_store is not None:
+            self.consolidator = AutoDreamConsolidator(
+                store=self.memory_store,
+                audit_ledger=self.audit_ledger,
+                embedding_engine=self.embedding_engine,
+                gateway=self.gateway,
+                is_busy_fn=lambda: self._active_turns > 0,
+                is_quarantined_fn=lambda: self.quarantine_mode,
+                obsidian_vault=self.obsidian_vault,
+            )
+            self.consolidator.start()
 
         self._running = True
         logger.info("CaelusCoreService started successfully (User SID: %s)", self.user_sid)
@@ -273,9 +384,15 @@ class CaelusCoreService:
 
         self._running = False
 
+        if self.consolidator is not None:
+            try:
+                await self.consolidator.stop()
+            except Exception as exc:
+                logger.debug("autoDream stop error: %s", exc)
+
         if self.memory_store:
             try:
-                self.memory_store.close()
+                await asyncio.to_thread(self.memory_store.close)
             except Exception as e:
                 logger.debug("Memory store close error: %s", e)
 
@@ -291,21 +408,36 @@ class CaelusCoreService:
 
         logger.info("CaelusCoreService stopped cleanly.")
 
+    async def clear_session(self, session_id: str = "default") -> None:
+        """Clear in-memory history, SQLite session state, and per-session retrieval dedup."""
+        self._session_histories.pop(session_id, None)
+        if self.retriever is not None and hasattr(self.retriever, "reset_session_dedup"):
+            self.retriever.reset_session_dedup(session_id)
+        if self.memory_store is not None:
+            await self.memory_store.clear_session(session_id)
+
     async def dispatch_turn(
         self,
         prompt: str,
         session_id: str = "default",
         routing_policy: Optional[RoutingPolicy] = None,
         allow_cloud_fallback: bool = False,
+        companion_id: Optional[str] = None,
     ) -> AsyncIterator[TurnEvent]:
         """Dispatches a user turn through the cognitive orchestrator, streaming TurnEvents."""
         if not self._running:
             raise RuntimeError("CaelusCoreService is not running. Call start() before dispatching turns.")
 
+        if companion_id:
+            self.set_active_companion(companion_id)
+        companion = self.get_active_companion()
+        if not self.quarantine_mode and self.memory_store is not None:
+            await companion.load_learned_traits(self.memory_store)
+
         if routing_policy is not None:
             self.gateway.policy = routing_policy
         elif allow_cloud_fallback:
-            self.gateway.policy = RoutingPolicy.PREFER_LOCAL
+            self.gateway.policy = RoutingPolicy.AUTO_FALLBACK
         else:
             self.gateway.policy = RoutingPolicy.LOCAL_ONLY
 
@@ -323,17 +455,27 @@ class CaelusCoreService:
         else:
             history = self._session_histories[session_id]
 
-        # Hybrid retrieval augmentation
+        # Ensure companion persona system prompt is up-to-date at index 0
+        persona_prompt = companion.build_system_prompt()
+        if history and history[0].role == Role.SYSTEM:
+            history[0] = ChatMessage(role=Role.SYSTEM, content=persona_prompt)
+        else:
+            history.insert(0, ChatMessage(role=Role.SYSTEM, content=persona_prompt))
+
+        # Hybrid retrieval augmentation (blocked in Quarantine Mode)
         query = extract_user_query(prompt)
         augmented_prompt = prompt
-        if self.retriever and query:
+        retrieved = []
+        if not self.quarantine_mode and self.retriever and query:
             try:
-                retrieved = await self.retriever.retrieve(query)
+                try:
+                    retrieved = await self.retriever.retrieve(query, session_id=session_id, dedup_session=True)
+                except TypeError:
+                    retrieved = await self.retriever.retrieve(query)
                 if retrieved:
-                    ctx_text = format_retrieved_context(retrieved)
-                    augmented_prompt = assemble_user_message_content(prompt, ctx_text)
+                    augmented_prompt = assemble_user_message_content(prompt, retrieved)
             except Exception as ret_err:
-                logger.debug("Hybrid retrieval error: %s", ret_err)
+                logger.warning("Hybrid retrieval error: %s", ret_err)
 
         user_msg = ChatMessage(role=Role.USER, content=augmented_prompt)
         history.append(user_msg)
@@ -346,26 +488,61 @@ class CaelusCoreService:
             )
 
         had_error = False
-        async for event in self.orchestrator.run_turn(history, session_id=session_id):
-            if isinstance(event, TurnError):
-                had_error = True
-            yield event
+        self._active_turns += 1
+        try:
+            async for event in self.orchestrator.run_turn(history, session_id=session_id):
+                if isinstance(event, TurnError):
+                    had_error = True
+                yield event
+        except Exception:
+            had_error = True
+            raise
+        finally:
+            self._active_turns = max(0, self._active_turns - 1)
+            if had_error:
+                if history and history[-1] is user_msg:
+                    history.pop()
+                if retrieved and self.retriever is not None and hasattr(self.retriever, "unmark_surfaced"):
+                    self.retriever.unmark_surfaced(session_id, retrieved)
 
-        # Persist session if completed without error
+        # Persist session & personality growth if completed without error
         if not had_error and self.memory_store:
             try:
                 await self.memory_store.save_session(session_id, history)
             except Exception as s_err:
                 logger.warning("Failed saving session history: %s", s_err)
+            comp_cfg = getattr(self.cfg, "companion", None)
+            growth_on = getattr(comp_cfg, "personality_growth_enabled", True) if comp_cfg is not None else True
+            if not self.quarantine_mode and growth_on and query:
+                from caelus.companions import extract_interaction_trait
+                trait = extract_interaction_trait(query, companion.id)
+                if trait and trait not in companion.learned_traits:
+                    await companion.record_interaction_trait(self.memory_store, trait)
+                    companion.learned_traits.append(trait)
 
     def health_check(self) -> Dict[str, Any]:
         """Returns structured health diagnostics for the running service daemon."""
+        kg_stats = {"nodes": 0, "edges": 0}
+        if (
+            self.memory_store is not None
+            and not getattr(self.memory_store, "_closed", False)
+            and hasattr(self.memory_store, "get_kg_stats_sync")
+        ):
+            try:
+                kg_stats = self.memory_store.get_kg_stats_sync()
+            except RuntimeError:
+                kg_stats = {"nodes": 0, "edges": 0}
         return {
             "status": "running" if self._running else "stopped",
             "user_sid": self.user_sid,
             "mutex_held": self._mutex_handle is not None,
             "gateway_policy": self.gateway.policy.value if hasattr(self.gateway, "policy") else "unknown",
             "memory_active": self.memory_store is not None,
+            "active_turns": self._active_turns,
+            "quarantine_mode": self.quarantine_mode,
+            "autodream_cycles": getattr(self.consolidator, "cycles_completed", 0),
             "audit_ledger_locked": getattr(self.audit_ledger, "is_locked", False),
+            "obsidian_enabled": self.obsidian_vault is not None,
+            "kg_stats": kg_stats,
             "version": "1.0.0",
         }

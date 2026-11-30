@@ -16,18 +16,22 @@ from caelus.protocols import (
 class OpenRouterProvider(ModelProvider):
     """Integrates with OpenRouter API for cloud model fallback and heavy tasks."""
 
+    context_window: int = 128_000
+
     def __init__(
         self,
         api_key: Optional[str] = None,
         model: str = "google/gemini-2.5-flash",
         timeout: float = 30.0,
         client: Optional[httpx.AsyncClient] = None,
+        context_window: int = 128_000,
     ):
         self.api_key = api_key or get_api_key("openrouter")
         self.model = model
         self.timeout = timeout
         self.base_url = "https://openrouter.ai/api/v1"
         self._client = client
+        self.context_window = context_window
 
     def _get_client(self) -> httpx.AsyncClient:
         if self._client is None or getattr(self._client, "is_closed", False):

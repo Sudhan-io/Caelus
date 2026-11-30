@@ -60,7 +60,7 @@ async def test_stt_transcription_with_initial_prompt(monkeypatch):
 
     stt = FasterWhisperSTT(model_size="large-v3-turbo", p_cores=[0, 1, 2, 3])
     dummy_audio = np.zeros(16000, dtype=np.int16).tobytes()
-    prompt = "Technical conversation discussing PySide6 and Caelus"
+    prompt = "Technical conversation discussing Tauri and Caelus"
 
     text = await stt.transcribe(dummy_audio, initial_prompt=prompt)
     assert text == "Hello with Caelus"

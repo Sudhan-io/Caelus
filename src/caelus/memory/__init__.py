@@ -18,7 +18,15 @@ from caelus.memory.context_compactor import (
     ContextCompactor,
     estimate_message_tokens,
     estimate_history_tokens,
+    estimate_tools_tokens,
 )
+from caelus.memory.memory_age import (
+    memory_age_days,
+    memory_age_label,
+    format_memory_staleness_caveat,
+)
+from caelus.memory.consolidator import AutoDreamConsolidator
+from caelus.memory.obsidian import ObsidianVault, parse_markdown_note
 
 __all__ = [
     "SQLiteMemoryStore",
@@ -34,6 +42,13 @@ __all__ = [
     "ContextCompactor",
     "estimate_message_tokens",
     "estimate_history_tokens",
+    "estimate_tools_tokens",
+    "memory_age_days",
+    "memory_age_label",
+    "format_memory_staleness_caveat",
+    "AutoDreamConsolidator",
+    "ObsidianVault",
+    "parse_markdown_note",
 ]
 
 

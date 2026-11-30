@@ -1,15 +1,18 @@
 """Zero-daemon SQLite memory store with FTS5 lexical search and vector storage."""
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import json
 import math
+import queue
 import re
 import sqlite3
 import struct
 import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Set, Tuple
 
 from caelus.config import MemoryConfig
 from caelus.types import MemoryRecord, ChatMessage, Role, ToolCall
@@ -24,14 +27,22 @@ class SQLiteMemoryStore:
         self.db_path = Path(db_p)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
+        self._closed = False
+        self._read_pool: "queue.LifoQueue[sqlite3.Connection]" = queue.LifoQueue(maxsize=4)
+        self._writer_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="caelus-sqlite-writer")
 
         self._fts_available = False
         self._write_count = 0
         self._checkpoint_interval = 50
-        self._conn: Optional[sqlite3.Connection] = self._open_connection()
-        self._init_db()
+        self._conn: Optional[sqlite3.Connection] = None
+        try:
+            self._conn = self._open_connection()
+            self._init_db()
+        except Exception:
+            self.close()
+            raise
 
-    def _open_connection(self) -> sqlite3.Connection:
+    def _open_connection(self, read_only: bool = False) -> sqlite3.Connection:
         """Opens a SQLite connection configured with busy_timeout=30000 and WAL journal mode."""
         conn = sqlite3.connect(
             str(self.db_path),
@@ -43,12 +54,48 @@ class SQLiteMemoryStore:
         cur = conn.cursor()
         try:
             cur.execute("PRAGMA busy_timeout = 30000;")
-            cur.execute("PRAGMA journal_mode = WAL;")
+            if not read_only:
+                cur.execute("PRAGMA journal_mode = WAL;")
+                cur.execute("PRAGMA foreign_keys = ON;")
             cur.execute("PRAGMA synchronous = NORMAL;")
-            cur.execute("PRAGMA foreign_keys = ON;")
+            if read_only:
+                cur.execute("PRAGMA query_only = ON;")
         finally:
             cur.close()
         return conn
+
+    @contextmanager
+    def _reader_conn(self) -> Iterator[sqlite3.Connection]:
+        """Borrows a read-only (`PRAGMA query_only=ON`) connection from the reader pool."""
+        with self._lock:
+            if self._closed or self._conn is None:
+                raise RuntimeError("Database connection is closed.")
+            try:
+                conn = self._read_pool.get_nowait()
+            except queue.Empty:
+                conn = None
+        if conn is None:
+            conn = self._open_connection(read_only=True)
+        try:
+            yield conn
+        finally:
+            with self._lock:
+                should_close = self._closed
+                if not should_close:
+                    try:
+                        self._read_pool.put_nowait(conn)
+                    except queue.Full:
+                        should_close = True
+            if should_close:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+
+    async def _run_write(self, fn: Callable[..., Any], *args: Any) -> Any:
+        """Executes a synchronous write operation on the serialized single-writer queue."""
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(self._writer_executor, fn, *args)
 
     def _init_db(self) -> None:
         """Initializes tables, PRAGMAs, and FTS5 virtual tables."""
@@ -102,6 +149,61 @@ class SQLiteMemoryStore:
                     );
                 """)
                 cur.execute("CREATE INDEX IF NOT EXISTS idx_active_sessions_id ON active_sessions(session_id);")
+
+                # Incremental session summaries for non-destructive Stage 2 compaction
+                cur.execute("""
+                    CREATE TABLE IF NOT EXISTS session_summaries (
+                        session_id TEXT PRIMARY KEY,
+                        summary TEXT NOT NULL,
+                        message_count INTEGER NOT NULL,
+                        updated_at REAL NOT NULL
+                    );
+                """)
+
+                # Provenance & supersession lineage edges for autoDream consolidation
+                cur.execute("""
+                    CREATE TABLE IF NOT EXISTS memory_lineage (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        source_id TEXT NOT NULL,
+                        target_id TEXT NOT NULL,
+                        relation TEXT NOT NULL,
+                        reason TEXT,
+                        created_at REAL NOT NULL
+                    );
+                """)
+                cur.execute("CREATE INDEX IF NOT EXISTS idx_lineage_source ON memory_lineage(source_id);")
+                cur.execute("CREATE INDEX IF NOT EXISTS idx_lineage_target ON memory_lineage(target_id);")
+
+                # Knowledge Graph nodes and edges (Obsidian wikilinks, tags, entities)
+                cur.execute("""
+                    CREATE TABLE IF NOT EXISTS kg_nodes (
+                        id TEXT PRIMARY KEY,
+                        title TEXT NOT NULL,
+                        node_type TEXT NOT NULL DEFAULT 'note',
+                        vault_rel_path TEXT,
+                        tags TEXT NOT NULL DEFAULT '[]',
+                        frontmatter TEXT NOT NULL DEFAULT '{}',
+                        content_hash TEXT,
+                        updated_at REAL NOT NULL
+                    );
+                """)
+                cur.execute("CREATE INDEX IF NOT EXISTS idx_kg_nodes_type ON kg_nodes(node_type);")
+                cur.execute("CREATE INDEX IF NOT EXISTS idx_kg_nodes_path ON kg_nodes(vault_rel_path);")
+
+                cur.execute("""
+                    CREATE TABLE IF NOT EXISTS kg_edges (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        source_id TEXT NOT NULL,
+                        target_id TEXT NOT NULL,
+                        relation TEXT NOT NULL DEFAULT 'wikilink',
+                        weight REAL NOT NULL DEFAULT 1.0,
+                        vault_rel_path TEXT,
+                        created_at REAL NOT NULL,
+                        UNIQUE(source_id, target_id, relation)
+                    );
+                """)
+                cur.execute("CREATE INDEX IF NOT EXISTS idx_kg_edges_source ON kg_edges(source_id);")
+                cur.execute("CREATE INDEX IF NOT EXISTS idx_kg_edges_target ON kg_edges(target_id);")
 
                 # Check FTS5 availability
                 if self.config.fts_enabled:
@@ -159,7 +261,7 @@ class SQLiteMemoryStore:
         similarity >= similarity_threshold (default 0.92). If a duplicate is detected,
         updates and merges with the existing record instead of creating a duplicate.
         """
-        return await asyncio.to_thread(
+        return await self._run_write(
             self._sync_store, record, embedding, deduplicate, similarity_threshold
         )
 
@@ -170,7 +272,7 @@ class SQLiteMemoryStore:
         similarity_threshold: float = 0.92,
     ) -> Tuple[str, bool]:
         """Stores a memory record with vector similarity deduplication, returning (target_id, is_merged)."""
-        return await asyncio.to_thread(
+        return await self._run_write(
             self._sync_store_with_deduplication, record, embedding, similarity_threshold
         )
 
@@ -293,7 +395,7 @@ class SQLiteMemoryStore:
 
     async def store_batch(self, records: List[Any]) -> None:
         """Stores multiple memory records in a single database transaction."""
-        await asyncio.to_thread(self._sync_store_batch, records)
+        await self._run_write(self._sync_store_batch, records)
 
     def _sync_store_batch(self, records: List[Any]) -> None:
         if not records:
@@ -310,7 +412,7 @@ class SQLiteMemoryStore:
                     else:
                         record, embedding = item, None
 
-                    metadata_str = json.dumps(record.metadata or {})
+                    metadata_str = json.dumps(record.metadata or {}, ensure_ascii=False)
                     cur.execute(
                         """
                         INSERT INTO memories (id, content, source, category, metadata, created_at)
@@ -362,10 +464,8 @@ class SQLiteMemoryStore:
         return await asyncio.to_thread(self._sync_get, record_id)
 
     def _sync_get(self, record_id: str) -> Optional[MemoryRecord]:
-        with self._lock:
-            if self._conn is None:
-                raise RuntimeError("Database connection is closed.")
-            cur = self._conn.cursor()
+        with self._reader_conn() as conn:
+            cur = conn.cursor()
             try:
                 cur.execute(
                     "SELECT id, content, source, category, metadata, created_at FROM memories WHERE id = ?;",
@@ -399,10 +499,8 @@ class SQLiteMemoryStore:
         records_by_id: Dict[str, MemoryRecord] = {}
 
         chunk_size = 500
-        with self._lock:
-            if self._conn is None:
-                raise RuntimeError("Database connection is closed.")
-            cur = self._conn.cursor()
+        with self._reader_conn() as conn:
+            cur = conn.cursor()
             try:
                 for i in range(0, len(unique_ids), chunk_size):
                     chunk = unique_ids[i : i + chunk_size]
@@ -434,7 +532,7 @@ class SQLiteMemoryStore:
 
     async def delete(self, record_id: str) -> bool:
         """Deletes a memory record and any associated embedding."""
-        return await asyncio.to_thread(self._sync_delete, record_id)
+        return await self._run_write(self._sync_delete, record_id)
 
     def _sync_delete(self, record_id: str) -> bool:
         with self._lock:
@@ -488,10 +586,8 @@ class SQLiteMemoryStore:
         if not sanitized:
             return []
 
-        with self._lock:
-            if self._conn is None:
-                raise RuntimeError("Database connection is closed.")
-            cur = self._conn.cursor()
+        with self._reader_conn() as conn:
+            cur = conn.cursor()
             # SQLite bm25() returns negative values where lower is better match.
             # We negate it so higher positive score is better match.
             # Column weights: 0.0 for unindexed id, 1.0 for content.
@@ -520,29 +616,32 @@ class SQLiteMemoryStore:
                 """
                 params = (sanitized, limit)
 
+            rows = []
             try:
                 cur.execute(query_sql, params)
                 rows = cur.fetchall()
             except sqlite3.OperationalError:
-                # Fallback to LIKE if FTS query syntax still fails
-                return self._sync_fallback_search(query, limit, category)
+                rows = None
             finally:
                 cur.close()
 
-            results: List[MemoryRecord] = []
-            for row in rows:
-                results.append(
-                    MemoryRecord(
-                        id=row["id"],
-                        content=row["content"],
-                        source=row["source"],
-                        category=row["category"],
-                        metadata=json.loads(row["metadata"]),
-                        created_at=row["created_at"],
-                        score=float(row["score"]),
-                    )
+        if rows is None:
+            return self._sync_fallback_search(query, limit, category)
+
+        results: List[MemoryRecord] = []
+        for row in rows:
+            results.append(
+                MemoryRecord(
+                    id=row["id"],
+                    content=row["content"],
+                    source=row["source"],
+                    category=row["category"],
+                    metadata=json.loads(row["metadata"]),
+                    created_at=row["created_at"],
+                    score=float(row["score"]),
                 )
-            return results
+            )
+        return results
 
     def _sync_fallback_search(
         self,
@@ -555,10 +654,8 @@ class SQLiteMemoryStore:
             return []
 
         pattern = f"%{tokens[0]}%"
-        with self._lock:
-            if self._conn is None:
-                raise RuntimeError("Database connection is closed.")
-            cur = self._conn.cursor()
+        with self._reader_conn() as conn:
+            cur = conn.cursor()
             try:
                 if category:
                     cur.execute(
@@ -603,10 +700,8 @@ class SQLiteMemoryStore:
 
     def list_categories(self) -> List[Dict[str, Any]]:
         """Returns distinct memory categories and record counts for drawer filtering."""
-        with self._lock:
-            if self._conn is None:
-                raise RuntimeError("Database connection is closed.")
-            cur = self._conn.cursor()
+        with self._reader_conn() as conn:
+            cur = conn.cursor()
             try:
                 cur.execute(
                     "SELECT category, COUNT(*) as count FROM memories GROUP BY category ORDER BY count DESC;"
@@ -623,34 +718,33 @@ class SQLiteMemoryStore:
         self,
         category: Optional[str] = None,
         limit: int = 50,
+        exclude_categories: Optional[List[str]] = None,
+        offset: int = 0,
     ) -> List[MemoryRecord]:
         """Lists recent memory records ordered by created_at DESC with optional category filtering."""
-        with self._lock:
-            if self._conn is None:
-                raise RuntimeError("Database connection is closed.")
-            cur = self._conn.cursor()
+        with self._reader_conn() as conn:
+            cur = conn.cursor()
             try:
+                clauses: List[str] = []
+                params: List[Any] = []
                 if category:
-                    cur.execute(
-                        """
-                        SELECT id, content, source, category, metadata, created_at
-                        FROM memories
-                        WHERE LOWER(category) = LOWER(?)
-                        ORDER BY created_at DESC
-                        LIMIT ?;
-                        """,
-                        (category, limit),
-                    )
-                else:
-                    cur.execute(
-                        """
-                        SELECT id, content, source, category, metadata, created_at
-                        FROM memories
-                        ORDER BY created_at DESC
-                        LIMIT ?;
-                        """,
-                        (limit,),
-                    )
+                    clauses.append("LOWER(category) = LOWER(?)")
+                    params.append(category)
+                if exclude_categories:
+                    placeholders = ",".join("LOWER(?)" for _ in exclude_categories)
+                    clauses.append(f"LOWER(category) NOT IN ({placeholders})")
+                    params.extend(exclude_categories)
+                where_sql = f"WHERE {' AND '.join(clauses)} " if clauses else ""
+                params.extend([limit, max(0, offset)])
+                cur.execute(
+                    f"""
+                    SELECT id, content, source, category, metadata, created_at
+                    FROM memories
+                    {where_sql}ORDER BY created_at DESC
+                    LIMIT ? OFFSET ?;
+                    """,
+                    tuple(params),
+                )
                 rows = cur.fetchall()
                 return [
                     MemoryRecord(
@@ -670,9 +764,13 @@ class SQLiteMemoryStore:
         self,
         category: Optional[str] = None,
         limit: int = 50,
+        exclude_categories: Optional[List[str]] = None,
+        offset: int = 0,
     ) -> List[MemoryRecord]:
         """Asynchronously lists recent memory records."""
-        return await asyncio.to_thread(self.list_recent_memories, category, limit)
+        return await asyncio.to_thread(
+            self.list_recent_memories, category, limit, exclude_categories, offset
+        )
 
     async def search_vector(self, query_vector: List[float], limit: int = 10) -> List[MemoryRecord]:
         """Performs brute-force in-memory cosine similarity search over stored vectors."""
@@ -688,10 +786,8 @@ class SQLiteMemoryStore:
 
         dim = len(query_vector)
 
-        with self._lock:
-            if self._conn is None:
-                raise RuntimeError("Database connection is closed.")
-            cur = self._conn.cursor()
+        with self._reader_conn() as conn:
+            cur = conn.cursor()
             try:
                 # Efficient SQLite query filtering by dimension directly via index
                 cur.execute("SELECT memory_id, vector FROM embeddings WHERE dims = ?;", (dim,))
@@ -699,73 +795,71 @@ class SQLiteMemoryStore:
             finally:
                 cur.close()
 
-            if not rows:
+        if not rows:
+            return []
+
+        top_matches = []
+        try:
+            import numpy as np
+
+            q_arr = np.array(query_vector, dtype=np.float32)
+            q_norm_val = float(np.linalg.norm(q_arr))
+            if q_norm_val == 0.0:
                 return []
 
-            top_matches = []
-            try:
-                import numpy as np
+            # Batched numpy matrix construction and BLAS-accelerated dot product
+            raw_bytes = b"".join(r["vector"] for r in rows)
+            matrix = np.frombuffer(raw_bytes, dtype=np.float32).reshape((len(rows), dim))
+            dots = np.dot(matrix, q_arr)
+            row_norms = np.linalg.norm(matrix, axis=1)
+            denom = row_norms * q_norm_val
+            denom = np.where(denom == 0.0, 1e-10, denom)
+            sims = dots / denom
 
-                q_arr = np.array(query_vector, dtype=np.float32)
-                q_norm_val = float(np.linalg.norm(q_arr))
-                if q_norm_val == 0.0:
-                    return []
+            # Fast top-k selection using argpartition to avoid full O(N log N) sort
+            if len(rows) <= limit:
+                top_indices = np.argsort(-sims)
+            else:
+                top_partition = np.argpartition(sims, -limit)[-limit:]
+                top_indices = top_partition[np.argsort(-sims[top_partition])]
 
-                # Batched numpy matrix construction and BLAS-accelerated dot product
-                raw_bytes = b"".join(r["vector"] for r in rows)
-                matrix = np.frombuffer(raw_bytes, dtype=np.float32).reshape((len(rows), dim))
-                dots = np.dot(matrix, q_arr)
-                row_norms = np.linalg.norm(matrix, axis=1)
-                denom = row_norms * q_norm_val
-                denom = np.where(denom == 0.0, 1e-10, denom)
-                sims = dots / denom
+            top_matches = [(rows[int(idx)]["memory_id"], float(sims[idx])) for idx in top_indices]
+        except Exception:
+            # Fallback to pure Python unpack loop if numpy unavailable or fails
+            scored_ids = []
+            for row in rows:
+                v = struct.unpack(f"{dim}f", row["vector"])
+                dot = sum(a * b for a, b in zip(query_vector, v))
+                v_norm = math.sqrt(sum(x * x for x in v))
+                sim = (dot / (q_norm * v_norm)) if (q_norm > 0 and v_norm > 0) else 0.0
+                scored_ids.append((row["memory_id"], sim))
 
-                # Fast top-k selection using argpartition to avoid full O(N log N) sort
-                if len(rows) <= limit:
-                    top_indices = np.argsort(-sims)
-                else:
-                    top_partition = np.argpartition(sims, -limit)[-limit:]
-                    top_indices = top_partition[np.argsort(-sims[top_partition])]
+            scored_ids.sort(key=lambda item: item[1], reverse=True)
+            top_matches = scored_ids[:limit]
 
-                top_matches = [(rows[int(idx)]["memory_id"], float(sims[idx])) for idx in top_indices]
-            except Exception:
-                # Fallback to pure Python unpack loop if numpy unavailable or fails
-                scored_ids = []
-                for row in rows:
-                    v = struct.unpack(f"{dim}f", row["vector"])
-                    dot = sum(a * b for a, b in zip(query_vector, v))
-                    v_norm = math.sqrt(sum(x * x for x in v))
-                    sim = (dot / (q_norm * v_norm)) if (q_norm > 0 and v_norm > 0) else 0.0
-                    scored_ids.append((row["memory_id"], sim))
+        if not top_matches:
+            return []
 
-                scored_ids.sort(key=lambda item: item[1], reverse=True)
-                top_matches = scored_ids[:limit]
+        # Batch retrieve full records in 1 query after releasing vector reader connection
+        top_ids = [m[0] for m in top_matches]
+        records = self._sync_get_records_by_ids(top_ids)
+        records_map = {r.id: r for r in records}
 
-            if not top_matches:
-                return []
-
-            # Batch retrieve full records in 1 query instead of N individual queries (N+1 elimination)
-            top_ids = [m[0] for m in top_matches]
-            records = self._sync_get_records_by_ids(top_ids)
-            records_map = {r.id: r for r in records}
-
-            results: List[MemoryRecord] = []
-            for mem_id, sim in top_matches:
-                if mem_id in records_map:
-                    rec = records_map[mem_id]
-                    rec.score = sim
-                    results.append(rec)
-            return results
+        results: List[MemoryRecord] = []
+        for mem_id, sim in top_matches:
+            if mem_id in records_map:
+                rec = records_map[mem_id]
+                rec.score = sim
+                results.append(rec)
+        return results
 
     async def get_all(self) -> List[MemoryRecord]:
         """Returns all stored memories."""
         return await asyncio.to_thread(self._sync_get_all)
 
     def _sync_get_all(self) -> List[MemoryRecord]:
-        with self._lock:
-            if self._conn is None:
-                raise RuntimeError("Database connection is closed.")
-            cur = self._conn.cursor()
+        with self._reader_conn() as conn:
+            cur = conn.cursor()
             try:
                 cur.execute("SELECT id, content, source, category, metadata, created_at FROM memories ORDER BY created_at ASC;")
                 rows = cur.fetchall()
@@ -785,7 +879,7 @@ class SQLiteMemoryStore:
 
     async def save_session(self, session_id: str, messages: List[ChatMessage]) -> None:
         """Asynchronously persists active conversation messages for the given session_id."""
-        await asyncio.to_thread(self._sync_save_session, session_id, messages)
+        await self._run_write(self._sync_save_session, session_id, messages)
 
     def _sync_save_session(self, session_id: str, messages: List[ChatMessage]) -> None:
         """Synchronously persists active conversation messages within an atomic SQLite transaction."""
@@ -826,10 +920,8 @@ class SQLiteMemoryStore:
 
     def _sync_load_session(self, session_id: str) -> List[ChatMessage]:
         """Synchronously retrieves active conversation messages for the given session_id."""
-        with self._lock:
-            if self._conn is None:
-                raise RuntimeError("Database connection is closed.")
-            cur = self._conn.cursor()
+        with self._reader_conn() as conn:
+            cur = conn.cursor()
             try:
                 cur.execute(
                     """
@@ -873,7 +965,7 @@ class SQLiteMemoryStore:
 
     async def clear_session(self, session_id: str) -> None:
         """Asynchronously clears persisted messages for the given session_id."""
-        await asyncio.to_thread(self._sync_clear_session, session_id)
+        await self._run_write(self._sync_clear_session, session_id)
 
     def _sync_clear_session(self, session_id: str) -> None:
         """Synchronously clears persisted messages for the given session_id."""
@@ -884,6 +976,7 @@ class SQLiteMemoryStore:
             try:
                 cur.execute("BEGIN IMMEDIATE;")
                 cur.execute("DELETE FROM active_sessions WHERE session_id = ?;", (session_id,))
+                cur.execute("DELETE FROM session_summaries WHERE session_id = ?;", (session_id,))
                 cur.execute("COMMIT;")
                 self._write_count += 1
                 if self._write_count >= self._checkpoint_interval:
@@ -902,12 +995,16 @@ class SQLiteMemoryStore:
         self._sync_checkpoint(mode=mode)
 
     def _sync_checkpoint(self, mode: str = "PASSIVE") -> None:
+        allowed_modes = {"PASSIVE", "FULL", "RESTART", "TRUNCATE"}
+        safe_mode = str(mode).strip().upper()
+        if safe_mode not in allowed_modes:
+            raise ValueError(f"Unsupported SQLite checkpoint mode: {mode}")
         with self._lock:
             if self._conn is not None:
                 cur = None
                 try:
                     cur = self._conn.cursor()
-                    cur.execute(f"PRAGMA wal_checkpoint({mode});")
+                    cur.execute(f"PRAGMA wal_checkpoint({safe_mode});")
                     cur.fetchall()
                     self._write_count = 0
                 except Exception:
@@ -919,9 +1016,557 @@ class SQLiteMemoryStore:
                         except Exception:
                             pass
 
-    def close(self) -> None:
-        """Closes the underlying SQLite connection after running a WAL checkpoint."""
+    async def save_session_summary(self, session_id: str, summary: str, message_count: int) -> None:
+        """Persist or update incremental session summary in SQLite."""
+        await self._run_write(self._sync_save_session_summary, session_id, summary, message_count)
+
+    def _sync_save_session_summary(self, session_id: str, summary: str, message_count: int) -> None:
         with self._lock:
+            if self._conn is None:
+                raise RuntimeError("Database connection is closed.")
+            cur = self._conn.cursor()
+            try:
+                cur.execute("BEGIN IMMEDIATE;")
+                cur.execute(
+                    """
+                    INSERT INTO session_summaries (session_id, summary, message_count, updated_at)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT(session_id) DO UPDATE SET
+                        summary = excluded.summary,
+                        message_count = excluded.message_count,
+                        updated_at = excluded.updated_at;
+                    """,
+                    (session_id, summary, message_count, time.time()),
+                )
+                cur.execute("COMMIT;")
+            except Exception:
+                try:
+                    cur.execute("ROLLBACK;")
+                except Exception:
+                    pass
+                raise
+            finally:
+                cur.close()
+
+    async def load_session_summary(self, session_id: str) -> Optional[Dict[str, Any]]:
+        """Read incremental session summary from reader pool without blocking writers."""
+        return await asyncio.to_thread(self._sync_load_session_summary, session_id)
+
+    def _sync_load_session_summary(self, session_id: str) -> Optional[Dict[str, Any]]:
+        with self._reader_conn() as conn:
+            cur = conn.cursor()
+            try:
+                cur.execute(
+                    "SELECT session_id, summary, message_count, updated_at FROM session_summaries WHERE session_id = ?;",
+                    (session_id,),
+                )
+                row = cur.fetchone()
+                if not row:
+                    return None
+                return {
+                    "session_id": row["session_id"],
+                    "summary": row["summary"],
+                    "message_count": int(row["message_count"]),
+                    "updated_at": float(row["updated_at"]),
+                }
+            finally:
+                cur.close()
+
+    async def record_lineage(
+        self,
+        source_id: str,
+        target_id: str,
+        relation: str,
+        reason: Optional[str] = None,
+    ) -> None:
+        """Record provenance/supersession edge in memory_lineage without erasing history."""
+        await self._run_write(self._sync_record_lineage, source_id, target_id, relation, reason)
+
+    def _sync_record_lineage(
+        self,
+        source_id: str,
+        target_id: str,
+        relation: str,
+        reason: Optional[str] = None,
+    ) -> None:
+        with self._lock:
+            if self._conn is None:
+                raise RuntimeError("Database connection is closed.")
+            cur = self._conn.cursor()
+            try:
+                cur.execute("BEGIN IMMEDIATE;")
+                cur.execute(
+                    """
+                    INSERT INTO memory_lineage (source_id, target_id, relation, reason, created_at)
+                    VALUES (?, ?, ?, ?, ?);
+                    """,
+                    (source_id, target_id, relation, reason, time.time()),
+                )
+                cur.execute("COMMIT;")
+            except Exception:
+                try:
+                    cur.execute("ROLLBACK;")
+                except Exception:
+                    pass
+                raise
+            finally:
+                cur.close()
+
+    async def get_lineage(self, memory_id: str) -> List[Dict[str, Any]]:
+        """Return provenance/supersession edges involving memory_id."""
+        return await asyncio.to_thread(self._sync_get_lineage, memory_id)
+
+    def _sync_get_lineage(self, memory_id: str) -> List[Dict[str, Any]]:
+        with self._reader_conn() as conn:
+            cur = conn.cursor()
+            try:
+                cur.execute(
+                    """
+                    SELECT source_id, target_id, relation, reason, created_at
+                    FROM memory_lineage
+                    WHERE source_id = ? OR target_id = ?
+                    ORDER BY created_at ASC;
+                    """,
+                    (memory_id, memory_id),
+                )
+                return [
+                    {
+                        "source_id": r["source_id"],
+                        "target_id": r["target_id"],
+                        "relation": r["relation"],
+                        "reason": r["reason"],
+                        "created_at": float(r["created_at"]),
+                    }
+                    for r in cur.fetchall()
+                ]
+            finally:
+                cur.close()
+
+    async def consolidate_record(
+        self,
+        source_id: str,
+        target_id: str,
+        relation: str,
+        reason: Optional[str] = None,
+    ) -> bool:
+        """Atomically record lineage edge and delete source_id in a single transaction."""
+        return await self._run_write(
+            self._sync_consolidate_record, source_id, target_id, relation, reason
+        )
+
+    def _sync_consolidate_record(
+        self,
+        source_id: str,
+        target_id: str,
+        relation: str,
+        reason: Optional[str] = None,
+    ) -> bool:
+        with self._lock:
+            if self._conn is None:
+                raise RuntimeError("Database connection is closed.")
+            cur = self._conn.cursor()
+            try:
+                cur.execute("BEGIN IMMEDIATE;")
+                cur.execute(
+                    """
+                    INSERT INTO memory_lineage (source_id, target_id, relation, reason, created_at)
+                    VALUES (?, ?, ?, ?, ?);
+                    """,
+                    (source_id, target_id, relation, reason, time.time()),
+                )
+                cur.execute("DELETE FROM memories WHERE id = ?;", (source_id,))
+                changes = cur.rowcount
+                if self._fts_available:
+                    cur.execute("DELETE FROM memories_fts WHERE id = ?;", (source_id,))
+                cur.execute("DELETE FROM embeddings WHERE memory_id = ?;", (source_id,))
+                if changes == 0:
+                    cur.execute("ROLLBACK;")
+                    return False
+                cur.execute("COMMIT;")
+                self._write_count += 1
+                if self._write_count >= self._checkpoint_interval:
+                    self._sync_checkpoint()
+                return True
+            except Exception:
+                try:
+                    cur.execute("ROLLBACK;")
+                except Exception:
+                    pass
+                raise
+            finally:
+                cur.close()
+
+    # ------------------------------------------------------------------
+    # Knowledge Graph (Nodes & Edges)
+    # ------------------------------------------------------------------
+
+    async def upsert_kg_node(
+        self,
+        node_id: str,
+        title: str,
+        node_type: str = "note",
+        vault_rel_path: Optional[str] = None,
+        tags: Optional[List[str]] = None,
+        frontmatter: Optional[Dict[str, Any]] = None,
+        content_hash: Optional[str] = None,
+    ) -> None:
+        """Insert or update a Knowledge Graph node asynchronously."""
+        await self._run_write(
+            self._sync_upsert_kg_node,
+            node_id,
+            title,
+            node_type,
+            vault_rel_path,
+            tags or [],
+            frontmatter or {},
+            content_hash,
+        )
+
+    def _sync_upsert_kg_node(
+        self,
+        node_id: str,
+        title: str,
+        node_type: str,
+        vault_rel_path: Optional[str],
+        tags: List[str],
+        frontmatter: Dict[str, Any],
+        content_hash: Optional[str],
+    ) -> None:
+        with self._lock:
+            if self._conn is None:
+                raise RuntimeError("Database connection is closed.")
+            cur = self._conn.cursor()
+            try:
+                cur.execute("BEGIN IMMEDIATE;")
+                cur.execute(
+                    """
+                    INSERT INTO kg_nodes (id, title, node_type, vault_rel_path, tags, frontmatter, content_hash, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(id) DO UPDATE SET
+                        title = excluded.title,
+                        node_type = excluded.node_type,
+                        vault_rel_path = COALESCE(excluded.vault_rel_path, kg_nodes.vault_rel_path),
+                        tags = excluded.tags,
+                        frontmatter = excluded.frontmatter,
+                        content_hash = COALESCE(excluded.content_hash, kg_nodes.content_hash),
+                        updated_at = excluded.updated_at;
+                    """,
+                    (
+                        node_id,
+                        title,
+                        node_type,
+                        vault_rel_path,
+                        json.dumps(tags, ensure_ascii=False),
+                        json.dumps(frontmatter, ensure_ascii=False),
+                        content_hash,
+                        time.time(),
+                    ),
+                )
+                cur.execute("COMMIT;")
+                self._write_count += 1
+                if self._write_count >= self._checkpoint_interval:
+                    self._sync_checkpoint()
+            except Exception:
+                try:
+                    cur.execute("ROLLBACK;")
+                except Exception:
+                    pass
+                raise
+            finally:
+                cur.close()
+
+    async def replace_kg_edges_for_source(
+        self,
+        source_id: str,
+        edges: List[tuple[str, str, float]],
+        vault_rel_path: Optional[str] = None,
+    ) -> None:
+        """Atomically replace all outgoing Knowledge Graph edges for a source node."""
+        await self._run_write(self._sync_replace_kg_edges_for_source, source_id, edges, vault_rel_path)
+
+    def _sync_replace_kg_edges_for_source(
+        self,
+        source_id: str,
+        edges: List[tuple[str, str, float]],
+        vault_rel_path: Optional[str],
+    ) -> None:
+        with self._lock:
+            if self._conn is None:
+                raise RuntimeError("Database connection is closed.")
+            cur = self._conn.cursor()
+            now = time.time()
+            try:
+                cur.execute("BEGIN IMMEDIATE;")
+                cur.execute("DELETE FROM kg_edges WHERE source_id = ?;", (source_id,))
+                for target_id, relation, weight in edges:
+                    if not target_id or target_id == source_id:
+                        continue
+                    cur.execute(
+                        """
+                        INSERT INTO kg_nodes (id, title, node_type, updated_at)
+                        VALUES (?, ?, 'entity', ?)
+                        ON CONFLICT(id) DO NOTHING;
+                        """,
+                        (target_id, target_id, now),
+                    )
+                    cur.execute(
+                        """
+                        INSERT INTO kg_edges (source_id, target_id, relation, weight, vault_rel_path, created_at)
+                        VALUES (?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(source_id, target_id, relation) DO UPDATE SET
+                            weight = excluded.weight,
+                            vault_rel_path = excluded.vault_rel_path,
+                            created_at = excluded.created_at;
+                        """,
+                        (source_id, target_id, relation, float(weight), vault_rel_path, now),
+                    )
+                cur.execute("COMMIT;")
+                self._write_count += 1
+                if self._write_count >= self._checkpoint_interval:
+                    self._sync_checkpoint()
+            except Exception:
+                try:
+                    cur.execute("ROLLBACK;")
+                except Exception:
+                    pass
+                raise
+            finally:
+                cur.close()
+
+    def get_kg_node_sync(self, node_id: str) -> Optional[Dict[str, Any]]:
+        """Synchronously retrieve a Knowledge Graph node by id using the read-only pool."""
+        with self._reader_conn() as rconn:
+            cur = rconn.cursor()
+            try:
+                cur.execute(
+                    "SELECT id, title, node_type, vault_rel_path, tags, frontmatter, content_hash, updated_at FROM kg_nodes WHERE id = ?;",
+                    (node_id,),
+                )
+                row = cur.fetchone()
+                if not row:
+                    return None
+                return {
+                    "id": row[0],
+                    "title": row[1],
+                    "node_type": row[2],
+                    "vault_rel_path": row[3],
+                    "tags": json.loads(row[4] or "[]"),
+                    "frontmatter": json.loads(row[5] or "{}"),
+                    "content_hash": row[6],
+                    "updated_at": row[7],
+                }
+            finally:
+                cur.close()
+
+    async def get_kg_node(self, node_id: str) -> Optional[Dict[str, Any]]:
+        """Retrieve a Knowledge Graph node by id."""
+        return await asyncio.to_thread(self.get_kg_node_sync, node_id)
+
+    async def get_kg_neighbors(self, node_id: str, depth: int = 1, limit: int = 25) -> Dict[str, Any]:
+        """Traverse outgoing and incoming Knowledge Graph edges up to `depth` hops (1..2)."""
+        return await asyncio.to_thread(self._sync_get_kg_neighbors, node_id, depth, limit)
+
+    def _sync_get_kg_neighbors(self, node_id: str, depth: int = 1, limit: int = 25) -> Dict[str, Any]:
+        canonical = " ".join(node_id.strip().split()).lower()
+        max_depth = max(1, min(int(depth), 2))
+        max_edges = max(1, min(int(limit), 100))
+        visited = {canonical}
+        frontier = [canonical]
+        edges_out: List[Dict[str, Any]] = []
+        seen_edges: Set[tuple[str, str, str]] = set()
+        nodes_meta: Dict[str, Dict[str, Any]] = {}
+
+        with self._reader_conn() as rconn:
+            cur = rconn.cursor()
+            try:
+                cur.execute(
+                    "SELECT id, title, node_type, vault_rel_path, tags FROM kg_nodes WHERE id = ?;",
+                    (canonical,),
+                )
+                root_row = cur.fetchone()
+                if root_row:
+                    nodes_meta[root_row[0]] = {
+                        "id": root_row[0],
+                        "title": root_row[1],
+                        "node_type": root_row[2],
+                        "vault_rel_path": root_row[3],
+                        "tags": json.loads(root_row[4] or "[]"),
+                    }
+
+                for hop in range(max_depth):
+                    if not frontier or len(edges_out) >= max_edges:
+                        break
+                    next_frontier: List[str] = []
+                    placeholders = ",".join("?" for _ in frontier)
+                    cur.execute(
+                        f"""
+                        SELECT source_id, target_id, relation, weight
+                        FROM kg_edges
+                        WHERE source_id IN ({placeholders}) OR target_id IN ({placeholders})
+                        ORDER BY weight DESC, id ASC
+                        LIMIT ?;
+                        """,
+                        (*frontier, *frontier, max_edges * 2),
+                    )
+                    rows = cur.fetchall()
+                    neighbor_ids: List[str] = []
+                    for src, tgt, rel, w in rows:
+                        edge_key = (src, tgt, rel)
+                        if edge_key in seen_edges:
+                            continue
+                        seen_edges.add(edge_key)
+                        edges_out.append({
+                            "source": src,
+                            "target": tgt,
+                            "relation": rel,
+                            "weight": w,
+                            "hop": hop + 1,
+                        })
+                        for cand in (src, tgt):
+                            if cand not in visited:
+                                visited.add(cand)
+                                next_frontier.append(cand)
+                            if cand not in nodes_meta:
+                                neighbor_ids.append(cand)
+                        if len(edges_out) >= max_edges:
+                            break
+
+                    if neighbor_ids:
+                        n_placeholders = ",".join("?" for _ in neighbor_ids)
+                        cur.execute(
+                            f"SELECT id, title, node_type, vault_rel_path, tags FROM kg_nodes WHERE id IN ({n_placeholders});",
+                            neighbor_ids,
+                        )
+                        for nid, title, ntype, vpath, tags_json in cur.fetchall():
+                            nodes_meta[nid] = {
+                                "id": nid,
+                                "title": title,
+                                "node_type": ntype,
+                                "vault_rel_path": vpath,
+                                "tags": json.loads(tags_json or "[]"),
+                            }
+                    frontier = next_frontier
+
+                return {
+                    "root": canonical,
+                    "nodes": list(nodes_meta.values()),
+                    "edges": edges_out,
+                }
+            finally:
+                cur.close()
+
+    async def search_kg_nodes(self, query: str, limit: int = 10) -> List[Dict[str, Any]]:
+        """Search Knowledge Graph nodes by id or title substring."""
+        return await asyncio.to_thread(self._sync_search_kg_nodes, query, limit)
+
+    def _sync_search_kg_nodes(self, query: str, limit: int = 10) -> List[Dict[str, Any]]:
+        cleaned = query.strip().lower()
+        if not cleaned:
+            return []
+        escaped = cleaned.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        q = f"%{escaped}%"
+        with self._reader_conn() as rconn:
+            cur = rconn.cursor()
+            try:
+                cur.execute(
+                    """
+                    SELECT id, title, node_type, vault_rel_path, tags
+                    FROM kg_nodes
+                    WHERE lower(id) LIKE ? ESCAPE '\\' OR lower(title) LIKE ? ESCAPE '\\'
+                    ORDER BY updated_at DESC
+                    LIMIT ?;
+                    """,
+                    (q, q, max(1, min(int(limit), 50))),
+                )
+                return [
+                    {
+                        "id": r[0],
+                        "title": r[1],
+                        "node_type": r[2],
+                        "vault_rel_path": r[3],
+                        "tags": json.loads(r[4] or "[]"),
+                    }
+                    for r in cur.fetchall()
+                ]
+            finally:
+                cur.close()
+
+    def get_kg_stats_sync(self) -> Dict[str, int]:
+        """Return Knowledge Graph node and edge counts."""
+        with self._reader_conn() as rconn:
+            cur = rconn.cursor()
+            try:
+                cur.execute("SELECT COUNT(*) FROM kg_nodes;")
+                nodes = int(cur.fetchone()[0])
+                cur.execute("SELECT COUNT(*) FROM kg_edges;")
+                edges = int(cur.fetchone()[0])
+                return {"nodes": nodes, "edges": edges}
+            finally:
+                cur.close()
+
+    async def prune_stale_obsidian_notes(
+        self,
+        active_mem_ids: Set[str],
+        active_node_ids: Set[str],
+    ) -> int:
+        """Remove deleted/trashed Obsidian note records and note KG nodes/edges."""
+        return await self._run_write(self._sync_prune_stale_obsidian_notes, active_mem_ids, active_node_ids)
+
+    def _sync_prune_stale_obsidian_notes(
+        self,
+        active_mem_ids: Set[str],
+        active_node_ids: Set[str],
+    ) -> int:
+        with self._lock:
+            if self._conn is None:
+                raise RuntimeError("Database connection is closed.")
+            cur = self._conn.cursor()
+            removed = 0
+            try:
+                cur.execute("BEGIN IMMEDIATE;")
+                cur.execute("SELECT id FROM memories WHERE category = 'obsidian_note';")
+                stale_mems = [r[0] for r in cur.fetchall() if r[0] not in active_mem_ids]
+                for mid in stale_mems:
+                    cur.execute("DELETE FROM memories WHERE id = ?;", (mid,))
+                    if self._fts_available:
+                        cur.execute("DELETE FROM memories_fts WHERE id = ?;", (mid,))
+                    cur.execute("DELETE FROM embeddings WHERE memory_id = ?;", (mid,))
+                    removed += 1
+
+                cur.execute("SELECT id FROM kg_nodes WHERE node_type = 'note';")
+                stale_nodes = [r[0] for r in cur.fetchall() if r[0] not in active_node_ids]
+                for nid in stale_nodes:
+                    cur.execute("DELETE FROM kg_edges WHERE source_id = ?;", (nid,))
+                    cur.execute("DELETE FROM kg_nodes WHERE id = ?;", (nid,))
+                cur.execute("COMMIT;")
+                if removed or stale_nodes:
+                    self._write_count += 1
+                    if self._write_count >= self._checkpoint_interval:
+                        self._sync_checkpoint()
+                return removed
+            except Exception:
+                try:
+                    cur.execute("ROLLBACK;")
+                except Exception:
+                    pass
+                raise
+            finally:
+                cur.close()
+
+    def close(self) -> None:
+        """Closes reader pool connections, shuts down writer queue, checkpoints, and closes writer."""
+        self._closed = True
+        try:
+            self._writer_executor.shutdown(wait=True, cancel_futures=False)
+        except Exception:
+            pass
+        with self._lock:
+            while not self._read_pool.empty():
+                try:
+                    rconn = self._read_pool.get_nowait()
+                    rconn.close()
+                except Exception:
+                    break
             if self._conn is not None:
                 try:
                     try:

@@ -1,4 +1,4 @@
-"""Tests for TaskUIBridge, PySide6 GUI signals, and CLI /plan workflow integration."""
+"""Tests for TaskUIBridge, HeadlessBridge signals, and CLI /plan workflow integration."""
 
 import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch

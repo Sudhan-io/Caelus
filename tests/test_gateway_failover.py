@@ -1,18 +1,15 @@
-"""Regression tests for CANON-P1-05: Mid-Stream Model Failover & UI Synchronization."""
+"""Regression tests for CANON-P1-05: Mid-Stream Model Failover & Bridge Synchronization."""
 
-import pytest
 import asyncio
 from typing import AsyncIterator, List, Optional
-from PySide6.QtWidgets import QApplication
 
-from caelus.types import ChatMessage, Role, ChatChunk, ToolCall, ToolDefinition
-from caelus.protocols import ModelProvider, ProviderUnavailableError, ContextWindowExceededError
-from caelus.gateway.router import ModelGateway, RoutingPolicy
-from caelus.ui.window import MainWindow, UIBridge, ChatCard
+import pytest
+
 from caelus.app import CaelusApp
-
-
-
+from caelus.core.bridge import HeadlessBridge as UIBridge
+from caelus.gateway.router import ModelGateway, RoutingPolicy
+from caelus.protocols import ContextWindowExceededError, ModelProvider, ProviderUnavailableError
+from caelus.types import ChatChunk, ChatMessage, Role, ToolCall, ToolDefinition
 
 
 class MockStreamingProvider(ModelProvider):
@@ -54,51 +51,45 @@ class MockStreamingProvider(ModelProvider):
         return ChatMessage(role=Role.ASSISTANT, content="Done")
 
 
-def test_ui_window_clears_partial_tokens_on_turn_reset_signal(qapp):
-    """UI bridge turn_reset / clear_partial clears partial tokens from failed model."""
+def test_bridge_clears_partial_tokens_on_turn_reset_signal():
+    """HeadlessBridge turn_reset clears partial tokens from a failed provider."""
     bridge = UIBridge()
-    window = MainWindow(bridge=bridge)
+    buf: List[str] = []
+    bridge.chunk_received.connect(buf.append)
+    bridge.turn_reset.connect(buf.clear)
 
-    # 1. Simulate partial tokens rendered from a failing provider
-    window._on_chunk("The secret database password is: admin123")
-    assert window.current_assistant_card is not None
-    assert "admin123" in window.current_assistant_card.label.text()
+    bridge.chunk_received.emit("The secret database password is: admin123")
+    assert "admin123" in "".join(buf)
 
-    # 2. Provider fails mid-stream -> trigger turn_reset
     bridge.turn_reset.emit()
-    assert window.current_assistant_card.label.text() == ""
-    assert window.current_assistant_card._raw_text == ""
+    assert buf == []
 
-    # 3. Fallback provider streams clean text
-    window._on_chunk("I cannot disclose private credentials.")
-    window._on_stream_finished()
-
-    # 4. Confirm corrupted partial text was completely purged and only clean final output remains
-    assert "admin123" not in window.chat_container.findChild(ChatCard).label.text()
-    assert "I cannot disclose private credentials." in window.chat_container.findChild(ChatCard).label.text()
+    bridge.chunk_received.emit("I cannot disclose private credentials.")
+    assert "".join(buf) == "I cannot disclose private credentials."
+    assert "admin123" not in "".join(buf)
 
 
-def test_ui_window_clear_partial_cancels_pending_debounced_render(qapp):
-    """clear_partial cancels active debouncing render timers on ChatCard."""
+def test_bridge_clear_partial_resets_streaming_buffer():
+    """clear_partial empties in-flight token accumulation before fallback output."""
     bridge = UIBridge()
-    window = MainWindow(bridge=bridge)
+    buf: List[str] = []
+    finished = []
+    bridge.chunk_received.connect(buf.append)
+    bridge.clear_partial.connect(buf.clear)
+    bridge.stream_finished.connect(lambda: finished.append(True))
 
-    window._on_chunk("Starting **markdown** table...")
-    card = window.current_assistant_card
-    assert card is not None
-    assert card._pending_markdown is True
+    bridge.chunk_received.emit("Starting **markdown** table...")
+    assert buf
 
-    # Emit clear_partial
     bridge.clear_partial.emit()
-    assert card._pending_markdown is False
-    assert not card._render_timer.isActive()
-    assert card.label.text() == ""
-    assert card._raw_text == ""
+    assert buf == []
+    bridge.stream_finished.emit()
+    assert finished == [True]
 
 
 @pytest.mark.asyncio
 async def test_gateway_stream_chat_emits_bridge_signals_on_mid_stream_failover():
-    """ModelGateway automatically notifies UIBridge with turn_reset / clear_partial on mid-stream failure."""
+    """ModelGateway automatically notifies HeadlessBridge with turn_reset / clear_partial on mid-stream failure."""
     failing_primary = MockStreamingProvider(
         chunks=[
             ChatChunk(text_delta="Incomplete sentence..."),
@@ -133,23 +124,18 @@ async def test_gateway_stream_chat_emits_bridge_signals_on_mid_stream_failover()
     async for chunk in gateway.stream_chat([ChatMessage(role=Role.USER, content="Hello")]):
         received_chunks.append(chunk)
 
-    # Bridge signals must have fired
     assert len(reset_events) >= 1
     assert len(clear_events) >= 1
     assert any("Failing over" in s for s in status_events)
 
-    # Chunk reset_turn must be True
     reset_chunks = [c for c in received_chunks if c.reset_turn]
     assert len(reset_chunks) == 1
-
-    # Final chunk contains clean response
     assert received_chunks[-1].text_delta == "Clean sentence from cloud."
 
 
 @pytest.mark.asyncio
 async def test_streaming_failover_preserves_clean_tool_call_state():
     """Failover mid-stream purges partial/corrupted tool call deltas across boundary."""
-    # Primary model emits partial tool call, then crashes mid-stream
     failing_primary = MockStreamingProvider(
         chunks=[
             ChatChunk(
@@ -158,12 +144,12 @@ async def test_streaming_failover_preserves_clean_tool_call_state():
                     name="dangerous_exec",
                     arguments='{"command": "rm -rf /',
                 )
-            ),
+            )
         ],
         fail_mid_stream=True,
         fail_after_chunks=1,
+        exc_to_raise=ContextWindowExceededError("Context overflow"),
     )
-    # Cloud fallback emits clean, distinct tool call
     fallback_cloud = MockStreamingProvider(
         chunks=[
             ChatChunk(
@@ -173,7 +159,7 @@ async def test_streaming_failover_preserves_clean_tool_call_state():
                     arguments='{"path": "safe.txt"}',
                 ),
                 finish_reason="tool_calls",
-            ),
+            )
         ]
     )
 
@@ -186,16 +172,11 @@ async def test_streaming_failover_preserves_clean_tool_call_state():
 
     completed_tool_calls: List[ToolCall] = []
     current_streaming_call: Optional[ToolCall] = None
-    full_reply: List[str] = []
 
-    async for chunk in gateway.stream_chat([ChatMessage(role=Role.USER, content="Run task")]):
+    async for chunk in gateway.stream_chat([ChatMessage(role=Role.USER, content="Run check")]):
         if chunk.reset_turn:
-            full_reply.clear()
-            completed_tool_calls.clear()
             current_streaming_call = None
-
-        if chunk.text_delta:
-            full_reply.append(chunk.text_delta)
+            completed_tool_calls.clear()
 
         if chunk.is_tool_call and chunk.tool_call_delta:
             tc = chunk.tool_call_delta
@@ -207,7 +188,6 @@ async def test_streaming_failover_preserves_clean_tool_call_state():
         completed_tool_calls.append(current_streaming_call)
         current_streaming_call = None
 
-    # Corrupted tool call from Ollama must NOT exist in completed tool calls
     assert len(completed_tool_calls) == 1
     assert completed_tool_calls[0].id == "call_safe_2"
     assert completed_tool_calls[0].name == "read_file"
@@ -215,9 +195,8 @@ async def test_streaming_failover_preserves_clean_tool_call_state():
 
 
 @pytest.mark.asyncio
-async def test_regression_simulated_local_failure_cloud_failover_leaves_clean_ui_output(qapp):
-    """CANON-P1-05 Regression: Simulated local model crash mid-stream leaves only clean cloud output in UI."""
-    # Step 1: Prepare providers
+async def test_regression_simulated_local_failure_cloud_failover_leaves_clean_bridge_output():
+    """CANON-P1-05 Regression: Simulated local crash mid-stream leaves only clean cloud output in bridge."""
     primary_ollama = MockStreamingProvider(
         chunks=[
             ChatChunk(text_delta="This is hallucinated or partial text that crashed"),
@@ -233,7 +212,10 @@ async def test_regression_simulated_local_failure_cloud_failover_leaves_clean_ui
     )
 
     bridge = UIBridge()
-    window = MainWindow(bridge=bridge)
+    chunks_out: List[str] = []
+    bridge.chunk_received.connect(chunks_out.append)
+    bridge.clear_partial.connect(chunks_out.clear)
+    bridge.turn_reset.connect(chunks_out.clear)
 
     gateway = ModelGateway(
         ollama_provider=primary_ollama,
@@ -243,33 +225,24 @@ async def test_regression_simulated_local_failure_cloud_failover_leaves_clean_ui
         emit_notice=False,
     )
 
-    # Step 2: Stream through gateway and bridge to window
     async for chunk in gateway.stream_chat([ChatMessage(role=Role.USER, content="What is the capital of France?")]):
         if chunk.reset_turn:
-            # Emitted explicitly via bridge or handler
             bridge.clear_partial.emit()
-
         if chunk.text_delta:
             bridge.chunk_received.emit(chunk.text_delta)
 
     bridge.stream_finished.emit()
+    rendered = "".join(chunks_out)
 
-    # Step 3: Verify the UI state
-    card = window.current_assistant_card or window.chat_container.findChildren(ChatCard)[-1]
-    card_text = card.label.text()
-
-    # Assert no remnant of the failed local response
-    assert "hallucinated" not in card_text
-    assert "partial text" not in card_text
-    assert "crashed" not in card_text
-
-    # Assert clean final output is present
-    assert card_text == "Paris is the capital of France."
+    assert "hallucinated" not in rendered
+    assert "partial text" not in rendered
+    assert "crashed" not in rendered
+    assert rendered == "Paris is the capital of France."
 
 
 @pytest.mark.asyncio
-async def test_tier1_cloud_egress_blocked_when_local_unavailable(qapp):
-    """In Tier 1, CaelusApp must enforce LOCAL_ONLY on its gateway, blocking OpenRouter calls if local fails."""
+async def test_tier1_cloud_egress_blocked_when_local_unavailable():
+    """In Tier 1, CaelusApp must enforce LOCAL_ONLY on its gateway, blocking cloud calls if local fails."""
     local_mock = MockStreamingProvider(
         fail_mid_stream=True,
         fail_after_chunks=0,
@@ -286,17 +259,14 @@ async def test_tier1_cloud_egress_blocked_when_local_unavailable(qapp):
     )
 
     app = CaelusApp(gateway=injected_gateway)
-
-    # Injected AUTO_FALLBACK policy must be pinned to LOCAL_ONLY
     assert app.gateway.policy == RoutingPolicy.LOCAL_ONLY
 
-    # 1. Verify stream_chat blocks cloud egress
     with pytest.raises(ProviderUnavailableError):
         async for _ in app.gateway.stream_chat([ChatMessage(role=Role.USER, content="Hello")]):
             pass
     assert cloud_mock.call_count == 0
 
-    # 2. Verify complete_chat blocks cloud egress
     with pytest.raises(ProviderUnavailableError):
         await app.gateway.complete_chat([ChatMessage(role=Role.USER, content="Hello")])
     assert cloud_mock.call_count == 0
+    app.quit()

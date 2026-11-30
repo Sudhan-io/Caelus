@@ -8,7 +8,6 @@ from caelus.memory.context_compactor import (
     estimate_message_tokens,
     estimate_history_tokens,
 )
-from PySide6.QtWidgets import QApplication
 
 
 
@@ -111,7 +110,7 @@ async def test_archiving_pruned_messages_to_sqlite(tmp_path: Path):
 
 
 @pytest.mark.asyncio
-async def test_agent_worker_history_compaction_integration(qapp, tmp_path: Path):
+async def test_agent_worker_history_compaction_integration(tmp_path: Path):
     """ARCH-04: AgentWorker must auto-compact history to list type and archive pruned turns to SQLite."""
     from caelus.app import AgentWorker, UIBridge
     from caelus.types import ChatChunk

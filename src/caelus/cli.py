@@ -58,15 +58,6 @@ from caelus.tasks import (
 logger = logging.getLogger(__name__)
 
 
-def is_complete_json_object(s: str) -> bool:
-    """Returns True if the string is a complete and valid JSON object."""
-    try:
-        val = json.loads(s)
-        return isinstance(val, dict)
-    except Exception:
-        return False
-
-
 def create_parser() -> argparse.ArgumentParser:
     """Creates the CLI argument parser."""
     parser = argparse.ArgumentParser(
@@ -96,6 +87,12 @@ def create_parser() -> argparse.ArgumentParser:
 
     parser.add_argument("--voice", "-v", action="store_true", help="Enable voice input and spoken output mode")
     parser.add_argument("--prompt", "-p", type=str, default=None, help="Single prompt execution mode")
+    parser.add_argument(
+        "--standalone",
+        "-s",
+        action="store_true",
+        help="Run directly in-process without connecting to background daemon",
+    )
     return parser
 
 
@@ -329,15 +326,43 @@ class CaelusREPL:
             memories = []
             if self.retriever:
                 try:
+                    import inspect
                     if hasattr(self.retriever, "retrieve"):
-                        res = await self.retriever.retrieve(user_input, limit=3)
+                        sig = inspect.signature(self.retriever.retrieve)
+                        if "dedup_session" in sig.parameters:
+                            res = await self.retriever.retrieve(
+                                user_input,
+                                limit=3,
+                                session_id=self.session_id,
+                                dedup_session=True,
+                            )
+                        else:
+                            res = await self.retriever.retrieve(user_input, limit=3)
                         if hasattr(res, "_mock_return_value") and hasattr(self.retriever, "hybrid_retrieve"):
-                            hr_res = await self.retriever.hybrid_retrieve(user_input, top_k=3)
+                            hr_sig = inspect.signature(self.retriever.hybrid_retrieve)
+                            if "dedup_session" in hr_sig.parameters:
+                                hr_res = await self.retriever.hybrid_retrieve(
+                                    user_input,
+                                    top_k=3,
+                                    session_id=self.session_id,
+                                    dedup_session=True,
+                                )
+                            else:
+                                hr_res = await self.retriever.hybrid_retrieve(user_input, top_k=3)
                             memories = hr_res if not hasattr(hr_res, "_mock_return_value") else res
                         else:
                             memories = res
                     elif hasattr(self.retriever, "hybrid_retrieve"):
-                        memories = await self.retriever.hybrid_retrieve(user_input, top_k=3)
+                        hr_sig = inspect.signature(self.retriever.hybrid_retrieve)
+                        if "dedup_session" in hr_sig.parameters:
+                            memories = await self.retriever.hybrid_retrieve(
+                                user_input,
+                                top_k=3,
+                                session_id=self.session_id,
+                                dedup_session=True,
+                            )
+                        else:
+                            memories = await self.retriever.hybrid_retrieve(user_input, top_k=3)
                 except Exception:
                     pass
 
@@ -449,6 +474,8 @@ class CaelusREPL:
 
         if verb == "/clear":
             self.history.clear()
+            if getattr(self, "retriever", None) and hasattr(self.retriever, "reset_session_dedup"):
+                self.retriever.reset_session_dedup(self.session_id)
             if self.memory_store:
                 try:
                     self.memory_store._sync_clear_session(self.session_id)
@@ -684,7 +711,7 @@ async def async_main(args: Optional[argparse.Namespace] = None):
         or getattr(OllamaProvider, "_mock_return_value", None) is not None
     )
 
-    if not is_legacy_mock_test:
+    if not getattr(args, "standalone", False) and not is_legacy_mock_test:
         # Pure IPC connection to shared background daemon: No in-process fallback
         client = NamedPipeClient(timeout=1.5)
         try:
@@ -857,8 +884,90 @@ async def async_main(args: Optional[argparse.Namespace] = None):
 
 
 
+async def handle_daemon_command(subargs: List[str], console: Optional[Console] = None) -> int:
+    """Handles 'caelus daemon start|stop|status' lifecycle commands."""
+    out = console or Console()
+    action = subargs[0].lower() if subargs else "status"
+
+    if action in ("-h", "--help", "help"):
+        out.print("Usage: caelus daemon [start|stop|status]", markup=False)
+        return 0
+
+    if action == "status":
+        client = NamedPipeClient(timeout=0.5)
+        try:
+            client.connect()
+            health = client.health_check()
+            out.print(f"[green]CAELUS Core daemon is running[/green] (SID: {health.get('user_sid', 'unknown')}, Policy: {health.get('gateway_policy', 'unknown')})")
+            return 0
+        except PipeConnectionError:
+            out.print("[yellow]CAELUS Core daemon is quiescent (not running).[/yellow]")
+            return 1
+        finally:
+            client.close()
+
+    if action == "stop":
+        client = NamedPipeClient(timeout=1.0)
+        try:
+            client.connect()
+            res = client.call("caelus.stop", {})
+            out.print(f"[cyan]Stop signal sent to CAELUS Core daemon:[/cyan] {res}")
+            return 0
+        except PipeConnectionError:
+            out.print("[yellow]CAELUS Core daemon is not running.[/yellow]")
+            return 0
+        finally:
+            client.close()
+
+    if action == "start":
+        from caelus.core.service import CaelusCoreService, SingleInstanceError
+        from caelus.ipc.server import NamedPipeServer
+
+        service = CaelusCoreService()
+        try:
+            await service.start()
+        except SingleInstanceError as e:
+            out.print(f"[yellow]{e}[/yellow]")
+            return 0
+
+        server = NamedPipeServer(core_service=service, user_sid=service.user_sid)
+        server.start()
+        out.print(f"[bold green]CAELUS Core daemon listening on {server.pipe_name}[/bold green] (Ctrl+C to stop)")
+        try:
+            while service.is_running:
+                await asyncio.sleep(0.5)
+        except (KeyboardInterrupt, asyncio.CancelledError):
+            pass
+        finally:
+            server.stop()
+            await service.stop()
+        return 0
+
+    out.print(f"[red]Unknown daemon action '{action}'. Use: caelus daemon \\[start|stop|status][/red]")
+    return 2
+
+
 def main():
     """Synchronous entrypoint for console script."""
+    if "chat" in sys.argv:
+        sys.argv.remove("chat")
+    if "repl" in sys.argv:
+        sys.argv.remove("repl")
+    if "cli" in sys.argv:
+        sys.argv.remove("cli")
+    if "ask" in sys.argv:
+        idx = sys.argv.index("ask")
+        sys.argv[idx] = "--prompt"
+
+    if len(sys.argv) > 1 and sys.argv[1] == "daemon":
+        try:
+            code = asyncio.run(handle_daemon_command(sys.argv[2:]))
+            if code != 0:
+                sys.exit(code)
+        except KeyboardInterrupt:
+            pass
+        return
+
     try:
         asyncio.run(async_main())
     except KeyboardInterrupt:

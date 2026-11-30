@@ -16,9 +16,6 @@ from typing import Any, Dict
 from unittest.mock import MagicMock
 
 import pytest
-from PySide6.QtCore import Qt, QEvent
-from PySide6.QtGui import QFocusEvent, QKeyEvent
-from PySide6.QtWidgets import QApplication, QWidget
 
 from caelus.protocols import PermissionDeniedError
 from caelus.security.approval_manager import ApprovalManager, ApprovalRequest, ApprovalResponse
@@ -31,7 +28,6 @@ from caelus.security.log_scrubber import (
     scrub_secrets_recursive,
 )
 from caelus.security.tool_registry import PermissionTier
-from caelus.ui.approval_modal import ApprovalModal
 
 
 
@@ -167,81 +163,3 @@ async def test_execution_firewall_tier_invariants(tmp_path: Path):
     for proh in prohibited_tools:
         assert proh in audit_text
     assert audit_text.count("DENIED") >= len(prohibited_tools)
-
-
-# ==============================================================================
-# 3. Approval Modal Invariant Verification
-# ==============================================================================
-
-def test_approval_modal_comprehensive_invariants(qapp):
-    """Verify ApprovalModal anti-clickjacking, plain-text safety, 60s countdown, and double confirmation."""
-    modal = ApprovalModal(
-        tool_name="delete_file",
-        arguments={"path": "production.sqlite", "force": True},
-        reason="<script>alert('inject')</script>Cleanup",
-        timeout_seconds=60,
-        requires_double_confirmation=True,
-        auto_deny_on_focus_loss=True,
-    )
-
-    try:
-        modal.show()
-        qapp.processEvents()
-
-        # Invariant 1: Top-level WindowStaysOnTopHint and ApplicationModal
-        assert bool(modal.windowFlags() & Qt.WindowStaysOnTopHint) is True
-        assert modal.windowModality() == Qt.ApplicationModal
-
-        # Invariant 2: Anti-clickjacking opacity and parent isolation
-        iso = modal.verify_isolation_guarantees()
-        assert iso["stays_on_top"] is True
-        assert iso["is_application_modal"] is True
-        assert iso["not_translucent"] is True
-        assert iso["is_opaque"] is True
-        assert iso["parent_is_not_translucent"] is True
-
-        # Invariant 3: Plain-text rendering (code view must not parse HTML)
-        assert modal.code_view.isReadOnly() is True
-        assert modal.code_view.acceptRichText() is False
-        assert "production.sqlite" in modal.code_view.toPlainText()
-        assert "<script>alert('inject')</script>" not in modal.desc_label.text()
-        assert "&lt;script&gt;alert(" in modal.desc_label.text()
-        assert "&lt;/script&gt;" in modal.desc_label.text()
-
-        # Invariant 4: Double confirmation gating
-        assert modal.confirm_checkbox is not None
-        assert modal.approve_btn.isEnabled() is False
-        modal._on_approve()  # Unchecked attempt
-        assert modal.approved is False
-
-        modal.confirm_checkbox.setChecked(True)
-        assert modal.approve_btn.isEnabled() is True
-
-        # Invariant 5: 60s Countdown
-        assert modal.timeout_remaining == 60
-        modal._tick()
-        assert modal.timeout_remaining == 59
-
-        # Invariant 6: Focus loss auto-deny
-        modal.on_loss_of_focus()
-        assert modal.approved is False
-        assert modal.timer.isActive() is False
-    finally:
-        modal.close()
-
-
-def test_approval_modal_translucent_parent_rejection(qapp):
-    """ApprovalModal must reject parenting to translucent mascot widgets to prevent clickjacking."""
-    translucent_parent = QWidget()
-    translucent_parent.setAttribute(Qt.WA_TranslucentBackground, True)
-
-    modal = ApprovalModal(
-        tool_name="powershell_exec",
-        arguments={"cmd": "whoami"},
-        reason="Security test",
-        parent=translucent_parent,
-    )
-
-    # Decoupled to None
-    assert modal.parent() is None
-    assert modal.testAttribute(Qt.WA_TranslucentBackground) is False

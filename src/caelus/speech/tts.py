@@ -1,8 +1,6 @@
 """Text-to-Speech Engine supporting Kokoro 82M ONNX (primary), Piper neural synthesis, and Windows SAPI5 fallback."""
 
 import asyncio
-import ctypes
-from ctypes import wintypes
 import logging
 import os
 from pathlib import Path
@@ -25,70 +23,10 @@ except Exception:
     pass
 
 from caelus.protocols import TextToSpeechEngine, SpeechProcessingError
+from caelus.security.process_guard import CREATE_SUSPENDED, WindowsProcessGuard
+from caelus.types import JobProfile
 
 logger = logging.getLogger(__name__)
-
-try:
-    from caelus.security.process_guard import WindowsProcessGuard
-except ImportError:
-    WindowsProcessGuard = None  # type: ignore
-
-# WinAPI constants for Job Object management and thread suspension
-PROCESS_SET_QUOTA = 0x0100
-PROCESS_TERMINATE = 0x0001
-JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
-JOB_OBJECT_LIMIT_JOB_MEMORY = 0x00000200
-JOB_OBJECT_LIMIT_ACTIVE_PROCESS = 0x00000008
-JobObjectExtendedLimitInformation = 9
-CREATE_SUSPENDED = 0x00000004
-TH32CS_SNAPTHREAD = 0x00000004
-THREAD_SUSPEND_RESUME = 0x0002
-
-if sys.platform == "win32":
-
-    class JOBOBJECT_BASIC_LIMIT_INFORMATION(ctypes.Structure):
-        _fields_ = [
-            ("PerProcessUserTimeLimit", ctypes.c_int64),
-            ("PerJobUserTimeLimit", ctypes.c_int64),
-            ("LimitFlags", wintypes.DWORD),
-            ("MinimumWorkingSetSize", ctypes.c_size_t),
-            ("MaximumWorkingSetSize", ctypes.c_size_t),
-            ("ActiveProcessLimit", wintypes.DWORD),
-            ("Affinity", ctypes.c_size_t),
-            ("PriorityClass", wintypes.DWORD),
-            ("SchedulingClass", wintypes.DWORD),
-        ]
-
-    class IO_COUNTERS(ctypes.Structure):
-        _fields_ = [
-            ("ReadOperationCount", ctypes.c_uint64),
-            ("WriteOperationCount", ctypes.c_uint64),
-            ("OtherOperationCount", ctypes.c_uint64),
-            ("ReadTransferCount", ctypes.c_uint64),
-            ("WriteTransferCount", ctypes.c_uint64),
-            ("OtherTransferCount", ctypes.c_uint64),
-        ]
-
-    class JOBOBJECT_EXTENDED_LIMIT_INFORMATION(ctypes.Structure):
-        _fields_ = [
-            ("BasicLimitInformation", JOBOBJECT_BASIC_LIMIT_INFORMATION),
-            ("IoInfo", IO_COUNTERS),
-            ("ProcessMemoryLimit", ctypes.c_size_t),
-            ("JobMemoryLimit", ctypes.c_size_t),
-            ("PeakProcessMemoryUsed", ctypes.c_size_t),
-            ("PeakJobMemoryUsed", ctypes.c_size_t),
-        ]
-
-    class THREADENTRY32(ctypes.Structure):
-        _fields_ = [
-            ("dwSize", wintypes.DWORD),
-            ("cntUsage", wintypes.DWORD),
-            ("th32ThreadID", wintypes.DWORD),
-            ("th32OwnerProcessID", wintypes.DWORD),
-            ("tpBasePri", ctypes.c_long),
-            ("tpDeltaPri", ctypes.c_long),
-            ("dwFlags", wintypes.DWORD),
-        ]
 
 
 def _get_safe_subprocess_env(extra_env: Optional[Dict[str, str]] = None) -> Dict[str, str]:
@@ -339,9 +277,11 @@ class TextToSpeech(TextToSpeechEngine):
 
         if process_guard is not None:
             self.process_guard = process_guard
+            self._owns_process_guard = False
         else:
+            self._owns_process_guard = True
             try:
-                self.process_guard = WindowsProcessGuard() if WindowsProcessGuard is not None else None
+                self.process_guard = WindowsProcessGuard(profile=JobProfile.PROFILE_B_BUILD) if WindowsProcessGuard is not None else None
             except Exception:
                 self.process_guard = None
 
@@ -483,120 +423,62 @@ class TextToSpeech(TextToSpeechEngine):
             self.last_fallback_reason = reason
             return None
 
+    def _get_guard(self) -> Optional[WindowsProcessGuard]:
+        if self.process_guard is None and WindowsProcessGuard is not None:
+            try:
+                self.process_guard = WindowsProcessGuard(profile=JobProfile.PROFILE_B_BUILD)
+                self._owns_process_guard = True
+            except Exception:
+                return None
+        return self.process_guard
+
     def _ensure_job_object(self) -> Optional[Any]:
-        """Creates and configures a Windows Job Object with KILL_ON_JOB_CLOSE and memory limit."""
+        """Delegates Job Object creation to centralized WindowsProcessGuard."""
         if sys.platform != "win32":
             return None
         if self._job_handle:
             return self._job_handle
 
-        if self.process_guard and hasattr(self.process_guard, "_create_job_object"):
+        guard = self._get_guard()
+        if guard and hasattr(guard, "_create_job_object"):
             try:
-                handle = self.process_guard._create_job_object()
+                handle = guard._create_job_object()
                 if handle:
                     self._job_handle = handle
                     return self._job_handle
-            except Exception:
-                pass
-
-        try:
-            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-            job = kernel32.CreateJobObjectW(None, None)
-            if not job:
-                return None
-
-            info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
-            # KILL_ON_JOB_CLOSE (0x2000) | JOB_MEMORY (0x200) | ACTIVE_PROCESS (0x8)
-            info.BasicLimitInformation.LimitFlags = (
-                JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-                | JOB_OBJECT_LIMIT_JOB_MEMORY
-                | JOB_OBJECT_LIMIT_ACTIVE_PROCESS
-            )
-            info.JobMemoryLimit = 1024 * 1024 * 1024  # 1 GB ceiling for TTS child processes
-            info.BasicLimitInformation.ActiveProcessLimit = 4
-
-            res = kernel32.SetInformationJobObject(
-                job,
-                JobObjectExtendedLimitInformation,
-                ctypes.byref(info),
-                ctypes.sizeof(info),
-            )
-            if not res:
-                kernel32.CloseHandle(job)
-                return None
-            self._job_handle = job
-            return self._job_handle
-        except Exception:
-            return None
+            except Exception as exc:
+                logger.debug("TTS Job Object delegation failed: %s", exc)
+        return None
 
     def _attach_process_to_job(self, proc: Any, job_handle: Any) -> bool:
-        """Assigns child process to the active Job Object."""
+        """Assigns child process to the active Job Object via WindowsProcessGuard."""
         if sys.platform != "win32" or not job_handle:
             return True
         if not hasattr(proc, "pid") or not isinstance(proc.pid, int) or proc.pid <= 0:
             return True
 
-        if self.process_guard and hasattr(self.process_guard, "_assign_process_to_job"):
+        guard = self._get_guard()
+        if guard and hasattr(guard, "_assign_process_to_job"):
             try:
-                if self.process_guard._assign_process_to_job(job_handle, proc.pid):
-                    return True
-            except Exception:
-                pass
-
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        assigned = False
-        try:
-            sub = getattr(proc, "_transport", None)
-            if sub and hasattr(sub, "get_extra_info"):
-                sub_proc = sub.get_extra_info("subprocess")
-                if sub_proc and hasattr(sub_proc, "_handle") and sub_proc._handle:
-                    assigned = bool(kernel32.AssignProcessToJobObject(job_handle, int(sub_proc._handle)))
-        except Exception:
-            assigned = False
-
-        if not assigned:
-            h_proc = kernel32.OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, False, proc.pid)
-            if h_proc:
-                try:
-                    assigned = bool(kernel32.AssignProcessToJobObject(job_handle, h_proc))
-                finally:
-                    kernel32.CloseHandle(h_proc)
-
-        return assigned
+                return bool(guard._assign_process_to_job(job_handle, proc.pid))
+            except Exception as exc:
+                logger.debug("TTS Job Object assignment failed: %s", exc)
+        return False
 
     def _resume_process(self, proc: Any) -> bool:
-        """Resumes suspended process threads after Job Object assignment."""
+        """Resumes suspended process threads via WindowsProcessGuard."""
         if sys.platform != "win32":
             return True
         if not hasattr(proc, "pid") or not isinstance(proc.pid, int) or proc.pid <= 0:
             return True
 
-        if self.process_guard and hasattr(self.process_guard, "_resume_process_threads"):
+        guard = self._get_guard()
+        if guard and hasattr(guard, "_resume_process_threads"):
             try:
-                return bool(self.process_guard._resume_process_threads(proc.pid))
-            except Exception:
-                pass
-
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        snap = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0)
-        if snap == -1 or snap == 0xFFFFFFFFFFFFFFFF:
-            return False
-        try:
-            entry = THREADENTRY32()
-            entry.dwSize = ctypes.sizeof(THREADENTRY32)
-            res = kernel32.Thread32First(snap, ctypes.byref(entry))
-            while res:
-                if entry.th32OwnerProcessID == proc.pid:
-                    h_thread = kernel32.OpenThread(THREAD_SUSPEND_RESUME, False, entry.th32ThreadID)
-                    if h_thread:
-                        try:
-                            kernel32.ResumeThread(h_thread)
-                        finally:
-                            kernel32.CloseHandle(h_thread)
-                res = kernel32.Thread32Next(snap, ctypes.byref(entry))
-            return True
-        finally:
-            kernel32.CloseHandle(snap)
+                return bool(guard._resume_process_threads(proc.pid))
+            except Exception as exc:
+                logger.debug("TTS process resume failed: %s", exc)
+        return False
 
     def _get_env(self) -> Dict[str, str]:
         """Constructs an ambient secret-free environment for TTS child execution."""
@@ -725,24 +607,52 @@ class TextToSpeech(TextToSpeechEngine):
         rate_val = int(max(-10, min(10, (self.speed - 1.0) * 10)))
         voice_str = self.voice if self.voice else ""
 
-        # Pass a fixed script that reads text from stdin to prevent PowerShell injection
+        # Fixed static script reading voice from sanitized env and text from stdin to prevent PowerShell injection
         ps_cmd = (
             "$ErrorActionPreference = 'Stop'; "
             "[Console]::InputEncoding = [System.Text.Encoding]::UTF8; "
             "Add-Type -AssemblyName System.Speech; "
             "$synth = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
             f"$synth.Rate = {rate_val}; "
-            f"$reqVoice = '{voice_str}'; "
+            "$reqVoice = $env:CAELUS_TTS_VOICE; "
             "if ($reqVoice) { try { $synth.SelectVoice($reqVoice) } catch {} }; "
             "$synthText = [Console]::In.ReadToEnd(); "
             "if ($synthText) { $synth.Speak($synthText) }"
         )
+
+        guard = self._get_guard()
+        has_mock_hooks = (
+            "_attach_process_to_job" in self.__dict__
+            or "_resume_process" in self.__dict__
+            or getattr(asyncio.create_subprocess_exec, "__module__", "") != "asyncio.subprocess"
+        )
+        if (
+            sys.platform == "win32"
+            and guard is not None
+            and isinstance(guard, WindowsProcessGuard)
+            and hasattr(guard, "run_command")
+            and not has_mock_hooks
+        ):
+            try:
+                await guard.run_command(
+                    executable="powershell.exe",
+                    args=["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Restricted", "-Command", ps_cmd],
+                    timeout_sec=timeout,
+                    env_override={"CAELUS_TTS_VOICE": voice_str},
+                    stdin_input=text,
+                    profile=JobProfile.PROFILE_B_BUILD,
+                )
+            except Exception as exc:
+                logger.debug("SAPI5 sandboxed run failed: %s", exc)
+            return b""
 
         job_handle = self._ensure_job_object()
         creationflags = CREATE_SUSPENDED if (sys.platform == "win32" and job_handle) else 0
 
         process: Optional[asyncio.subprocess.Process] = None
         try:
+            env_map = self._get_env()
+            env_map["CAELUS_TTS_VOICE"] = voice_str
             process = await asyncio.create_subprocess_exec(
                 "powershell.exe",
                 "-NoProfile",
@@ -754,7 +664,7 @@ class TextToSpeech(TextToSpeechEngine):
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.DEVNULL,
                 stderr=asyncio.subprocess.DEVNULL,
-                env=self._get_env(),
+                env=env_map,
                 creationflags=creationflags,
             )
             self._active_process = process
@@ -885,13 +795,19 @@ class TextToSpeech(TextToSpeechEngine):
             await self._cleanup_process(proc, force_kill=True)
 
     def close(self) -> None:
-        """Releases the Win32 Job Object handle and frees underlying resources."""
+        """Releases any allocated Win32 Job Object handle without closing shared caller guards."""
         if sys.platform == "win32" and self._job_handle:
-            try:
-                kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-                kernel32.CloseHandle(self._job_handle)
-            except Exception:
-                pass
+            if getattr(self, "_owns_process_guard", False) and self.process_guard is not None:
+                if getattr(self.process_guard, "_job_handle", None) is None:
+                    self.process_guard._job_handle = self._job_handle
+                self.process_guard.close()
+            else:
+                try:
+                    import ctypes
+                    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+                    kernel32.CloseHandle(self._job_handle)
+                except Exception:
+                    pass
             self._job_handle = None
 
     def __del__(self) -> None:

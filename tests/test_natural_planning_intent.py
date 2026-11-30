@@ -238,18 +238,10 @@ async def test_task_planner_graceful_without_retriever():
 
 @pytest.mark.asyncio
 async def test_app_worker_processes_natural_planning_intent():
-    """Verify desktop AgentWorker._process_chat handles natural voice planning input."""
-    from caelus.app import AgentWorker
-    from PySide6.QtCore import QObject, Signal
+    """Verify headless AgentWorker._process_chat handles natural voice planning input."""
+    from caelus.core.bridge import HeadlessAgentWorker as AgentWorker, HeadlessBridge
 
-    class DummyBridge(QObject):
-        status_updated = Signal(str)
-        chunk_received = Signal(str)
-        stream_finished = Signal()
-        task_plan_approval_requested = Signal(object, object)
-        task_plan_approved = Signal(str)
-
-    bridge = DummyBridge()
+    bridge = HeadlessBridge()
 
     mock_gateway = MagicMock()
     json_response = (

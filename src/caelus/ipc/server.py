@@ -309,6 +309,52 @@ class NamedPipeServer:
         elif method == "caelus.dispatch_turn":
             self._handle_dispatch_turn(stream, req_id, params)
 
+        elif method == "caelus.set_companion":
+            cid = params.get("companion_id", "satura")
+            comp = self.core_service.set_active_companion(cid)
+            resp_frame = Frame(
+                frame_type=FrameType.RESPONSE,
+                request_id=req_id,
+                payload={
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {"companion_id": comp.id, "name": comp.name, "voice_id": comp.voice_id},
+                },
+            )
+            stream.write(resp_frame.serialize())
+
+        elif method == "caelus.get_companion":
+            comp = self.core_service.get_active_companion()
+            resp_frame = Frame(
+                frame_type=FrameType.RESPONSE,
+                request_id=req_id,
+                payload={
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {"companion_id": comp.id, "name": comp.name, "voice_id": comp.voice_id},
+                },
+            )
+            stream.write(resp_frame.serialize())
+
+        elif method == "caelus.list_models":
+            res = self.core_service.list_local_models()
+            resp_frame = Frame(
+                frame_type=FrameType.RESPONSE,
+                request_id=req_id,
+                payload={"jsonrpc": "2.0", "id": req_id, "result": res},
+            )
+            stream.write(resp_frame.serialize())
+
+        elif method == "caelus.set_model":
+            model_name = params.get("model", "")
+            try:
+                active = self.core_service.set_local_model(model_name)
+                payload = {"jsonrpc": "2.0", "id": req_id, "result": {"active_model": active}}
+            except ValueError as ve:
+                payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32602, "message": str(ve)}}
+            resp_frame = Frame(frame_type=FrameType.RESPONSE, request_id=req_id, payload=payload)
+            stream.write(resp_frame.serialize())
+
         else:
             err_frame = Frame(
                 frame_type=FrameType.RESPONSE,
@@ -324,6 +370,7 @@ class NamedPipeServer:
         """Streams a conversation turn to the client frame-by-frame."""
         prompt = params.get("prompt", "")
         session_id = params.get("session_id", "default")
+        companion_id = params.get("companion_id")
         routing_policy_str = params.get("routing_policy")
         allow_cloud_fallback = bool(params.get("allow_cloud_fallback", False))
 
@@ -341,6 +388,7 @@ class NamedPipeServer:
                     session_id=session_id,
                     routing_policy=policy,
                     allow_cloud_fallback=allow_cloud_fallback,
+                    companion_id=companion_id,
                 ):
                     if isinstance(event, TokenChunk):
                         chunk_frame = Frame(

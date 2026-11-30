@@ -162,6 +162,7 @@ PROTECTED_EXTENSIONS = frozenset({
 # Protected filename prefixes (matched case-insensitively)
 PROTECTED_PREFIXES = (
     ".env.",
+    "secrets.",
     "id_rsa",
     "id_ed25519",
     "id_ecdsa",

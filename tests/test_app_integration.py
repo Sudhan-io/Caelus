@@ -1,28 +1,24 @@
+"""Headless CaelusApp integration tests for approval wiring, memory, compaction, and diagnostics."""
+
 import asyncio
-import time
+import threading
+
 import pytest
-from PySide6.QtWidgets import QApplication
+
 from caelus.app import CaelusApp
 from caelus.config import CaelusConfig, MemoryConfig
-from caelus.types import ChatMessage, Role, ChatChunk, MemoryRecord
-from caelus.memory.sqlite_store import SQLiteMemoryStore
+from caelus.memory.context_compactor import ContextCompactor
 from caelus.memory.hybrid import HybridRetriever
-from caelus.memory.context_compactor import ContextCompactor, estimate_history_tokens
-from caelus.security.approval_manager import ApprovalRequest
+from caelus.memory.sqlite_store import SQLiteMemoryStore
+from caelus.security.approval_manager import ApprovalRequest, ApprovalResponse
 from caelus.security.tool_registry import PermissionTier
+from caelus.types import ChatChunk, ChatMessage, MemoryRecord, Role
 
 
-
-
-
-def test_caelus_app_initialization(qapp, monkeypatch):
-    # Prevent starting real native Windows hotkey hook during CI unit test
-    monkeypatch.setattr("caelus.ui.hotkey.GlobalHotkeyListener.start", lambda self: None)
-    monkeypatch.setattr("caelus.app.AgentWorker.start", lambda self: None)
+def test_caelus_app_initialization(monkeypatch):
+    monkeypatch.setattr("caelus.app.HeadlessAgentWorker.start", lambda self: None)
 
     app = CaelusApp()
-    assert app.window is not None
-    assert app.tray is not None
     assert app.gateway is not None
     assert app.firewall is not None
     assert app.worker is not None
@@ -30,53 +26,37 @@ def test_caelus_app_initialization(qapp, monkeypatch):
     assert app.retriever is not None
     assert app.compactor is not None
     assert app.memory_init_error is None
-
-    # Test toggling window
-    app.window.hide()
-    assert not app.window.isVisible()
-    app.toggle_window()
-    assert app.window.isVisible()
-
     app.quit()
 
 
-def test_voice_transcription_displays_in_window(qapp, monkeypatch):
-    monkeypatch.setattr("caelus.ui.hotkey.GlobalHotkeyListener.start", lambda self: None)
-    monkeypatch.setattr("caelus.app.AgentWorker.start", lambda self: None)
+def test_voice_transcription_routes_through_bridge(monkeypatch):
+    monkeypatch.setattr("caelus.app.HeadlessAgentWorker.start", lambda self: None)
 
     app = CaelusApp()
-    initial_count = app.window.chat_layout.count()
+    submitted = []
+    monkeypatch.setattr(app.worker, "submit_user_message", submitted.append)
+    app.bridge.user_message_sent.connect(submitted.append)
 
-    # Emitting user_message_sent (as voice pipeline does) should add user card to window
     app.bridge.user_message_sent.emit("Hello from voice pipeline")
-
-    assert app.window.chat_layout.count() == initial_count + 1
-    card = app.window.chat_layout.itemAt(initial_count - 1).widget()
-    assert card._raw_text == "Hello from voice pipeline"
-
-    # Typing a message and sending does not duplicate
-    app.window.input_field.setText("Typed input")
-    app.window._on_send()
-    assert app.window.chat_layout.count() == initial_count + 2
-    typed_card = app.window.chat_layout.itemAt(initial_count).widget()
-    assert typed_card._raw_text == "Typed input"
-
+    assert "Hello from voice pipeline" in submitted
     app.quit()
 
 
-def test_approval_modal_slot_approves(qapp, monkeypatch):
-    monkeypatch.setattr("caelus.ui.hotkey.GlobalHotkeyListener.start", lambda self: None)
-    monkeypatch.setattr("caelus.app.AgentWorker.start", lambda self: None)
+def test_approval_handler_signal_approves(monkeypatch):
+    monkeypatch.setattr("caelus.app.HeadlessAgentWorker.start", lambda self: None)
 
     app = CaelusApp()
 
-    # Mock ApprovalModal to simulate user approval
-    def fake_exec(modal_self):
-        modal_self.approved = True
-        modal_self.double_confirmed = True
-        return 1
+    def fake_handler(req: ApprovalRequest, fut):
+        resp = ApprovalResponse(
+            request_id=req.request_id,
+            approved=True,
+            double_confirmed=True if req.requires_double_confirmation else True,
+            reason="Approved by user",
+        )
+        fut.set_result(resp)
 
-    monkeypatch.setattr("caelus.app.ApprovalModal.exec", fake_exec)
+    app.bridge.approval_requested.connect(fake_handler)
 
     req = ApprovalRequest(
         request_id="test-req-1",
@@ -90,9 +70,7 @@ def test_approval_modal_slot_approves(qapp, monkeypatch):
 
     loop = asyncio.new_event_loop()
     fut = loop.create_future()
-
     app.bridge.approval_requested.emit(req, fut)
-    qapp.processEvents()
 
     assert fut.done()
     resp = fut.result()
@@ -104,58 +82,22 @@ def test_approval_modal_slot_approves(qapp, monkeypatch):
     app.quit()
 
 
-
-
-
-def test_approval_modal_slot_handles_exception(qapp, monkeypatch):
-    monkeypatch.setattr("caelus.ui.hotkey.GlobalHotkeyListener.start", lambda self: None)
-    monkeypatch.setattr("caelus.app.AgentWorker.start", lambda self: None)
+def test_cross_thread_approval_deadlock_prevention(monkeypatch):
+    monkeypatch.setattr("caelus.app.HeadlessAgentWorker.start", lambda self: None)
 
     app = CaelusApp()
 
-    def fake_init(modal_self, *args, **kwargs):
-        raise RuntimeError("Failed to create modal window")
+    def auto_approve_from_bridge(req: ApprovalRequest, future):
+        resp = ApprovalResponse(
+            request_id=req.request_id,
+            approved=True,
+            double_confirmed=True,
+            reason="Cross-thread test approval",
+        )
+        loop = future.get_loop()
+        loop.call_soon_threadsafe(lambda: future.set_result(resp) if not future.done() else None)
 
-    monkeypatch.setattr("caelus.app.ApprovalModal.__init__", fake_init)
-
-    req = ApprovalRequest(
-        request_id="test-req-err",
-        tool_name="delete_database",
-        arguments={},
-        canonical_argument_hash="",
-        tier=PermissionTier.TIER_3_HIGH_IMPACT,
-    )
-
-    loop = asyncio.new_event_loop()
-    fut = loop.create_future()
-
-    app.bridge.approval_requested.emit(req, fut)
-    qapp.processEvents()
-
-    assert fut.done()
-    resp = fut.result()
-    assert resp.approved is False
-    assert "Modal display error" in resp.reason
-
-    loop.close()
-    app.quit()
-
-
-def test_cross_thread_approval_deadlock_prevention(qapp, monkeypatch):
-    import threading
-    import time
-
-    monkeypatch.setattr("caelus.ui.hotkey.GlobalHotkeyListener.start", lambda self: None)
-    monkeypatch.setattr("caelus.app.AgentWorker.start", lambda self: None)
-
-    app = CaelusApp()
-
-    # Mock ApprovalModal exec
-    def fake_exec(modal_self):
-        modal_self.approved = True
-        return 1
-
-    monkeypatch.setattr("caelus.app.ApprovalModal.exec", fake_exec)
+    app.bridge.approval_requested.connect(auto_approve_from_bridge)
 
     result_container = []
     exc_container = []
@@ -180,15 +122,9 @@ def test_cross_thread_approval_deadlock_prevention(qapp, monkeypatch):
 
     t = threading.Thread(target=background_worker)
     t.start()
+    t.join(timeout=5.0)
 
-    # Main GUI thread pumps Qt events while background worker awaits
-    start_time = time.time()
-    while t.is_alive() and (time.time() - start_time) < 5.0:
-        qapp.processEvents()
-        time.sleep(0.01)
-
-    t.join(timeout=2.0)
-    assert not t.is_alive(), "Worker deadlocked on cross-thread approval modal!"
+    assert not t.is_alive(), "Worker deadlocked on cross-thread approval!"
     assert not exc_container, f"Exception in worker: {exc_container}"
     assert len(result_container) == 1
     assert result_container[0].tool_name == "shell_execute"
@@ -196,9 +132,8 @@ def test_cross_thread_approval_deadlock_prevention(qapp, monkeypatch):
     app.quit()
 
 
-def test_gui_memory_initialization_when_enabled(qapp, monkeypatch, tmp_path):
-    monkeypatch.setattr("caelus.ui.hotkey.GlobalHotkeyListener.start", lambda self: None)
-    monkeypatch.setattr("caelus.app.AgentWorker.start", lambda self: None)
+def test_gui_memory_initialization_when_enabled(monkeypatch, tmp_path):
+    monkeypatch.setattr("caelus.app.HeadlessAgentWorker.start", lambda self: None)
 
     db_path = str(tmp_path / "gui_mem_test.db")
     cfg = CaelusConfig(memory=MemoryConfig(db_path=db_path, fts_enabled=True, embedding_enabled=False))
@@ -219,9 +154,8 @@ def test_gui_memory_initialization_when_enabled(qapp, monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_gui_memory_retrieval_chat_execution_path(qapp, monkeypatch, tmp_path):
-    monkeypatch.setattr("caelus.ui.hotkey.GlobalHotkeyListener.start", lambda self: None)
-    monkeypatch.setattr("caelus.app.AgentWorker.start", lambda self: None)
+async def test_gui_memory_retrieval_chat_execution_path(monkeypatch, tmp_path):
+    monkeypatch.setattr("caelus.app.HeadlessAgentWorker.start", lambda self: None)
 
     db_path = str(tmp_path / "retrieval_chat_test.db")
     cfg = CaelusConfig(memory=MemoryConfig(db_path=db_path, fts_enabled=True, embedding_enabled=False))
@@ -229,7 +163,6 @@ async def test_gui_memory_retrieval_chat_execution_path(qapp, monkeypatch, tmp_p
     app = CaelusApp(cfg=cfg)
     assert app.memory_store is not None
 
-    # Seed memory record into SQLite store
     rec = MemoryRecord(
         id="mem-target-hw",
         content="Hardware: Lenovo LOQ with RTX 3050 Laptop GPU and i5-12450HX CPU",
@@ -238,16 +171,11 @@ async def test_gui_memory_retrieval_chat_execution_path(qapp, monkeypatch, tmp_p
     )
     await app.memory_store.store(rec)
 
-    # Mock gateway stream_chat to return a realistic model response
-    received_stream_history = []
-
     async def mock_stream_chat(history, tools=None):
-        received_stream_history.extend(history)
         yield ChatChunk(text_delta="Your GPU is RTX 3050.")
 
     monkeypatch.setattr(app.gateway, "stream_chat", mock_stream_chat)
 
-    # Spy on retriever.retrieve to verify arguments
     original_retrieve = app.retriever.retrieve
     retrieve_calls = []
 
@@ -257,16 +185,13 @@ async def test_gui_memory_retrieval_chat_execution_path(qapp, monkeypatch, tmp_p
 
     monkeypatch.setattr(app.retriever, "retrieve", spy_retrieve)
 
-    # Execute chat turn via real AgentWorker._process_chat
     user_query = "What GPU is configured on this machine?"
     await app.worker._process_chat(user_query)
 
-    # Verify retrieval was invoked with limit=3
     assert len(retrieve_calls) == 1
     assert retrieve_calls[0]["query"] == user_query
     assert retrieve_calls[0]["limit"] == 3
 
-    # Verify history state: retrieved context is attached to Role.USER, not Role.SYSTEM
     assert len(app.worker.history) == 2
     user_msg = app.worker.history[0]
     assert user_msg.role == Role.USER
@@ -275,14 +200,11 @@ async def test_gui_memory_retrieval_chat_execution_path(qapp, monkeypatch, tmp_p
     assert user_query in user_msg.content
     assert not any(m.role == Role.SYSTEM for m in app.worker.history)
 
-    # Second message is assistant reply
     asst_msg = app.worker.history[1]
     assert asst_msg.role == Role.ASSISTANT
     assert asst_msg.content == "Your GPU is RTX 3050."
-
     assert app.worker.last_retrieval_error is None
 
-    # Test follow-up turn does not duplicate the context header or inject into Role.SYSTEM
     await app.worker._process_chat("Tell me more about the CPU")
     assert not any(m.role == Role.SYSTEM for m in app.worker.history)
     user_msg_2 = app.worker.history[2]
@@ -293,13 +215,13 @@ async def test_gui_memory_retrieval_chat_execution_path(qapp, monkeypatch, tmp_p
 
 
 @pytest.mark.asyncio
-async def test_gui_context_compaction_integration(qapp, monkeypatch, tmp_path):
-    monkeypatch.setattr("caelus.ui.hotkey.GlobalHotkeyListener.start", lambda self: None)
-    monkeypatch.setattr("caelus.app.AgentWorker.start", lambda self: None)
+async def test_gui_context_compaction_integration(monkeypatch, tmp_path):
+    monkeypatch.setattr("caelus.app.HeadlessAgentWorker.start", lambda self: None)
 
     db_path = str(tmp_path / "compaction_test.db")
-    # Low token budget to trigger compaction during multi-turn chat
-    cfg = CaelusConfig(memory=MemoryConfig(db_path=db_path, fts_enabled=True, context_token_budget=120, embedding_enabled=False))
+    cfg = CaelusConfig(
+        memory=MemoryConfig(db_path=db_path, fts_enabled=True, context_token_budget=120, embedding_enabled=False)
+    )
 
     app = CaelusApp(cfg=cfg)
 
@@ -308,14 +230,11 @@ async def test_gui_context_compaction_integration(qapp, monkeypatch, tmp_path):
 
     monkeypatch.setattr(app.gateway, "stream_chat", mock_stream_chat)
 
-    # Execute multiple chat turns to exceed budget
     for i in range(1, 6):
         await app.worker._process_chat(f"This is user prompt number {i} detailing background specifications.")
 
-    # Context compactor must have kept history bounded within token budget
     assert app.worker.last_compaction_error is None
 
-    # Verify pruned messages were archived into SQLiteMemoryStore
     archived = await app.memory_store.search_lexical("specifications")
     assert len(archived) >= 1
     assert any(m.category == "conversation_history" for m in archived)
@@ -323,9 +242,8 @@ async def test_gui_context_compaction_integration(qapp, monkeypatch, tmp_path):
     app.quit()
 
 
-def test_gui_memory_initialization_failure_is_observable(qapp, monkeypatch):
-    monkeypatch.setattr("caelus.ui.hotkey.GlobalHotkeyListener.start", lambda self: None)
-    monkeypatch.setattr("caelus.app.AgentWorker.start", lambda self: None)
+def test_gui_memory_initialization_failure_is_observable(monkeypatch):
+    monkeypatch.setattr("caelus.app.HeadlessAgentWorker.start", lambda self: None)
 
     def fail_store_init(*args, **kwargs):
         raise OSError("Permission denied creating memory database")
@@ -345,9 +263,8 @@ def test_gui_memory_initialization_failure_is_observable(qapp, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_gui_memory_retrieval_failure_diagnosable(qapp, monkeypatch, tmp_path):
-    monkeypatch.setattr("caelus.ui.hotkey.GlobalHotkeyListener.start", lambda self: None)
-    monkeypatch.setattr("caelus.app.AgentWorker.start", lambda self: None)
+async def test_gui_memory_retrieval_failure_diagnosable(monkeypatch, tmp_path):
+    monkeypatch.setattr("caelus.app.HeadlessAgentWorker.start", lambda self: None)
 
     db_path = str(tmp_path / "retrieval_err_test.db")
     cfg = CaelusConfig(memory=MemoryConfig(db_path=db_path, fts_enabled=True, embedding_enabled=False))
@@ -365,7 +282,6 @@ async def test_gui_memory_retrieval_failure_diagnosable(qapp, monkeypatch, tmp_p
 
     await app.worker._process_chat("Hello system")
     assert app.worker.last_retrieval_error == "FTS index corruption error"
-    # Verify chat execution didn't fail
     assert len(app.worker.history) >= 2
     assert app.worker.history[-1].content == "Still responding despite retrieval failure."
 
@@ -373,9 +289,8 @@ async def test_gui_memory_retrieval_failure_diagnosable(qapp, monkeypatch, tmp_p
 
 
 @pytest.mark.asyncio
-async def test_gui_context_compaction_failure_diagnosable(qapp, monkeypatch, tmp_path):
-    monkeypatch.setattr("caelus.ui.hotkey.GlobalHotkeyListener.start", lambda self: None)
-    monkeypatch.setattr("caelus.app.AgentWorker.start", lambda self: None)
+async def test_gui_context_compaction_failure_diagnosable(monkeypatch, tmp_path):
+    monkeypatch.setattr("caelus.app.HeadlessAgentWorker.start", lambda self: None)
 
     db_path = str(tmp_path / "compact_err_test.db")
     cfg = CaelusConfig(memory=MemoryConfig(db_path=db_path, fts_enabled=True, embedding_enabled=False))
@@ -396,10 +311,3 @@ async def test_gui_context_compaction_failure_diagnosable(qapp, monkeypatch, tmp
     assert app.worker.history[-1].content == "Chat works."
 
     app.quit()
-
-
-
-
-
-
-
