@@ -13,8 +13,12 @@ from caelus.protocols import PermissionDeniedError, ToolExecutionError
 from caelus.types import PermissionTier, PolicyOutcome
 from caelus.security.approval_manager import ApprovalManager
 from caelus.security.audit_ledger import AuditIntegrityError, AuditLedger
+from caelus.security.dangerous_patterns import check_dangerous_command
+from caelus.security.denial_tracker import DenialTracker
 from caelus.security.path_guard import PathSecurityViolationError, WindowsPathGuard
+from caelus.security.permission_explainer import explain_permission_sync
 from caelus.security.process_guard import WindowsProcessGuard
+from caelus.security.shadow_detector import RuleEntry, detect_shadowed_rules
 from caelus.security.tool_registry import (
     ToolCapability,
     ToolRegistry,
@@ -197,19 +201,29 @@ TIER_1_TOOLS: Set[str] = {
     "search_local_history",
     "search_obsidian_vault",
     "query_knowledge_graph",
+    "grep_search",
+    "glob_files",
+    "tool_search",
+    "call_deferred_tool",
+    "uia_inspect_window",
 }
 
 TIER_2_TOOLS: Set[str] = {
     "write_file",
     "append_file",
+    "edit_file",
     "focus_application",
     "write_obsidian_note",
+    "screen_capture",
+    "http_fetch",
 }
 
 TIER_3_TOOLS: Set[str] = {
     "powershell_exec",
     "delete_file",
     "kill_process",
+    "uia_click_element",
+    "uia_type_field",
 }
 
 
@@ -225,6 +239,7 @@ class PolicyAuthorizer:
         audit_ledger: Optional[AuditLedger] = None,
         workspace_root: Optional[Path] = None,
         firewall: Optional["ExecutionFirewall"] = None,
+        config: Optional[Any] = None,
     ) -> None:
         self._firewall = firewall
         self._registry = registry
@@ -233,6 +248,47 @@ class PolicyAuthorizer:
         self._approval_manager = approval_manager
         self._audit_ledger = audit_ledger
         self._workspace_root = workspace_root
+        self._config = config
+        self.denial_tracker = DenialTracker()
+        self.session_allowed_tools: Dict[str, Set[str]] = {}
+        self._custom_rules: list[RuleEntry] = []
+
+    def _effective_config(self) -> Any:
+        if self._config is not None:
+            return self._config
+        if self._firewall is not None and getattr(self._firewall, "config", None) is not None:
+            return self._firewall.config
+        return None
+
+    @staticmethod
+    def session_scope_key(
+        tool_name: str,
+        arguments: Optional[Dict[str, Any]] = None,
+        require_per_host: bool = True,
+    ) -> str:
+        if tool_name == "http_fetch" and require_per_host and isinstance(arguments, dict):
+            url = str(arguments.get("url") or "").strip()
+            if url:
+                from urllib.parse import urlparse
+                host = (urlparse(url).hostname or "").rstrip(".").lower()
+                if host:
+                    return f"http_fetch:{host}"
+        return tool_name
+
+    def inspect_shadowed_rules(self, extra_rules: Optional[list[RuleEntry]] = None) -> list[Dict[str, str]]:
+        """Evaluates registered capabilities + user rules for shadowed policy entries."""
+        rules: list[RuleEntry] = []
+        for cap in self.registry.list_all():
+            if cap.is_prohibited or cap.tier.canonical() == PermissionTier.PROHIBITED:
+                rules.append(RuleEntry(rule_id=f"builtin:{cap.name}", tool_pattern=cap.name, action="prohibited", source="builtin"))
+            elif cap.tier.canonical() == PermissionTier.TIER_1_READ_ONLY:
+                rules.append(RuleEntry(rule_id=f"builtin:{cap.name}", tool_pattern=cap.name, action="allow", source="builtin"))
+            else:
+                rules.append(RuleEntry(rule_id=f"builtin:{cap.name}", tool_pattern=cap.name, action="ask", source="builtin"))
+        if extra_rules:
+            rules.extend(extra_rules)
+        rules.extend(self._custom_rules)
+        return [s.to_dict() for s in detect_shadowed_rules(rules)]
 
     @property
     def registry(self) -> ToolRegistry:
@@ -291,6 +347,18 @@ class PolicyAuthorizer:
 
     def evaluate_policy(self, tool_name: str, arguments: Dict[str, Any]) -> PermissionDecision:
         """Evaluates tool name and arguments against security policies (backward compatibility)."""
+        if tool_name == "call_deferred_tool" and isinstance(arguments, dict) and "tool_name" in arguments:
+            inner_name = str(arguments.get("tool_name") or "").strip()
+            inner_args = arguments.get("arguments") if isinstance(arguments.get("arguments"), dict) else {}
+            if not inner_name or inner_name in ("call_deferred_tool", "tool_search") or inner_name.startswith("__"):
+                return PermissionDecision(
+                    allowed=False,
+                    tier=PermissionTier.PROHIBITED,
+                    requires_confirmation=False,
+                    reason=f"Invalid deferred target tool '{inner_name}'.",
+                )
+            return self.evaluate_policy(inner_name, dict(inner_args))
+
         # 1. Prohibited tool check
         if tool_name.startswith("__") or tool_name in ("format_disk", "reg_delete", "disable_firewall", "elevate_uac"):
             return PermissionDecision(
@@ -310,6 +378,18 @@ class PolicyAuthorizer:
             )
 
         # Process protection check for kill_process
+        if tool_name == "apply_multi_file_patch" and "edits" in arguments:
+            from caelus.tools.build_runner import validate_multi_file_edits
+            try:
+                validate_multi_file_edits(arguments["edits"], self.path_guard)
+            except (PathSecurityViolationError, ValueError) as exc:
+                return PermissionDecision(
+                    allowed=False,
+                    tier=PermissionTier.TIER_2_MUTATION,
+                    requires_confirmation=False,
+                    reason=f"Batch patch validation failed: {exc}",
+                )
+
         if tool_name == "kill_process" and "pid" in arguments:
             try:
                 pid_val = int(arguments["pid"])
@@ -397,6 +477,12 @@ class PolicyAuthorizer:
         if self.audit_ledger.is_locked:
             raise AuditIntegrityError("Execution firewall is locked: audit ledger integrity violation detected.")
 
+        # 1b. Denial circuit breaker check
+        if self.denial_tracker.is_tripped(session_id):
+            raise PermissionDeniedError(
+                f"Execution halted: denial circuit breaker tripped for session '{session_id}'. User intervention required."
+            )
+
         # 2. Hard-block permanently prohibited tools
         if tool_name.startswith("__") or tool_name in ("format_disk", "reg_delete", "disable_firewall", "elevate_uac"):
             self.audit_ledger.append_event(
@@ -454,6 +540,52 @@ class PolicyAuthorizer:
             )
             raise PermissionDeniedError(f"Argument validation failed for tool '{tool_name}': {err_msg}")
 
+        # Unwrap call_deferred_tool after validating outer schema so inner tool gets full policy/approval/audit enforcement
+        if tool_name == "call_deferred_tool":
+            inner_name = str(arguments.get("tool_name") or "").strip()
+            inner_args = arguments.get("arguments")
+            if (
+                not inner_name
+                or inner_name.startswith("__")
+                or inner_name in ("call_deferred_tool", "tool_search")
+                or not isinstance(inner_args, dict)
+            ):
+                self.denial_tracker.record_denial(session_id, tool_name, f"Invalid deferred target '{inner_name}'")
+                self.audit_ledger.append_event(
+                    session_id=session_id,
+                    turn_id=turn_id,
+                    tool_name=tool_name,
+                    arguments=arguments,
+                    tier=PermissionTier.PROHIBITED,
+                    decision="DENY",
+                    outcome="DENIED",
+                    error=f"Invalid deferred tool call target: '{inner_name}'",
+                )
+                raise PermissionDeniedError(f"Deferred tool call target '{inner_name}' is invalid or prohibited.")
+            return await self.authorize_tool_call(
+                tool_name=inner_name,
+                arguments=dict(inner_args),
+                session_id=session_id,
+                turn_id=turn_id,
+            )
+
+        # Dangerous command / interpreter-escape check
+        if cap.command_arg_name and cap.command_arg_name in arguments:
+            cmd_match = check_dangerous_command(str(arguments[cap.command_arg_name]))
+            if cmd_match is not None:
+                self.denial_tracker.record_denial(session_id, tool_name, cmd_match.reason)
+                self.audit_ledger.append_event(
+                    session_id=session_id,
+                    turn_id=turn_id,
+                    tool_name=tool_name,
+                    arguments=arguments,
+                    tier=PermissionTier.PROHIBITED,
+                    decision="DENY",
+                    outcome="DENIED",
+                    error=f"Dangerous pattern '{cmd_match.pattern_name}': {cmd_match.reason}",
+                )
+                raise PermissionDeniedError(f"Blocked dangerous command ({cmd_match.pattern_name}): {cmd_match.reason}")
+
         # 3. Path & Process Security Authorization
         c_tier = cap.tier.canonical()
         mode = "read" if c_tier == PermissionTier.TIER_1_READ_ONLY else "write"
@@ -479,6 +611,26 @@ class PolicyAuthorizer:
                         f"Target path is outside approved workspace: {exc}"
                     ) from exc
 
+        if tool_name == "apply_multi_file_patch" and "edits" in arguments:
+            from caelus.tools.build_runner import validate_multi_file_edits
+            try:
+                validated_edits = validate_multi_file_edits(arguments["edits"], self.path_guard)
+                for idx, (auth_p, _, _) in enumerate(validated_edits):
+                    raw_paths[f"edits[{idx}].path"] = str(arguments["edits"][idx].get("path", ""))
+                    arguments["edits"][idx]["path"] = str(auth_p)
+            except (PathSecurityViolationError, ValueError) as exc:
+                self.audit_ledger.append_event(
+                    session_id=session_id,
+                    turn_id=turn_id,
+                    tool_name=tool_name,
+                    arguments=arguments,
+                    tier=cap.tier,
+                    decision="DENY",
+                    outcome="DENIED",
+                    error=str(exc),
+                )
+                raise PermissionDeniedError(f"Batch patch validation failed: {exc}") from exc
+
         if tool_name == "kill_process" and "pid" in arguments:
             try:
                 pid_val = int(arguments["pid"])
@@ -497,7 +649,7 @@ class PolicyAuthorizer:
                 raise
 
         # 3b. Fail-closed Quarantine Mode enforcement before Tier-2 approval or EXECUTE_INTENT
-        if tool_name in {"search_local_history", "search_obsidian_vault", "query_knowledge_graph", "write_obsidian_note"}:
+        if tool_name in {"search_local_history", "search_obsidian_vault", "query_knowledge_graph", "write_obsidian_note", "http_fetch"}:
             fw = getattr(self, "_firewall", None)
             q_active = bool(
                 getattr(self, "quarantine_mode", False)
@@ -519,34 +671,57 @@ class PolicyAuthorizer:
                 )
                 raise PermissionDeniedError(err_msg)
 
+        # 3b. Early SSRF & domain allowlist check for http_fetch before prompting for approval
+        cfg = self._effective_config()
+        allowed_domains = getattr(cfg, "http_fetch_allowed_domains", None) if cfg is not None else None
+        per_host_approval = bool(getattr(cfg, "http_fetch_require_per_host_approval", True)) if cfg is not None else True
+        if tool_name == "http_fetch":
+            from caelus.tools.http_fetch import validate_http_url
+            validate_http_url(str(arguments.get("url") or ""), allowed_domains=allowed_domains)
+
         # 4. Tiered Approval Engine
         approval_id: Optional[str] = None
         decision = "ALLOW"
         if c_tier in (PermissionTier.TIER_2_MUTATION, PermissionTier.TIER_3_HIGH_IMPACT):
-            decision = "REQUIRE_APPROVAL"
-            try:
-                token = await self.approval_manager.request_approval(
-                    tool_name=tool_name,
-                    arguments=arguments,
-                    tier=cap.tier,
-                    reason=cap.description,
-                    requires_double_confirmation=cap.requires_double_confirmation,
-                )
-                self.approval_manager.verify_and_redeem_token(token, tool_name, arguments)
-                approval_id = token.request_id
-            except Exception as exc:
-                self.audit_ledger.append_event(
-                    session_id=session_id,
-                    turn_id=turn_id,
-                    tool_name=tool_name,
-                    arguments=arguments,
-                    tier=cap.tier,
-                    decision=decision,
-                    outcome="DENIED",
-                    error=str(exc),
-                )
-                raise
+            allowed_for_session = self.session_allowed_tools.get(session_id, set())
+            scope_key = self.session_scope_key(tool_name, arguments, require_per_host=per_host_approval)
+            is_session_allowed = (
+                (scope_key in allowed_for_session)
+                or (not per_host_approval and tool_name in allowed_for_session)
+            )
+            if is_session_allowed and not cap.requires_double_confirmation and c_tier == PermissionTier.TIER_2_MUTATION:
+                decision = "ALLOW_SESSION"
+            else:
+                decision = "REQUIRE_APPROVAL"
+                exp = explain_permission_sync(tool_name, arguments, cap.tier, reason=cap.description)
+                try:
+                    token = await self.approval_manager.request_approval(
+                        tool_name=tool_name,
+                        arguments=arguments,
+                        tier=cap.tier,
+                        reason=exp.explanation,
+                        requires_double_confirmation=(
+                            c_tier == PermissionTier.TIER_3_HIGH_IMPACT
+                            or cap.requires_double_confirmation
+                        ),
+                    )
+                    self.approval_manager.verify_and_redeem_token(token, tool_name, arguments)
+                    approval_id = token.request_id
+                except Exception as exc:
+                    self.denial_tracker.record_denial(session_id, tool_name, str(exc))
+                    self.audit_ledger.append_event(
+                        session_id=session_id,
+                        turn_id=turn_id,
+                        tool_name=tool_name,
+                        arguments=arguments,
+                        tier=cap.tier,
+                        decision=decision,
+                        outcome="DENIED",
+                        error=str(exc),
+                    )
+                    raise
 
+        self.denial_tracker.record_allow(session_id)
         return AuthorizedToolCall(
             tool_name=tool_name,
             arguments=arguments,
@@ -591,20 +766,54 @@ class ToolExecutor:
         custom_executors: Optional[Dict[str, Callable[[Dict[str, Any]], Any]]] = None,
         firewall: Optional["ExecutionFirewall"] = None,
         retriever: Optional[Any] = None,
+        workspace_root: Optional[Path] = None,
+        path_guard: Optional[WindowsPathGuard] = None,
     ) -> None:
         self._firewall = firewall
         self._process_guard = process_guard
         self._memory_store = memory_store
         self._retriever = retriever
         self._custom_executors = custom_executors if custom_executors is not None else {}
+        self._workspace_root = workspace_root or getattr(process_guard, "workspace_root", None)
+        self._path_guard = path_guard
+        self._coding_tools = None
+
+    @property
+    def workspace_root(self) -> Path:
+        if self._firewall is not None:
+            return self._firewall.workspace_root
+        if self._workspace_root is None:
+            self._workspace_root = Path.cwd().resolve()
+        return self._workspace_root
+
+    @property
+    def path_guard(self) -> WindowsPathGuard:
+        if self._firewall is not None:
+            return self._firewall.path_guard
+        if self._path_guard is None:
+            self._path_guard = WindowsPathGuard(workspace_root=self.workspace_root)
+        return self._path_guard
+
+    @property
+    def coding_tools(self):
+        if self._coding_tools is None:
+            from caelus.tools.coding_tools import HandleFirstCodingTools
+            self._coding_tools = HandleFirstCodingTools(self.path_guard)
+        return self._coding_tools
 
     @property
     def process_guard(self) -> WindowsProcessGuard:
         if self._firewall is not None:
             return self._firewall.process_guard
         if self._process_guard is None:
-            self._process_guard = WindowsProcessGuard()
+            self._process_guard = WindowsProcessGuard(workspace_root=self.workspace_root)
         return self._process_guard
+
+    @property
+    def denial_tracker(self) -> DenialTracker:
+        if self._firewall is not None:
+            return self._firewall.denial_tracker
+        return DenialTracker()
 
     @property
     def memory_store(self) -> Optional[Any]:
@@ -647,37 +856,76 @@ class ToolExecutor:
             return res
 
         if tool_name == "read_file":
-            p = Path(arguments["path"])
+            p = self.path_guard.authorize_path(arguments["path"], mode="read")
             stat = await asyncio.to_thread(p.stat)
             if stat.st_size > 10 * 1024 * 1024:
                 raise ToolExecutionError(tool_name, "File size exceeds 10 MB limit.")
-            return await asyncio.to_thread(p.read_text, encoding="utf-8", errors="replace")
+            snap = await self.coding_tools.aread_file(p)
+            return snap.content
 
         if tool_name == "write_file":
-            p = Path(arguments["path"])
-            content = arguments["content"]
-
-            def _write():
-                p.parent.mkdir(parents=True, exist_ok=True)
-                p.write_text(content, encoding="utf-8")
-
-            await asyncio.to_thread(_write)
-            return f"File written successfully: {p}"
+            res = await self.coding_tools.awrite_file(arguments["path"], arguments["content"])
+            return f"File written successfully: {res.path} ({res.bytes_written} bytes, sha256={res.sha256[:12]})"
 
         if tool_name == "append_file":
-            p = Path(arguments["path"])
-            content = arguments["content"]
+            res = await self.coding_tools.aappend_file(arguments["path"], arguments["content"])
+            return f"Appended successfully to: {res.path} ({res.bytes_written} bytes)"
 
-            def _append():
-                p.parent.mkdir(parents=True, exist_ok=True)
-                with open(p, "a", encoding="utf-8") as f:
-                    f.write(content)
+        if tool_name == "edit_file":
+            res = await self.coding_tools.aedit_file(
+                path=arguments["path"],
+                old_string=arguments["old_string"],
+                new_string=arguments["new_string"],
+                expected_mtime=arguments.get("expected_mtime"),
+                expected_sha256=arguments.get("expected_sha256"),
+                replace_all=bool(arguments.get("replace_all", False)),
+            )
+            return f"Edited {res.path}: {res.replacements} replacement(s), sha256={res.sha256[:12]}"
 
-            await asyncio.to_thread(_append)
-            return f"Appended successfully to: {p}"
+        if tool_name == "grep_search":
+            from caelus.tools.ripgrep import rg_search
+            return await rg_search(
+                pattern=arguments["pattern"],
+                workspace_root=self.workspace_root,
+                path=arguments.get("path"),
+                glob_filter=arguments.get("glob_filter") or arguments.get("glob"),
+                case_insensitive=bool(arguments.get("case_insensitive", False)),
+                fixed_strings=bool(arguments.get("fixed_strings", False)),
+                max_results=int(arguments.get("max_results", 100)),
+            )
+
+        if tool_name == "glob_files":
+            from caelus.tools.ripgrep import rg_glob_files
+            return await rg_glob_files(
+                workspace_root=self.workspace_root,
+                pattern=arguments.get("pattern"),
+                path=arguments.get("path"),
+            )
+
+        if tool_name == "call_deferred_tool":
+            raise PermissionDeniedError("Direct execution of 'call_deferred_tool' without unwrapping is prohibited.")
+
+        if tool_name == "tool_search":
+            q = str(arguments.get("query", "")).strip().lower()
+            limit = max(1, min(int(arguments.get("limit", 10)), 50))
+            reg = getattr(self._firewall, "registry", None) if self._firewall is not None else ToolRegistry.create_default()
+            matches = []
+            for cap in reg.list_all():
+                if cap.is_prohibited or cap.tier.canonical() == PermissionTier.PROHIBITED:
+                    continue
+                if q in cap.name.lower() or q in cap.description.lower():
+                    matches.append({
+                        "name": cap.name,
+                        "tier": cap.tier.value,
+                        "description": cap.description,
+                        "parameters": cap.parameters_schema,
+                    })
+                if len(matches) >= limit:
+                    break
+            return matches
 
         if tool_name == "list_directory":
-            target_dir = Path(arguments.get("path", "."))
+            target_dir = self.path_guard.authorize_path(arguments.get("path", "."), mode="read")
 
             def _list():
                 return [f.name for f in target_dir.iterdir()][:1000]
@@ -836,18 +1084,11 @@ class ToolExecutor:
             return await self.process_guard.run_powershell(cmd_str)
 
         if tool_name == "delete_file":
-            p = Path(arguments["path"])
-
-            def _delete():
-                if p.exists():
-                    p.unlink()
-                    return True
-                return False
-
-            deleted = await asyncio.to_thread(_delete)
+            target_path = arguments["path"]
+            deleted = await asyncio.to_thread(self.path_guard.delete_sandboxed_file, target_path)
             if deleted:
-                return f"Deleted file: {p}"
-            return f"File not found: {p}"
+                return f"Deleted file: {target_path}"
+            return f"File not found: {target_path}"
 
         if tool_name == "kill_process":
             pid = int(arguments["pid"])
@@ -945,6 +1186,94 @@ class ToolExecutor:
 
             return await asyncio.to_thread(_kill)
 
+        if tool_name == "uia_inspect_window":
+            from caelus.tools.uia import uia_inspect_window
+            max_el = int(arguments.get("max_elements", 40))
+            return await asyncio.to_thread(uia_inspect_window, max_el)
+
+        if tool_name == "screen_capture":
+            from caelus.tools.vision_capture import capture_screen
+            mon_idx = int(arguments.get("monitor_index", 0))
+            return await asyncio.to_thread(capture_screen, mon_idx)
+
+        if tool_name == "http_fetch":
+            if _is_quarantined():
+                raise PermissionDeniedError("http_fetch is blocked while Core Quarantine Mode is active.")
+            from caelus.tools.http_fetch import http_fetch
+            raw_max = int(arguments.get("max_bytes", 262_144))
+            if raw_max < 1:
+                raise PermissionDeniedError("max_bytes must be >= 1.")
+            max_b = min(raw_max, 1_048_576)
+            cfg = self._firewall.authorizer._effective_config() if (self._firewall is not None and getattr(self._firewall, "authorizer", None) is not None) else None
+            allowed_domains = getattr(cfg, "http_fetch_allowed_domains", None) if cfg is not None else None
+            per_host = bool(getattr(cfg, "http_fetch_require_per_host_approval", True)) if cfg is not None else True
+            allow_cross_host = not per_host
+            return await http_fetch(
+                str(arguments["url"]),
+                max_bytes=max_b,
+                allowed_domains=allowed_domains,
+                allow_cross_host_redirects=allow_cross_host,
+            )
+
+        if tool_name == "uia_click_element":
+            from caelus.tools.uia import uia_click_element
+            sid = getattr(self._firewall, "user_sid", None) if self._firewall is not None else None
+            return await asyncio.to_thread(
+                uia_click_element,
+                int(arguments["x"]),
+                int(arguments["y"]),
+                str(arguments.get("button", "left")),
+                sid,
+            )
+
+        if tool_name == "uia_type_field":
+            from caelus.tools.uia import uia_type_field
+            sid = getattr(self._firewall, "user_sid", None) if self._firewall is not None else None
+            return await asyncio.to_thread(
+                uia_type_field,
+                int(arguments["x"]),
+                int(arguments["y"]),
+                str(arguments["text"]),
+                sid,
+            )
+
+        if tool_name == "find_symbols":
+            from caelus.tools.ast_indexer import find_symbols
+            target_p = Path(arguments["path"]) if arguments.get("path") else None
+            return await asyncio.to_thread(
+                find_symbols,
+                self.workspace_root,
+                str(arguments["query"]),
+                target_p,
+                int(arguments.get("max_results", 50)),
+            )
+
+        if tool_name == "get_file_outline":
+            from caelus.tools.ast_indexer import get_file_outline
+            return await asyncio.to_thread(
+                get_file_outline,
+                Path(arguments["path"]),
+                self.workspace_root,
+            )
+
+        if tool_name == "apply_multi_file_patch":
+            from caelus.tools.build_runner import apply_multi_file_patch
+            return await apply_multi_file_patch(
+                edits=arguments["edits"],
+                path_guard=self.path_guard,
+                coding_tools=self.coding_tools,
+            )
+
+        if tool_name == "run_build_tests":
+            from caelus.tools.build_runner import run_build_tests
+            return await run_build_tests(
+                action=str(arguments["action"]),
+                process_guard=self.process_guard,
+                workspace_root=self.workspace_root,
+                target=arguments.get("target"),
+                timeout_seconds=float(arguments.get("timeout_seconds", 120.0)),
+            )
+
         return f"Tool '{tool_name}' executed."
 
 
@@ -964,8 +1293,12 @@ class ExecutionFirewall:
         retriever: Optional[Any] = None,
         authorizer: Optional[PolicyAuthorizer] = None,
         executor: Optional[ToolExecutor] = None,
+        user_sid: Optional[str] = None,
+        config: Optional[Any] = None,
     ) -> None:
         self.workspace_root = (workspace_root or Path.cwd()).resolve()
+        self.user_sid = user_sid
+        self.config = config
         self.registry = registry or ToolRegistry.create_default()
         self.path_guard = path_guard or WindowsPathGuard(workspace_root=self.workspace_root)
         self.process_guard = process_guard or WindowsProcessGuard(workspace_root=self.workspace_root)
@@ -996,6 +1329,7 @@ class ExecutionFirewall:
             audit_ledger=self.audit_ledger,
             workspace_root=self.workspace_root,
             firewall=self,
+            config=self.config,
         )
 
         self.executor = executor or ToolExecutor(
@@ -1004,7 +1338,63 @@ class ExecutionFirewall:
             retriever=self._retriever,
             custom_executors=self._custom_executors,
             firewall=self,
+            workspace_root=self.workspace_root,
+            path_guard=self.path_guard,
         )
+
+    def grant_session_allow(
+        self,
+        tool_name: str,
+        session_id: str = "default",
+        arguments: Optional[Dict[str, Any]] = None,
+    ) -> bool:
+        """Grants session-scoped allowance for a Tier 2 tool (rejects Tier 3 / prohibited)."""
+        cap = self.registry.get(tool_name)
+        if cap is None or cap.is_prohibited or cap.requires_double_confirmation:
+            return False
+        if cap.tier.canonical() != PermissionTier.TIER_2_MUTATION:
+            return False
+        if hasattr(self.authorizer, "session_allowed_tools"):
+            cfg = self.authorizer._effective_config()
+            per_host = bool(getattr(cfg, "http_fetch_require_per_host_approval", True)) if cfg is not None else True
+            scope_key = PolicyAuthorizer.session_scope_key(tool_name, arguments, require_per_host=per_host)
+            if tool_name == "http_fetch" and per_host and scope_key == "http_fetch":
+                return False
+            self.authorizer.session_allowed_tools.setdefault(session_id, set()).add(scope_key)
+            return True
+        return False
+
+    def revoke_session_allow(
+        self,
+        tool_name: Optional[str] = None,
+        session_id: str = "default",
+        arguments: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        """Revokes one or all session-scoped tool allowances for a session."""
+        if not hasattr(self.authorizer, "session_allowed_tools"):
+            return
+        if tool_name is None:
+            self.authorizer.session_allowed_tools.pop(session_id, None)
+        else:
+            bucket = self.authorizer.session_allowed_tools.get(session_id, set())
+            if arguments is not None:
+                per_host = bool(getattr(self.config, "http_fetch_require_per_host_approval", True)) if self.config is not None else True
+                bucket.discard(PolicyAuthorizer.session_scope_key(tool_name, arguments, require_per_host=per_host))
+            else:
+                bucket.discard(tool_name)
+                if tool_name == "http_fetch":
+                    for k in [item for item in bucket if item.startswith("http_fetch:")]:
+                        bucket.discard(k)
+
+    def get_shadowed_rules(self) -> list[Dict[str, str]]:
+        """Returns shadowed security rules detected by ShadowDetector."""
+        if hasattr(self.authorizer, "inspect_shadowed_rules"):
+            return self.authorizer.inspect_shadowed_rules()
+        return []
+
+    @property
+    def denial_tracker(self) -> DenialTracker:
+        return getattr(self.authorizer, "denial_tracker", DenialTracker())
 
     @property
     def memory_store(self) -> Optional[Any]:
@@ -1035,8 +1425,17 @@ class ExecutionFirewall:
         self.executor.register_custom_executor(tool_name, fn)
 
     def get_tool_definitions(self):
-        """Returns authorized ToolDefinitions from the underlying registry."""
-        return self.registry.get_tool_definitions()
+        """Returns authorized ToolDefinitions from the underlying registry (excluding quarantine-blocked tools)."""
+        defs = self.registry.get_tool_definitions()
+        q_active = bool(
+            getattr(self, "quarantine_mode", False)
+            or getattr(getattr(self, "authorizer", None), "quarantine_mode", False)
+            or (callable(getattr(self, "quarantine_check", None)) and self.quarantine_check())
+        )
+        if q_active:
+            blocked = {"search_local_history", "search_obsidian_vault", "query_knowledge_graph", "write_obsidian_note", "http_fetch"}
+            return [d for d in defs if getattr(d, "name", None) not in blocked]
+        return defs
 
     def _is_within_workspace(self, path_str: str) -> bool:
         """Checks if a path resides within the workspace root."""
@@ -1081,6 +1480,9 @@ class ExecutionFirewall:
             turn_id=turn_id,
         )
 
+        # Rebind to unwrapped/authorized target & arguments (e.g., call_deferred_tool -> inner tool)
+        tool_name = auth_call.tool_name
+        arguments = dict(auth_call.arguments)
         cap = auth_call.capability
         decision = auth_call.decision
         approval_id = auth_call.approval_id
@@ -1125,6 +1527,17 @@ class ExecutionFirewall:
                             raise PermissionDeniedError(
                                 f"Target path is outside approved workspace: {exc}"
                             ) from exc
+
+            if tool_name == "apply_multi_file_patch" and "edits" in arguments:
+                from caelus.tools.build_runner import validate_multi_file_edits
+                try:
+                    for idx, item in enumerate(arguments["edits"]):
+                        rk = f"edits[{idx}].path"
+                        if rk in raw_paths:
+                            self.path_guard.authorize_path(raw_paths[rk], mode="write")
+                    validate_multi_file_edits(arguments["edits"], self.path_guard)
+                except (PathSecurityViolationError, ValueError) as exc:
+                    raise PermissionDeniedError(f"Batch patch pre-write verification failed: {exc}") from exc
 
             result = await self._dispatch_tool_execution(tool_name, arguments)
         except Exception as exc:

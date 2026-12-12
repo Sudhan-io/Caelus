@@ -4,7 +4,7 @@ resolver = "2"
 
 [package]
 name = "caelus-desktop"
-version = "0.1.0"
+version = "1.0.0"
 description = "CAELUS Desktop Companion (Tauri v2 Native Host)"
 authors = ["CAELUS Architecture Team"]
 edition = "2021"
@@ -21,6 +21,7 @@ tauri = { version = "2.12", features = ["tray-icon"] }
 tauri-plugin-global-shortcut = "2"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+caelus-win32 = { path = "crates/caelus-win32" }
 
 [profile.release]
 panic = "abort"

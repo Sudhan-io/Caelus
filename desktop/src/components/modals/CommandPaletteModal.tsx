@@ -5,25 +5,22 @@
 import React, { useState, useEffect, useRef } from "react";
 import { DashboardRoute } from "../dashboard/Sidebar";
 import { CharacterFamily } from "../characters/CelestialCharacters";
+import { searchFilesTimeSliced } from "../../utils/fileIndex";
 import {
   IconOverview,
   IconTerminal,
   IconModels,
   IconObservatory,
-  IconTasks,
   IconSettings,
   IconProjects,
-  IconAgents,
-  IconMemory,
   IconResearch,
-  IconIntegrations,
   IconSpark,
   IconSearch,
 } from "../ui/Icons";
 
 export interface PaletteItem {
   id: string;
-  category: "Route" | "Companion" | "Action";
+  category: "Route" | "Companion" | "Action" | "File";
   title: string;
   subtitle: string;
   icon: React.ReactNode;
@@ -39,6 +36,8 @@ interface CommandPaletteModalProps {
   onToggleInspector: () => void;
   onToggleSidebar: () => void;
   onSummonCompanion: () => void;
+  workspaceFiles?: string[];
+  onSelectFile?: (path: string) => void;
 }
 
 export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
@@ -49,113 +48,100 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   onToggleInspector,
   onToggleSidebar,
   onSummonCompanion,
+  workspaceFiles = [],
+  onSelectFile,
 }) => {
   const [query, setQuery] = useState("");
   const [selectedIndex, setSelectedIndex] = useState(0);
+  const [matchedFiles, setMatchedFiles] = useState<string[]>([]);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const rowRefs = useRef<(HTMLDivElement | null)[]>([]);
 
   useEffect(() => {
     if (isOpen) {
       setQuery("");
       setSelectedIndex(0);
+      setMatchedFiles([]);
       setTimeout(() => inputRef.current?.focus(), 40);
     }
   }, [isOpen]);
+
+  useEffect(() => {
+    if (!isOpen || !query.trim() || workspaceFiles.length === 0) {
+      setMatchedFiles([]);
+      return;
+    }
+    const ctrl = new AbortController();
+    searchFilesTimeSliced(workspaceFiles, query, 8, ctrl.signal).then((res) => {
+      if (!ctrl.signal.aborted) {
+        setMatchedFiles(res.map((r) => r.path));
+      }
+    });
+    return () => ctrl.abort();
+  }, [isOpen, query, workspaceFiles]);
 
   const items: PaletteItem[] = [
     {
       id: "r_overview",
       category: "Route",
-      title: "Mission overview",
-      subtitle: "System entity status, process SID, and security invariants",
+      title: "Home",
+      subtitle: "Your calm welcome dashboard and companion status",
       icon: <IconOverview size={15} />,
       action: () => { onNavigate("overview"); onClose(); },
     },
     {
       id: "r_conversation",
       category: "Route",
-      title: "Cognitive dialogue",
-      subtitle: "Full duplex Named Pipe cognitive turn stream",
+      title: "Chat",
+      subtitle: "Talk with your companion or ask about your files",
       icon: <IconTerminal size={15} />,
       action: () => { onNavigate("conversation"); onClose(); },
     },
     {
-      id: "r_models",
-      category: "Route",
-      title: "Model gateway and policies",
-      subtitle: "Inspect local inference engine and routing policies",
-      icon: <IconModels size={15} />,
-      action: () => { onNavigate("models"); onClose(); },
-    },
-    {
-      id: "r_observatory",
-      category: "Route",
-      title: "Observatory and invariants",
-      subtitle: "Win32 Job Object Profiles A & B and HMAC audit ledger",
-      icon: <IconObservatory size={15} />,
-      action: () => { onNavigate("observatory"); onClose(); },
-    },
-    {
-      id: "r_tasks",
-      category: "Route",
-      title: "Task execution DAGs",
-      subtitle: "Hierarchical execution checkpoints and dependencies",
-      icon: <IconTasks size={15} />,
-      action: () => { onNavigate("tasks"); onClose(); },
-    },
-    {
-      id: "r_settings",
-      category: "Route",
-      title: "Settings and configuration",
-      subtitle: "Companion character selection, opacity, and identity",
-      icon: <IconSettings size={15} />,
-      action: () => { onNavigate("settings"); onClose(); },
-    },
-    {
       id: "r_projects",
       category: "Route",
-      title: "Project workspaces",
-      subtitle: "Local workspace boundary management",
+      title: "Workspace",
+      subtitle: "Browse project files, run build checks, and manage Task Planner",
       icon: <IconProjects size={15} />,
       action: () => { onNavigate("projects"); onClose(); },
     },
     {
-      id: "r_agents",
+      id: "r_vault",
       category: "Route",
-      title: "Agent topology",
-      subtitle: "Swarm subagent routing and delegation graphs",
-      icon: <IconAgents size={15} />,
-      action: () => { onNavigate("agents"); onClose(); },
+      title: "Obsidian Vault",
+      subtitle: "Browse notes and explore your local Knowledge Graph",
+      icon: <IconOverview size={15} />,
+      action: () => { onNavigate("vault"); onClose(); },
     },
     {
-      id: "r_memory",
+      id: "r_models",
       category: "Route",
-      title: "Continuum memory",
-      subtitle: "Persistent encrypted context storage",
-      icon: <IconMemory size={15} />,
-      action: () => { onNavigate("memory"); onClose(); },
+      title: "Models & Cloud",
+      subtitle: "Choose local AI or optional cloud providers",
+      icon: <IconModels size={15} />,
+      action: () => { onNavigate("models"); onClose(); },
     },
     {
-      id: "r_research",
+      id: "r_guide",
       category: "Route",
-      title: "Synthesis engine",
-      subtitle: "Automated local knowledge synthesis",
+      title: "Help & Guide",
+      subtitle: "Plain-English guide to every feature and shortcut",
       icon: <IconResearch size={15} />,
-      action: () => { onNavigate("research"); onClose(); },
+      action: () => { onNavigate("guide"); onClose(); },
     },
     {
-      id: "r_integrations",
+      id: "r_settings",
       category: "Route",
-      title: "MCP tool bus",
-      subtitle: "Local tool and MCP server endpoints",
-      icon: <IconIntegrations size={15} />,
-      action: () => { onNavigate("integrations"); onClose(); },
+      title: "Settings",
+      subtitle: "Companion appearance, shortcuts, backups, and security",
+      icon: <IconSettings size={15} />,
+      action: () => { onNavigate("settings"); onClose(); },
     },
     {
       id: "c_satura",
       category: "Companion",
       title: "Switch to Satura",
-      subtitle: "3D Fibonacci Saturnian particle sphere and orbital rings",
+      subtitle: "Calm & strategic golden celestial companion",
       icon: <IconSpark size={15} />,
       action: () => { onSelectFamily("satura"); onClose(); },
     },
@@ -163,7 +149,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       id: "c_luna",
       category: "Companion",
       title: "Switch to Luna",
-      subtitle: "3D prolate lunar ellipsoid and crescent stardust halo",
+      subtitle: "Reflective & deep lunar companion",
       icon: <IconSpark size={15} />,
       action: () => { onSelectFamily("luna"); onClose(); },
     },
@@ -171,7 +157,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       id: "c_orbita",
       category: "Companion",
       title: "Switch to Orbita",
-      subtitle: "3D mechanical gyroscopic orrery and singularity core",
+      subtitle: "Direct & pragmatic obsidian mechanical companion",
       icon: <IconSpark size={15} />,
       action: () => { onSelectFamily("orbita"); onClose(); },
     },
@@ -179,7 +165,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       id: "c_thena",
       category: "Companion",
       title: "Switch to Thena",
-      subtitle: "3D holographic feminine celestial maiden and ribbons",
+      subtitle: "Warm & curious celestial companion",
       icon: <IconSpark size={15} />,
       action: () => { onSelectFamily("thena"); onClose(); },
     },
@@ -187,7 +173,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       id: "a_companion",
       category: "Action",
       title: "Toggle floating companion",
-      subtitle: "Show or hide the persistent desktop companion window",
+      subtitle: "Show or hide the floating desktop companion",
       icon: <IconSpark size={15} />,
       shortcut: "Ctrl+Space",
       action: () => { onSummonCompanion(); onClose(); },
@@ -195,8 +181,8 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     {
       id: "a_inspector",
       category: "Action",
-      title: "Toggle telemetry inspector",
-      subtitle: "Open or collapse the right-hand contextual inspector",
+      title: "Toggle System Details",
+      subtitle: "Open or hide the right-hand details panel",
       icon: <IconObservatory size={15} />,
       shortcut: "Ctrl+I",
       action: () => { onToggleInspector(); onClose(); },
@@ -204,15 +190,31 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     {
       id: "a_sidebar",
       category: "Action",
-      title: "Toggle navigation sidebar",
-      subtitle: "Collapse or expand the left navigation rail",
+      title: "Toggle navigation rail",
+      subtitle: "Collapse or expand the left sidebar",
       icon: <IconOverview size={15} />,
       shortcut: "Ctrl+\\",
       action: () => { onToggleSidebar(); onClose(); },
     },
   ];
 
-  const filteredItems = items.filter((item) => {
+  const fileItems: PaletteItem[] = matchedFiles.map((filePath) => ({
+    id: `f_${filePath}`,
+    category: "File",
+    title: filePath.split("/").pop() || filePath,
+    subtitle: filePath,
+    icon: <IconProjects size={15} />,
+    action: () => {
+      if (onSelectFile) {
+        onSelectFile(filePath);
+      } else {
+        onNavigate("conversation");
+      }
+      onClose();
+    },
+  }));
+
+  const filteredCommandItems = items.filter((item) => {
     if (!query.trim()) return true;
     const q = query.toLowerCase();
     return (
@@ -222,20 +224,35 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     );
   });
 
+  const filteredItems: PaletteItem[] = [...filteredCommandItems, ...fileItems];
+  const safeIndex = filteredItems.length > 0 ? Math.min(selectedIndex, filteredItems.length - 1) : 0;
+
+  useEffect(() => {
+    if (selectedIndex !== safeIndex) {
+      setSelectedIndex(safeIndex);
+    }
+    rowRefs.current[safeIndex]?.scrollIntoView({ block: "nearest" });
+  }, [safeIndex, selectedIndex, filteredItems.length]);
+
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === "ArrowDown") {
       e.preventDefault();
-      setSelectedIndex((prev) => (prev + 1) % Math.max(1, filteredItems.length));
+      if (filteredItems.length > 0) {
+        setSelectedIndex((safeIndex + 1) % filteredItems.length);
+      }
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
-      setSelectedIndex((prev) => (prev - 1 + filteredItems.length) % Math.max(1, filteredItems.length));
+      if (filteredItems.length > 0) {
+        setSelectedIndex((safeIndex - 1 + filteredItems.length) % filteredItems.length);
+      }
     } else if (e.key === "Enter") {
       e.preventDefault();
-      if (filteredItems[selectedIndex]) {
-        filteredItems[selectedIndex].action();
+      if (filteredItems[safeIndex]) {
+        filteredItems[safeIndex].action();
       }
     } else if (e.key === "Escape") {
       e.preventDefault();
+      e.stopPropagation();
       onClose();
     }
   };
@@ -271,10 +288,13 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
             </div>
           ) : (
             filteredItems.map((item, idx) => {
-              const isSelected = idx === selectedIndex;
+              const isSelected = idx === safeIndex;
               return (
                 <div
                   key={item.id}
+                  ref={(el) => {
+                    rowRefs.current[idx] = el;
+                  }}
                   className={`palette-item-row ${isSelected ? "selected" : ""}`}
                   onClick={() => item.action()}
                   onMouseEnter={() => setSelectedIndex(idx)}

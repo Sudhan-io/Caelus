@@ -27,9 +27,18 @@ from caelus.memory.context_compactor import ContextCompactor
 from caelus.memory.hybrid import HybridRetriever, assemble_user_message_content
 from caelus.memory.sqlite_store import SQLiteMemoryStore
 from caelus.security.firewall import ExecutionFirewall
-from caelus.speech.pipeline import VoicePipeline
-from caelus.speech.sentence_splitter import SentenceSplitter
 from caelus.types import ChatMessage, Role
+
+VoicePipeline = None
+SentenceSplitter = None
+
+
+def _get_sentence_splitter_cls():
+    global SentenceSplitter
+    if SentenceSplitter is None:
+        from caelus.speech.sentence_splitter import SentenceSplitter as _SS
+        SentenceSplitter = _SS
+    return SentenceSplitter
 
 logger = logging.getLogger(__name__)
 
@@ -136,21 +145,27 @@ class HeadlessAgentWorker:
         orchestrator: Optional[AgentOrchestrator] = None,
         memory_store: Optional[SQLiteMemoryStore] = None,
         session_id: str = "default",
+        enable_tools_in_chat: bool = False,
     ) -> None:
         self.parent = parent
         self.gateway = gateway
         self.bridge = bridge
         self.session_id = session_id
+        self.enable_tools_in_chat = enable_tools_in_chat
 
         if hasattr(self.gateway, "ui_bridge") and getattr(self.gateway, "ui_bridge", None) is None:
             self.gateway.ui_bridge = self.bridge
 
         self.memory_store = memory_store or getattr(retriever, "store", None)
         self.retriever = retriever
-        self.firewall = firewall or ExecutionFirewall(
-            memory_store=self.memory_store,
-            retriever=self.retriever,
-        )
+        if firewall is None:
+            from caelus.config import get_config
+            firewall = ExecutionFirewall(
+                memory_store=self.memory_store,
+                retriever=self.retriever,
+                config=get_config(),
+            )
+        self.firewall = firewall
         try:
             if getattr(self.firewall, "memory_store", None) is None and self.memory_store is not None:
                 self.firewall.memory_store = self.memory_store
@@ -281,7 +296,9 @@ class HeadlessAgentWorker:
             self.bridge.status_updated.emit(f"Voice error: {safe_err}")
 
     def _get_turn_tools(self, user_text: str) -> List[Any]:
-        """Returns authorized tool definitions for this turn. Unconditionally empty in Tier 1."""
+        """Returns authorized tool definitions for this turn (opt-in via enable_tools_in_chat)."""
+        if bool(getattr(self, "enable_tools_in_chat", False)) and self.firewall is not None:
+            return self.firewall.get_tool_definitions()
         return []
 
     async def _process_chat(self, user_text: str) -> None:
@@ -326,10 +343,13 @@ class HeadlessAgentWorker:
             from caelus.tasks.storage import TaskStorage
             from caelus.tasks.ui_bridge import TaskUIBridge
 
+            is_quarantined = bool(getattr(self.firewall, "quarantine_mode", False)) if self.firewall else False
+            if not is_quarantined and self.firewall and callable(getattr(self.firewall, "quarantine_check", None)):
+                is_quarantined = bool(self.firewall.quarantine_check())
             planner = TaskPlanner(
                 gateway=self.gateway,
                 firewall=self.firewall,
-                retriever=getattr(self, "retriever", None),
+                retriever=None if is_quarantined else getattr(self, "retriever", None),
             )
             task_ui = TaskUIBridge(gui_bridge=self.bridge)
             task_storage = TaskStorage()
@@ -376,7 +396,7 @@ class HeadlessAgentWorker:
                 executor = TaskExecutor(
                     firewall=self.firewall,
                     approval_manager=self.firewall.approval_manager if self.firewall else None,
-                    memory_store=self.memory_store,
+                    memory_store=None if is_quarantined else self.memory_store,
                     embedding_engine=(
                         getattr(self, "embedding_engine", None)
                         or (getattr(self.retriever, "embedding_engine", None) if self.retriever else None)
@@ -405,10 +425,11 @@ class HeadlessAgentWorker:
                 self.bridge.stream_finished.emit()
             return
 
-        # 1. Retrieve relevant memories via HybridRetriever
+        # 1. Retrieve relevant memories via HybridRetriever (blocked in Quarantine Mode)
+        is_quarantined = bool(getattr(self.firewall, "quarantine_mode", False)) if self.firewall else False
         self.last_retrieval_error = None
         memories = []
-        if self.retriever:
+        if self.retriever and not is_quarantined:
             try:
                 if hasattr(self.retriever, "retrieve"):
                     try:
@@ -443,7 +464,7 @@ class HeadlessAgentWorker:
         self.orchestrator.firewall = self.firewall
         self.orchestrator.compactor = self.compactor
 
-        splitter = SentenceSplitter(min_clause_words=4) if self.voice_pipeline else None
+        splitter = _get_sentence_splitter_cls()(min_clause_words=4) if self.voice_pipeline else None
         speaking_emitted = False
 
         turn_tools = self._get_turn_tools(user_text)
@@ -468,7 +489,7 @@ class HeadlessAgentWorker:
                         except Exception:
                             pass
                     if splitter:
-                        splitter = SentenceSplitter(min_clause_words=4)
+                        splitter = _get_sentence_splitter_cls()(min_clause_words=4)
                     speaking_emitted = False
                 elif isinstance(event, TokenChunk):
                     if not had_turn_error and self.current_companion_state != CompanionState.SPEAKING.value:
@@ -535,7 +556,7 @@ class HeadlessAgentWorker:
                 except Exception as pb_err:
                     logger.debug("Playback wait error: %s", pb_err)
 
-            if not had_turn_error and self.memory_store:
+            if not had_turn_error and self.memory_store and not is_quarantined:
                 try:
                     await self.memory_store.save_session(session_id, self.history)
                 except Exception as sess_err:

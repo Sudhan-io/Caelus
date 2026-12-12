@@ -28,8 +28,17 @@ from caelus.memory.sqlite_store import SQLiteMemoryStore
 from caelus.security.approval_manager import ApprovalRequest, ApprovalResponse
 from caelus.security.firewall import ExecutionFirewall
 from caelus.security.log_scrubber import configure_centralized_logging
-from caelus.speech.pipeline import VoicePipeline
 from caelus.types import Role
+
+VoicePipeline: Any = None
+
+
+def _get_voice_pipeline_cls() -> Any:
+    global VoicePipeline
+    if VoicePipeline is None:
+        from caelus.speech.pipeline import VoicePipeline as _VP
+        VoicePipeline = _VP
+    return VoicePipeline
 
 logger = logging.getLogger(__name__)
 
@@ -67,8 +76,10 @@ class CaelusApp:
 
         self.gateway = gateway or ModelGateway(policy=RoutingPolicy.LOCAL_ONLY)
         self.gateway.policy = RoutingPolicy.LOCAL_ONLY
-        self.firewall = firewall or ExecutionFirewall()
+        self.firewall = firewall or ExecutionFirewall(workspace_root=self.cfg.workspace_root, config=self.cfg)
         self.audit = self.firewall.audit_ledger
+        self.quarantine_mode: bool = False
+        self.tombstone_ledger: Optional[Any] = None
 
         self.enable_voice = enable_voice
         self.enable_companion_overlay = enable_companion_overlay
@@ -85,7 +96,18 @@ class CaelusApp:
         try:
             if not getattr(self.cfg, "memory", None):
                 raise ValueError("Memory configuration is missing or disabled")
-            self.memory_store = SQLiteMemoryStore(self.cfg.memory)
+            from caelus.memory.tombstones import DeletionTombstoneLedger, TombstoneIntegrityError
+            tomb_path = self.cfg.data_dir / "security" / "memory_deletions.db"
+            self.tombstone_ledger = DeletionTombstoneLedger(tomb_path)
+            try:
+                self.tombstone_ledger.verify_integrity()
+            except TombstoneIntegrityError as tomb_err:
+                logger.critical("Tombstone ledger integrity failure in CaelusApp — Quarantine enabled: %s", tomb_err)
+                self.quarantine_mode = True
+                self.firewall.quarantine_mode = True
+            self.memory_store = SQLiteMemoryStore(self.cfg.memory, tombstone_ledger=self.tombstone_ledger)
+            if not self.quarantine_mode:
+                self.memory_store._sync_reconcile_tombstones()
             self.embedding_engine = EmbeddingEngine(self.cfg.memory)
             self.retriever = HybridRetriever(
                 store=self.memory_store,
@@ -93,7 +115,7 @@ class CaelusApp:
                 config=self.cfg.memory,
             )
             self.compactor = ContextCompactor(
-                store=self.memory_store,
+                store=None if self.quarantine_mode else self.memory_store,
                 config=self.cfg.memory,
             )
             try:
@@ -106,7 +128,9 @@ class CaelusApp:
             logger.info("Memory subsystem initialized successfully.")
         except Exception as exc:
             self.memory_init_error = str(exc)
-            logger.error("Failed to initialize memory subsystem: %s", exc, exc_info=True)
+            self.quarantine_mode = True
+            self.firewall.quarantine_mode = True
+            logger.error("Failed to initialize memory subsystem (Quarantine enabled): %s", exc, exc_info=True)
             if self.memory_store:
                 try:
                     self.memory_store.close()
@@ -119,11 +143,13 @@ class CaelusApp:
 
         if self.enable_voice:
             try:
-                self.voice_pipeline: Optional[VoicePipeline] = VoicePipeline(
+                vp_cls = _get_voice_pipeline_cls()
+                self.voice_pipeline: Optional[Any] = vp_cls(
                     gateway=self.gateway,
                     retriever=self.retriever,
                     compactor=self.compactor,
                     firewall=self.firewall,
+                    speech_config=self.cfg.speech,
                 )
             except Exception:
                 self.voice_pipeline = None
@@ -148,7 +174,7 @@ class CaelusApp:
         self._connect_signals()
 
         # Restore active session into worker history
-        if self.memory_store:
+        if self.memory_store and not self.quarantine_mode:
             try:
                 saved_messages = self.memory_store._sync_load_session("default")
                 if saved_messages:
@@ -211,6 +237,11 @@ class CaelusApp:
                 self.memory_store.close()
             except Exception:
                 pass
+        if getattr(self, "tombstone_ledger", None) is not None:
+            try:
+                self.tombstone_ledger.close()
+            except Exception:
+                pass
 
     def run(self) -> int:
         self.worker.start()
@@ -219,7 +250,7 @@ class CaelusApp:
 
 def _find_tauri_executable() -> Optional[Path]:
     """Locate a built Tauri desktop binary or packaged side-by-side executable."""
-    repo_root = Path(__file__).resolve().parents[3]
+    repo_root = Path(__file__).resolve().parents[2]
     candidates = [
         Path(sys.executable).resolve().parent / "caelus-desktop.exe",
         repo_root / "desktop" / "src-tauri" / "target" / "release" / "caelus-desktop.exe",
@@ -232,7 +263,28 @@ def _find_tauri_executable() -> Optional[Path]:
     return Path(in_path) if in_path else None
 
 
-def _ensure_daemon_running(timeout_sec: float = 3.0) -> Optional[subprocess.Popen]:
+def _is_valid_python_candidate(candidate: Path) -> bool:
+    """Verifies candidate executable can run or import caelus.core.service safely."""
+    name = candidate.name.lower()
+    if not candidate.is_file():
+        return False
+    if name.startswith("caelus-daemon") or name == "caelus.exe":
+        return True
+    try:
+        probe = subprocess.run(
+            [str(candidate), "-c", "import caelus.core.service"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=5.0,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0,
+        )
+        return probe.returncode == 0
+    except Exception:
+        return False
+
+
+def _ensure_daemon_running(timeout_sec: float = 5.0) -> Optional[subprocess.Popen]:
     """Ensure CaelusCoreService Named Pipe is listening before launching desktop UI."""
     from caelus.ipc import NamedPipeClient, PipeConnectionError
 
@@ -247,17 +299,49 @@ def _ensure_daemon_running(timeout_sec: float = 3.0) -> Optional[subprocess.Pope
     except Exception:
         client.close()
 
+    repo_root = Path(__file__).resolve().parents[2]
+    exe_dir = Path(sys.executable).resolve().parent
+    candidates: list[tuple[list[str], Path]] = [
+        ([str(exe_dir / "caelus-daemon.exe"), "daemon", "start"], exe_dir / "caelus-daemon.exe"),
+        ([str(repo_root / ".venv" / "Scripts" / "python.exe"), "-m", "caelus", "daemon", "start"], repo_root / ".venv" / "Scripts" / "python.exe"),
+        ([sys.executable, "-m", "caelus", "daemon", "start"], Path(sys.executable)),
+    ]
+    cmd: Optional[list[str]] = None
+    for candidate_cmd, exe_path in candidates:
+        if _is_valid_python_candidate(exe_path):
+            cmd = candidate_cmd
+            break
+    if cmd is None:
+        logger.error("No valid Python/daemon executable found to start CaelusCoreService.")
+        return None
+
     creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
-    proc = subprocess.Popen(
-        [sys.executable, "-m", "caelus", "daemon", "start"],
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        creationflags=creationflags,
-    )
+    boot_log_dir = Path.home() / ".caelus" / "logs"
+    boot_log_dir.mkdir(parents=True, exist_ok=True)
+    boot_log_path = boot_log_dir / "daemon_boot.log"
+    stderr_handle = open(boot_log_path, "w", encoding="utf-8", errors="replace")
+    spawn_env = dict(os.environ)
+    spawn_env["CAELUS_DAEMON_QUIET_STDERR"] = "1"
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=stderr_handle,
+            env=spawn_env,
+            creationflags=creationflags,
+        )
+    finally:
+        stderr_handle.close()
+
     deadline = time.monotonic() + timeout_sec
     while time.monotonic() < deadline:
         if proc.poll() is not None:
+            try:
+                err_tail = boot_log_path.read_text(encoding="utf-8", errors="replace")[-1000:]
+            except Exception:
+                err_tail = ""
+            logger.error("Caelus daemon exited during startup (code=%s): %s", proc.returncode, err_tail)
             break
         probe = NamedPipeClient(timeout=0.2)
         try:

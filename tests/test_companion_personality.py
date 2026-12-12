@@ -96,3 +96,23 @@ async def test_service_companion_switching_voice_and_personality_growth(tmp_path
         assert any("concise" in t.lower() for t in svc.get_active_companion().learned_traits)
     finally:
         await svc.stop()
+
+
+@pytest.mark.asyncio
+async def test_companion_trait_sqlite_reload_and_singleton_isolation(tmp_path):
+    from caelus.companions import get_companion
+    from caelus.companions.personality import SATURA
+    from caelus.config import MemoryConfig
+    from caelus.memory.sqlite_store import SQLiteMemoryStore
+
+    store = SQLiteMemoryStore(MemoryConfig(db_path=str(tmp_path / "traits_reload.db"), fts_enabled=True, embedding_enabled=False))
+    c1 = get_companion("satura")
+    await c1.record_interaction_trait(store, "User prefers dark mode", source="test")
+
+    # Fresh instance reloads arbitrary trait even without 'satura' in content
+    c2 = get_companion("satura")
+    await c2.load_learned_traits(store)
+    assert "User prefers dark mode" in c2.learned_traits
+    # Module-level singleton remained clean
+    assert "User prefers dark mode" not in SATURA.learned_traits
+    store.close()

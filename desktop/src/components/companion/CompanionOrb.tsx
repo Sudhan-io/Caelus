@@ -53,19 +53,19 @@ export const CompanionOrb: React.FC<CompanionOrbProps> = ({
       case "IDLE":
         return "IDLE";
       case "LISTENING":
-        return "LISTENING [PROTOTYPE]";
+        return "LISTENING";
       case "THINKING":
         return "THINKING";
       case "TEXT_STREAMING":
         return "TEXT STREAMING";
       case "AUDIO_SPEAKING":
-        return "AUDIO [PROTOTYPE]";
+        return "SPEAKING";
       case "WORKING":
         return "WORKING";
       case "WAITING":
         return "WAITING";
       case "APPROVAL":
-        return "APPROVAL [PROTOTYPE]";
+        return "APPROVAL REQUIRED";
       case "SUCCESS":
         return "SUCCESS";
       case "ERROR":

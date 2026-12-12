@@ -158,22 +158,27 @@ def format_task_episodic_memory(
         f"- Summary: {report.final_output}",
     ]
 
+    from caelus.security.log_scrubber import scrub_secrets_from_string
+
+    used_web_fetch = False
     if report.step_summaries:
         lines.append("- Step Details:")
         for s in report.step_summaries:
             step_status = s.get("status", "unknown")
-            step_title = s.get("title", "")
-            step_tool = s.get("tool", "")
-            step_res = s.get("result") or s.get("error") or ""
+            step_title = scrub_secrets_from_string(str(s.get("title", "")))
+            step_tool = str(s.get("tool", ""))
+            if step_tool == "http_fetch":
+                used_web_fetch = True
+            step_res = scrub_secrets_from_string(str(s.get("result") or s.get("error") or ""))
             res_preview = step_res[:150] + ("..." if len(step_res) > 150 else "") if step_res else "none"
             lines.append(f"  * [{step_status}] {step_title} (Tool: {step_tool}) -> {res_preview}")
 
-    content = "\n".join(lines)
+    content = scrub_secrets_from_string("\n".join(lines))
     rec_id = f"task-{report.plan_id}"
 
     metadata = {
         "plan_id": report.plan_id,
-        "objective": report.objective,
+        "objective": scrub_secrets_from_string(str(report.objective)),
         "status": report.status.value if hasattr(report.status, "value") else str(report.status),
         "total_steps": report.total_steps,
         "completed_steps": report.completed_steps,
@@ -189,6 +194,7 @@ def format_task_episodic_memory(
         category="task_execution",
         metadata=metadata,
         created_at=time.time(),
+        trust_tier="web_cited" if used_web_fetch else "local_verified",
     )
 
 
@@ -252,10 +258,14 @@ class TaskExecutor:
             if hasattr(firewall, "authorizer") and hasattr(firewall.authorizer, "_approval_manager"):
                 firewall.authorizer._approval_manager = approval_manager
 
+        fw_quarantined = bool(
+            getattr(firewall, "quarantine_mode", False)
+            or (callable(getattr(firewall, "quarantine_check", None)) and firewall.quarantine_check())
+        )
         self.workspace_root = workspace_root or getattr(firewall, "workspace_root", None)
-        self.memory_store = memory_store or getattr(firewall, "memory_store", None)
+        self.memory_store = memory_store if (memory_store is not None or fw_quarantined) else getattr(firewall, "memory_store", None)
         self.embedding_engine = embedding_engine
-        if self.embedding_engine is None and hasattr(firewall, "retriever") and getattr(firewall, "retriever", None):
+        if self.embedding_engine is None and not fw_quarantined and hasattr(firewall, "retriever") and getattr(firewall, "retriever", None):
             self.embedding_engine = getattr(firewall.retriever, "embedding_engine", None)
 
         self.custom_verifiers: Dict[str, Callable[..., bool]] = {}
@@ -330,6 +340,10 @@ class TaskExecutor:
             "powershell_exec",
             "kill_process",
             "focus_application",
+            "screen_capture",
+            "http_fetch",
+            "uia_click_element",
+            "uia_type_field",
         }
         return tool_name in known_tier2_or_3
 

@@ -19,9 +19,21 @@ pub struct HotkeyConfig {
     pub cycle_hotkey: String,
 }
 
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
+pub struct DaemonBootStatus {
+    pub status: String,
+    pub error: Option<String>,
+    pub pid: Option<u32>,
+    pub interpreter: Option<String>,
+}
+
 pub struct AppState {
     pub client: Arc<CaelusIpcClient>,
     pub hotkeys: std::sync::Mutex<HotkeyConfig>,
+    pub pending_approvals: std::sync::Mutex<Vec<serde_json::Value>>,
+    pub daemon_boot: Arc<std::sync::Mutex<DaemonBootStatus>>,
+    pub active_sessions: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+    pub ptt_held: Arc<std::sync::atomic::AtomicBool>,
 }
 
 fn get_companion_pos_path() -> std::path::PathBuf {
@@ -136,8 +148,58 @@ fn toggle_companion(app: AppHandle) -> Result<bool, String> {
     }
 }
 
+fn apply_capture_exclusion(window: &tauri::WebviewWindow) {
+    #[cfg(target_os = "windows")]
+    {
+        use std::ffi::c_void;
+        const WDA_EXCLUDEFROMCAPTURE: u32 = 0x0000_0011;
+        #[link(name = "user32")]
+        extern "system" {
+            fn SetWindowDisplayAffinity(hwnd: *mut c_void, dw_affinity: u32) -> i32;
+        }
+        if let Ok(hwnd) = window.hwnd() {
+            unsafe {
+                let _ = SetWindowDisplayAffinity(hwnd.0 as *mut c_void, WDA_EXCLUDEFROMCAPTURE);
+            }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = window;
+}
+
+fn signal_hardware_abort_event() {
+    #[cfg(target_os = "windows")]
+    {
+        use std::ffi::{c_void, OsStr};
+        use std::os::windows::ffi::OsStrExt;
+        use std::ptr;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn CreateEventW(
+                lp_event_attributes: *mut c_void,
+                b_manual_reset: i32,
+                b_initial_state: i32,
+                lp_name: *const u16,
+            ) -> *mut c_void;
+            fn SetEvent(h_event: *mut c_void) -> i32;
+            fn CloseHandle(h_object: *mut c_void) -> i32;
+        }
+        let sid = ipc::get_current_user_sid().unwrap_or_else(|_| "default".to_string());
+        let name = format!(r"Local\CaelusAbortEvent-{}", sid);
+        let wide: Vec<u16> = OsStr::new(&name).encode_wide().chain(std::iter::once(0)).collect();
+        unsafe {
+            let h = CreateEventW(ptr::null_mut(), 1, 0, wide.as_ptr());
+            if !h.is_null() {
+                let _ = SetEvent(h);
+                let _ = CloseHandle(h);
+            }
+        }
+    }
+}
+
 fn open_or_focus_main_dashboard(app: &AppHandle) -> Result<(), String> {
     if let Some(main) = app.get_webview_window("main") {
+        apply_capture_exclusion(&main);
         let _ = main.unminimize();
         let _ = main.show();
         let _ = main.set_focus();
@@ -155,6 +217,7 @@ fn open_or_focus_main_dashboard(app: &AppHandle) -> Result<(), String> {
             .map_err(|e| e.to_string())?
             .build()
             .map_err(|e| e.to_string())?;
+        apply_capture_exclusion(&win);
         let _ = win.set_focus();
         Ok(())
     }
@@ -193,20 +256,481 @@ async fn get_daemon_health(state: State<'_, AppState>) -> Result<serde_json::Val
 }
 
 #[tauri::command]
+async fn list_backups(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    let client = Arc::clone(&state.client);
+    tauri::async_runtime::spawn_blocking(move || {
+        client.call_rpc_with_timeouts(
+            "caelus.list_backups",
+            serde_json::json!({}),
+            std::time::Duration::from_secs(5),
+            std::time::Duration::from_secs(15),
+        )
+    })
+    .await
+    .map_err(|e| format!("List backups join error: {e}"))?
+}
+
+#[tauri::command]
+async fn backup_create(
+    state: State<'_, AppState>,
+    passphrase: String,
+    dest_path: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let client = Arc::clone(&state.client);
+    tauri::async_runtime::spawn_blocking(move || {
+        client.call_rpc_with_timeouts(
+            "caelus.backup_create",
+            serde_json::json!({ "passphrase": passphrase, "dest_path": dest_path }),
+            std::time::Duration::from_secs(5),
+            std::time::Duration::from_secs(95),
+        )
+    })
+    .await
+    .map_err(|e| format!("Backup create join error: {e}"))?
+}
+
+#[tauri::command]
+async fn backup_verify(
+    state: State<'_, AppState>,
+    backup_path: String,
+    passphrase: String,
+) -> Result<serde_json::Value, String> {
+    let client = Arc::clone(&state.client);
+    tauri::async_runtime::spawn_blocking(move || {
+        client.call_rpc_with_timeouts(
+            "caelus.backup_verify",
+            serde_json::json!({ "backup_path": backup_path, "passphrase": passphrase }),
+            std::time::Duration::from_secs(5),
+            std::time::Duration::from_secs(95),
+        )
+    })
+    .await
+    .map_err(|e| format!("Backup verify join error: {e}"))?
+}
+
+#[tauri::command]
+async fn backup_restore(
+    state: State<'_, AppState>,
+    backup_path: String,
+    passphrase: String,
+) -> Result<serde_json::Value, String> {
+    let client = Arc::clone(&state.client);
+    tauri::async_runtime::spawn_blocking(move || {
+        client.call_rpc_with_timeouts(
+            "caelus.backup_restore",
+            serde_json::json!({ "backup_path": backup_path, "passphrase": passphrase }),
+            std::time::Duration::from_secs(5),
+            std::time::Duration::from_secs(95),
+        )
+    })
+    .await
+    .map_err(|e| format!("Backup restore join error: {e}"))?
+}
+
+#[tauri::command]
+async fn set_quarantine_mode(
+    state: State<'_, AppState>,
+    enabled: bool,
+    reason: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let client = Arc::clone(&state.client);
+    tauri::async_runtime::spawn_blocking(move || {
+        client.call_rpc_with_timeouts(
+            "caelus.set_quarantine_mode",
+            serde_json::json!({ "enabled": enabled, "reason": reason.unwrap_or_default() }),
+            std::time::Duration::from_secs(5),
+            std::time::Duration::from_secs(15),
+        )
+    })
+    .await
+    .map_err(|e| format!("Set quarantine mode join error: {e}"))?
+}
+
+struct ActiveSessionGuard {
+    sessions: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+    session_id: String,
+}
+
+impl Drop for ActiveSessionGuard {
+    fn drop(&mut self) {
+        if let Ok(mut set) = self.sessions.lock() {
+            set.remove(&self.session_id);
+        }
+    }
+}
+
+async fn call_daemon_rpc(
+    state: &State<'_, AppState>,
+    method: &'static str,
+    params: serde_json::Value,
+    timeout_secs: u64,
+) -> Result<serde_json::Value, String> {
+    let client = Arc::clone(&state.client);
+    tauri::async_runtime::spawn_blocking(move || {
+        client.call_rpc_with_timeouts(
+            method,
+            params,
+            std::time::Duration::from_secs(3),
+            std::time::Duration::from_secs(timeout_secs),
+        )
+    })
+    .await
+    .map_err(|e| format!("{method} join error: {e}"))?
+}
+
+#[tauri::command]
 async fn send_prompt(
     app: AppHandle,
     state: State<'_, AppState>,
     prompt: String,
     companion_id: Option<String>,
+    session_id: Option<String>,
+    ephemeral: Option<bool>,
 ) -> Result<String, String> {
     let client = Arc::clone(&state.client);
+    let sid = session_id.unwrap_or_else(|| "desktop-client".to_string());
+    let is_ephemeral = ephemeral.unwrap_or(false);
+    let sid_emit = sid.clone();
+    let sessions_arc = Arc::clone(&state.active_sessions);
+    if let Ok(mut set) = sessions_arc.lock() {
+        set.insert(sid.clone());
+    }
     tauri::async_runtime::spawn_blocking(move || {
-        client.dispatch_turn(&prompt, companion_id.as_deref(), move |delta| {
-            let _ = app.emit("caelus://stream-delta", serde_json::json!({ "delta": delta }));
-        })
+        let _guard = ActiveSessionGuard {
+            sessions: sessions_arc,
+            session_id: sid.clone(),
+        };
+        client.dispatch_turn_with_events(
+            &prompt,
+            companion_id.as_deref(),
+            Some(&sid),
+            is_ephemeral,
+            move |ev_json| {
+                let ev_type = ev_json.get("event").and_then(|v| v.as_str()).unwrap_or("");
+                if ev_type == "token" {
+                    if let Some(delta) = ev_json.get("text").and_then(|v| v.as_str()) {
+                        let _ = app.emit(
+                            "caelus://stream-delta",
+                            serde_json::json!({
+                                "delta": delta,
+                                "sessionId": sid_emit,
+                                "ephemeral": is_ephemeral
+                            }),
+                        );
+                    }
+                } else {
+                    let mut payload = ev_json.clone();
+                    if let Some(obj) = payload.as_object_mut() {
+                        obj.insert("sessionId".to_string(), serde_json::json!(sid_emit));
+                        obj.insert("ephemeral".to_string(), serde_json::json!(is_ephemeral));
+                    }
+                    let _ = app.emit("caelus://turn-event", payload);
+                }
+            },
+        )
     })
     .await
     .map_err(|e| format!("Dispatch task join error: {e}"))?
+}
+
+#[tauri::command]
+async fn pick_folder(title: Option<String>) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        Ok(caelus_win32::pick_folder_dialog(title.as_deref()))
+    })
+    .await
+    .map_err(|e| format!("pick_folder join error: {e}"))?
+}
+
+#[tauri::command]
+async fn get_hardware_profile(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    call_daemon_rpc(&state, "caelus.get_hardware_profile", serde_json::json!({}), 10).await
+}
+
+#[tauri::command]
+async fn pull_ollama_model(state: State<'_, AppState>, model: String) -> Result<serde_json::Value, String> {
+    let clean = model.trim().to_string();
+    if clean.is_empty() {
+        return Err("Model name cannot be empty".to_string());
+    }
+    call_daemon_rpc(&state, "caelus.pull_model", serde_json::json!({ "model": clean }), 600).await
+}
+
+#[tauri::command]
+async fn update_inference_config(state: State<'_, AppState>, params: serde_json::Value) -> Result<serde_json::Value, String> {
+    call_daemon_rpc(&state, "caelus.update_inference_config", params, 10).await
+}
+
+#[tauri::command]
+async fn set_gateway_policy(state: State<'_, AppState>, policy: String) -> Result<serde_json::Value, String> {
+    call_daemon_rpc(&state, "caelus.set_policy", serde_json::json!({ "policy": policy }), 10).await
+}
+
+#[tauri::command]
+async fn set_cloud_provider(
+    state: State<'_, AppState>,
+    provider: String,
+    model: Option<String>,
+    base_url: Option<String>,
+) -> Result<serde_json::Value, String> {
+    call_daemon_rpc(
+        &state,
+        "caelus.set_cloud_provider",
+        serde_json::json!({ "provider": provider, "model": model, "base_url": base_url }),
+        10,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn set_api_key(state: State<'_, AppState>, provider: String, api_key: String) -> Result<serde_json::Value, String> {
+    call_daemon_rpc(
+        &state,
+        "caelus.set_api_key",
+        serde_json::json!({ "provider": provider, "api_key": api_key }),
+        10,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn test_cloud_provider(
+    state: State<'_, AppState>,
+    provider: Option<String>,
+    model: Option<String>,
+    base_url: Option<String>,
+) -> Result<serde_json::Value, String> {
+    call_daemon_rpc(
+        &state,
+        "caelus.test_cloud_provider",
+        serde_json::json!({ "provider": provider, "model": model, "base_url": base_url }),
+        20,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn get_onboarding_state(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    call_daemon_rpc(&state, "caelus.get_onboarding_state", serde_json::json!({}), 10).await
+}
+
+#[tauri::command]
+async fn complete_onboarding(state: State<'_, AppState>, payload: serde_json::Value) -> Result<serde_json::Value, String> {
+    call_daemon_rpc(&state, "caelus.complete_onboarding", payload, 35).await
+}
+
+#[tauri::command]
+async fn preview_obsidian_vault(path: String) -> Result<serde_json::Value, String> {
+    let trimmed = path.trim().to_string();
+    if trimmed.is_empty() {
+        return Ok(serde_json::json!({ "valid": false, "note_count": 0 }));
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let p = std::path::PathBuf::from(&trimmed);
+        if !p.is_dir() {
+            return serde_json::json!({ "valid": false, "note_count": 0, "error": "Folder does not exist" });
+        }
+        let has_dot_obsidian = p.join(".obsidian").is_dir();
+        let mut count: usize = 0;
+        fn count_md(dir: &std::path::Path, acc: &mut usize, depth: u8) {
+            if depth > 4 || *acc >= 5000 {
+                return;
+            }
+            if let Ok(entries) = std::fs::read_dir(dir) {
+                for ent in entries.flatten() {
+                    let path = ent.path();
+                    if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                        if name.starts_with('.') {
+                            continue;
+                        }
+                    }
+                    if path.is_dir() {
+                        count_md(&path, acc, depth + 1);
+                    } else if path.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("md")).unwrap_or(false) {
+                        *acc += 1;
+                    }
+                }
+            }
+        }
+        count_md(&p, &mut count, 0);
+        serde_json::json!({
+            "valid": true,
+            "has_obsidian_dir": has_dot_obsidian,
+            "note_count": count
+        })
+    })
+    .await
+    .map_err(|e| format!("preview_obsidian_vault join error: {e}"))
+}
+
+#[tauri::command]
+async fn list_obsidian_notes(vault_path: String) -> Result<serde_json::Value, String> {
+    let trimmed = vault_path.trim().to_string();
+    if trimmed.is_empty() {
+        return Ok(serde_json::json!({ "notes": [] }));
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = std::path::PathBuf::from(&trimmed);
+        if !root.is_dir() {
+            return serde_json::json!({ "notes": [], "error": "Vault folder not found" });
+        }
+
+        fn extract_links_and_tags(text: &str) -> (Vec<String>, Vec<String>, Option<String>) {
+            let mut links = Vec::new();
+            let mut tags = Vec::new();
+            let mut heading: Option<String> = None;
+
+            for line in text.lines() {
+                if heading.is_none() {
+                    let t = line.trim();
+                    if let Some(rest) = t.strip_prefix("# ") {
+                        let h = rest.trim();
+                        if !h.is_empty() {
+                            heading = Some(h.to_string());
+                        }
+                    }
+                }
+            }
+
+            // Extract [[wikilinks]]
+            let mut rest = text;
+            while let Some(start) = rest.find("[[") {
+                let after = &rest[start + 2..];
+                if let Some(end) = after.find("]]") {
+                    let raw = &after[..end];
+                    let target = raw.split('|').next().unwrap_or(raw).split('#').next().unwrap_or(raw).trim();
+                    if !target.is_empty() && !links.contains(&target.to_string()) {
+                        links.push(target.to_string());
+                    }
+                    rest = &after[end + 2..];
+                } else {
+                    break;
+                }
+            }
+
+            // Extract #tags (simple whitespace-delimited)
+            for word in text.split_whitespace() {
+                if let Some(tag) = word.strip_prefix('#') {
+                    let clean: String = tag
+                        .chars()
+                        .take_while(|c| c.is_alphanumeric() || *c == '-' || *c == '_' || *c == '/')
+                        .collect();
+                    if !clean.is_empty() && !clean.chars().all(|c| c.is_numeric()) && !tags.contains(&clean) {
+                        tags.push(clean);
+                    }
+                }
+            }
+
+            (links, tags, heading)
+        }
+
+        fn walk_vault(
+            root: &std::path::Path,
+            dir: &std::path::Path,
+            depth: u8,
+            out: &mut Vec<serde_json::Value>,
+        ) {
+            if depth > 5 || out.len() >= 400 {
+                return;
+            }
+            if let Ok(entries) = std::fs::read_dir(dir) {
+                for ent in entries.flatten() {
+                    if out.len() >= 400 {
+                        break;
+                    }
+                    let path = ent.path();
+                    if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                        if name.starts_with('.') {
+                            continue;
+                        }
+                    }
+                    if path.is_dir() {
+                        walk_vault(root, &path, depth + 1, out);
+                    } else if path
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .map(|e| e.eq_ignore_ascii_case("md"))
+                        .unwrap_or(false)
+                    {
+                        let rel = path
+                            .strip_prefix(root)
+                            .map(|p| p.to_string_lossy().replace('\\', "/"))
+                            .unwrap_or_default();
+                        let stem = path
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("Untitled")
+                            .to_string();
+                        let folder = path
+                            .parent()
+                            .and_then(|p| p.strip_prefix(root).ok())
+                            .map(|p| p.to_string_lossy().replace('\\', "/"))
+                            .unwrap_or_default();
+                        let content = std::fs::read_to_string(&path).unwrap_or_default();
+                        let (links, tags, heading) = extract_links_and_tags(&content);
+                        out.push(serde_json::json!({
+                            "id": stem,
+                            "title": heading.unwrap_or_else(|| stem.clone()),
+                            "rel_path": rel,
+                            "folder": if folder.is_empty() { "Root".to_string() } else { folder },
+                            "links": links,
+                            "tags": tags,
+                        }));
+                    }
+                }
+            }
+        }
+
+        let mut notes = Vec::new();
+        walk_vault(&root, &root, 0, &mut notes);
+        serde_json::json!({ "notes": notes })
+    })
+    .await
+    .map_err(|e| format!("list_obsidian_notes join error: {e}"))
+}
+
+#[tauri::command]
+async fn read_obsidian_note(vault_path: String, rel_path: String) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = std::fs::canonicalize(vault_path.trim())
+            .map_err(|e| format!("Invalid vault path: {e}"))?;
+        let target = std::fs::canonicalize(root.join(rel_path.trim()))
+            .map_err(|e| format!("Note not found: {e}"))?;
+        if !target.starts_with(&root) {
+            return Err("Access denied: path outside Obsidian vault".to_string());
+        }
+        let content = std::fs::read_to_string(&target)
+            .map_err(|e| format!("Could not read note: {e}"))?;
+        let title = target
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("Untitled")
+            .to_string();
+        Ok(serde_json::json!({
+            "title": title,
+            "rel_path": rel_path,
+            "content": content,
+        }))
+    })
+    .await
+    .map_err(|e| format!("read_obsidian_note join error: {e}"))?
+}
+
+#[tauri::command]
+async fn list_workspace_files(
+    state: State<'_, AppState>,
+    max_results: Option<u32>,
+) -> Result<serde_json::Value, String> {
+    let client = Arc::clone(&state.client);
+    let max_res = max_results.unwrap_or(1000);
+    tauri::async_runtime::spawn_blocking(move || {
+        client.call_rpc(
+            "caelus.list_workspace_files",
+            serde_json::json!({ "max_results": max_res }),
+        )
+    })
+    .await
+    .map_err(|e| format!("list_workspace_files join error: {e}"))?
 }
 
 #[tauri::command]
@@ -231,39 +755,168 @@ fn broadcast_character_family(app: AppHandle, family: String) -> Result<(), Stri
     Ok(())
 }
 
+fn get_caelus_data_dir() -> std::path::PathBuf {
+    if let Ok(profile) = std::env::var("USERPROFILE") {
+        std::path::PathBuf::from(profile).join(".caelus")
+    } else if let Ok(home) = std::env::var("HOME") {
+        std::path::PathBuf::from(home).join(".caelus")
+    } else {
+        std::path::PathBuf::from(".caelus")
+    }
+}
+
+fn resolve_ollama_url(explicit: Option<&str>) -> String {
+    if let Some(u) = explicit {
+        let trimmed = u.trim();
+        if !trimmed.is_empty() {
+            return trimmed.trim_end_matches('/').to_string();
+        }
+    }
+    let cfg_path = get_caelus_config_path();
+    if let Ok(raw) = std::fs::read_to_string(cfg_path) {
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+            if let Some(u) = val.get("ollama_url").and_then(|v| v.as_str()) {
+                let trimmed = u.trim();
+                if !trimmed.is_empty() {
+                    return trimmed.trim_end_matches('/').to_string();
+                }
+            }
+        }
+    }
+    "http://127.0.0.1:11434".to_string()
+}
+
+fn parse_host_port(url: &str) -> (String, u16) {
+    let without_scheme = url
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or(url);
+    let authority = without_scheme.split('/').next().unwrap_or(without_scheme);
+    if authority.starts_with('[') {
+        if let Some(end_bracket) = authority.find(']') {
+            let host = &authority[1..end_bracket];
+            let rest = &authority[end_bracket + 1..];
+            if let Some(port_str) = rest.strip_prefix(':') {
+                if let Ok(port) = port_str.parse::<u16>() {
+                    return (host.to_string(), port);
+                }
+            }
+            return (host.to_string(), 11434);
+        }
+    }
+    if let Some((host, port_str)) = authority.rsplit_once(':') {
+        let port = port_str.parse::<u16>().unwrap_or(11434);
+        let clean_host = if host.eq_ignore_ascii_case("localhost") {
+            "127.0.0.1"
+        } else {
+            host
+        };
+        return (clean_host.to_string(), port);
+    }
+    let clean_host = if authority.eq_ignore_ascii_case("localhost") {
+        "127.0.0.1"
+    } else if authority.is_empty() {
+        "127.0.0.1"
+    } else {
+        authority
+    };
+    (clean_host.to_string(), 11434)
+}
+
+fn is_embedding_model_name(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    lower.contains("embed")
+        || lower.contains("nomic-embed")
+        || lower.contains("mxbai-embed")
+        || lower.contains("bge-")
+        || lower.contains("/bge")
+        || lower.contains("snowflake-arctic-embed")
+        || lower.contains("all-minilm")
+}
+
+fn connect_ollama_tcp(host: &str, port: u16, timeout_ms: u64) -> Result<std::net::TcpStream, String> {
+    use std::net::ToSocketAddrs;
+    let target = format!("{}:{}", host, port);
+    let addrs = target
+        .to_socket_addrs()
+        .map_err(|e| format!("Invalid Ollama host '{}': {}", target, e))?;
+    let mut last_err = "Unreachable".to_string();
+    for addr in addrs {
+        match std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(timeout_ms)) {
+            Ok(s) => return Ok(s),
+            Err(e) => last_err = e.to_string(),
+        }
+    }
+    Err(last_err)
+}
+
 #[tauri::command]
-async fn check_provider_status(url: String) -> Result<serde_json::Value, String> {
-    if url.contains("127.0.0.1:11434") || url.contains("localhost:11434") {
+fn get_daemon_diagnostics(state: State<'_, AppState>) -> Result<DaemonBootStatus, String> {
+    let mut st = state.daemon_boot.lock().unwrap().clone();
+    if state.client.probe_pipe_exists() {
+        st.status = "connected".to_string();
+        st.error = None;
+    }
+    Ok(st)
+}
+
+#[tauri::command]
+async fn check_provider_status(state: State<'_, AppState>, url: String) -> Result<serde_json::Value, String> {
+    let trimmed_url = url.trim();
+    let clean_url = resolve_ollama_url(Some(trimmed_url));
+    let (host, port) = parse_host_port(&clean_url);
+    let is_local = host == "127.0.0.1" || host == "localhost" || host == "::1" || trimmed_url.contains(":11434");
+    let looks_like_ollama = trimmed_url.is_empty() || clean_url.contains(":11434") || (is_local && !trimmed_url.contains("/v1"));
+    if looks_like_ollama {
         tauri::async_runtime::spawn_blocking(move || {
-            let addr: std::net::SocketAddr = "127.0.0.1:11434".parse().unwrap();
-            match std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(250)) {
+            let t0 = std::time::Instant::now();
+            match connect_ollama_tcp(&host, port, 350) {
                 Ok(_) => serde_json::json!({
                     "status": "online",
-                    "provider": "Ollama Local Engine",
-                    "latency_ms": 1.2
+                    "provider": format!("Ollama ({}:{})", host, port),
+                    "latency_ms": t0.elapsed().as_secs_f64() * 1000.0
                 }),
                 Err(e) => serde_json::json!({
                     "status": "quiescent",
-                    "provider": "Ollama Local Engine",
-                    "error": e.to_string()
+                    "provider": format!("Ollama ({}:{})", host, port),
+                    "error": e
                 }),
             }
         })
         .await
         .map_err(|e| format!("Provider probe task error: {e}"))
+    } else if state.client.probe_pipe_exists() {
+        let provider_id = if url.contains("generativelanguage.googleapis.com") {
+            "gemini"
+        } else if url.contains("integrate.api.nvidia.com") {
+            "nvidia"
+        } else if url.contains("openrouter.ai") {
+            "openrouter"
+        } else {
+            "freellmapi"
+        };
+        call_daemon_rpc(
+            &state,
+            "caelus.test_cloud_provider",
+            serde_json::json!({ "provider": provider_id, "base_url": url }),
+            20,
+        )
+        .await
     } else {
         Ok(serde_json::json!({
-            "status": "configured",
-            "provider": url
+            "status": "offline",
+            "provider": url,
+            "message": "Daemon quiescent; start daemon to test cloud credentials"
         }))
     }
 }
 
 #[tauri::command]
-async fn start_ollama() -> Result<serde_json::Value, String> {
-    tauri::async_runtime::spawn_blocking(|| {
-        let addr: std::net::SocketAddr = "127.0.0.1:11434".parse().unwrap();
-        if std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(250)).is_ok() {
+async fn start_ollama(url: Option<String>) -> Result<serde_json::Value, String> {
+    let target_url = resolve_ollama_url(url.as_deref());
+    let (host, port) = parse_host_port(&target_url);
+    tauri::async_runtime::spawn_blocking(move || {
+        if connect_ollama_tcp(&host, port, 300).is_ok() {
             return Ok(serde_json::json!({ "status": "online", "message": "Ollama already running" }));
         }
 
@@ -271,8 +924,22 @@ async fn start_ollama() -> Result<serde_json::Value, String> {
         {
             use std::os::windows::process::CommandExt;
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            let mut candidates: Vec<String> = Vec::new();
+            if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+                candidates.push(format!(r"{}\Programs\Ollama\ollama.exe", local_app));
+            }
+            if let Ok(pf) = std::env::var("ProgramFiles") {
+                candidates.push(format!(r"{}\Ollama\ollama.exe", pf));
+            }
+            candidates.push(r"D:\Ollama\ollama.exe".to_string());
+            candidates.push("ollama.exe".to_string());
+            candidates.push("ollama".to_string());
+
             let mut spawned = false;
-            for exe in [r"D:\Ollama\ollama.exe", "ollama.exe", "ollama"] {
+            for exe in &candidates {
+                if (exe.contains('\\') || exe.contains('/')) && !std::path::Path::new(exe).exists() {
+                    continue;
+                }
                 if std::process::Command::new(exe)
                     .args(["serve"])
                     .stdin(std::process::Stdio::null())
@@ -289,21 +956,21 @@ async fn start_ollama() -> Result<serde_json::Value, String> {
             if !spawned {
                 return Ok(serde_json::json!({
                     "status": "offline",
-                    "message": "Ollama executable not found in D:\\Ollama\\ollama.exe or PATH"
+                    "message": "Ollama executable not found in standard Windows paths or PATH"
                 }));
             }
         }
 
         for _ in 0..8 {
             std::thread::sleep(std::time::Duration::from_millis(400));
-            if std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(250)).is_ok() {
+            if connect_ollama_tcp(&host, port, 300).is_ok() {
                 return Ok(serde_json::json!({ "status": "online", "message": "Ollama started" }));
             }
         }
 
         Ok(serde_json::json!({
             "status": "offline",
-            "message": "Ollama process launched but port 11434 not ready yet"
+            "message": format!("Ollama process launched but {}:{} not ready yet", host, port)
         }))
     })
     .await
@@ -311,15 +978,20 @@ async fn start_ollama() -> Result<serde_json::Value, String> {
 }
 
 #[tauri::command]
-async fn list_ollama_models() -> Result<Vec<String>, String> {
-    tauri::async_runtime::spawn_blocking(|| {
+async fn list_ollama_models(url: Option<String>) -> Result<Vec<String>, String> {
+    let target_url = resolve_ollama_url(url.as_deref());
+    let (host, port) = parse_host_port(&target_url);
+    tauri::async_runtime::spawn_blocking(move || {
         use std::io::{Read, Write};
-        let addr: std::net::SocketAddr = "127.0.0.1:11434".parse().unwrap();
-        let mut stream = std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(600))
-            .map_err(|e| format!("Ollama unreachable: {e}"))?;
+        let mut stream = connect_ollama_tcp(&host, port, 600)
+            .map_err(|e| format!("Ollama unreachable at {}:{}: {e}", host, port))?;
         let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+        let req = format!(
+            "GET /api/tags HTTP/1.1\r\nHost: {}:{}\r\nConnection: close\r\n\r\n",
+            host, port
+        );
         stream
-            .write_all(b"GET /api/tags HTTP/1.1\r\nHost: 127.0.0.1:11434\r\nConnection: close\r\n\r\n")
+            .write_all(req.as_bytes())
             .map_err(|e| format!("HTTP write failed: {e}"))?;
         let mut resp = String::new();
         stream
@@ -339,6 +1011,7 @@ async fn list_ollama_models() -> Result<Vec<String>, String> {
             .map(|arr| {
                 arr.iter()
                     .filter_map(|m| m.get("name").and_then(|n| n.as_str()).map(|s| s.to_string()))
+                    .filter(|name| !is_embedding_model_name(name))
                     .collect::<Vec<String>>()
             })
             .unwrap_or_default();
@@ -381,19 +1054,21 @@ async fn set_local_model(state: State<'_, AppState>, model: String) -> Result<St
     }
     let client = Arc::clone(&state.client);
     let model_for_ipc = clean.clone();
-    let ipc_res = tauri::async_runtime::spawn_blocking(move || {
+    let ipc_res = tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
         if client.probe_pipe_exists() {
-            let _ = client.call_rpc_with_timeout(
+            client.call_rpc_with_timeout(
                 "caelus.set_model",
                 serde_json::json!({ "model": model_for_ipc }),
                 std::time::Duration::from_secs(2),
-            );
+            )?;
         }
+        Ok(())
     })
-    .await;
-    let _ = ipc_res;
+    .await
+    .map_err(|e| format!("set_local_model task error: {e}"))?;
+    ipc_res?;
 
-    // Also update ~/.caelus/config.json directly in case daemon is quiescent
+    // Also update ~/.caelus/config.json atomically in case daemon is quiescent
     let path = get_caelus_config_path();
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
@@ -410,7 +1085,10 @@ async fn set_local_model(state: State<'_, AppState>, model: String) -> Result<St
         obj.insert("local_model".to_string(), serde_json::json!(clean));
     }
     if let Ok(pretty) = serde_json::to_string_pretty(&cfg_val) {
-        let _ = std::fs::write(&path, pretty);
+        let tmp_path = path.with_extension("json.tmp");
+        if std::fs::write(&tmp_path, pretty).is_ok() {
+            let _ = std::fs::rename(&tmp_path, &path);
+        }
     }
     Ok(clean)
 }
@@ -501,16 +1179,92 @@ fn set_cycle_hotkey(app: AppHandle, state: State<'_, AppState>, hotkey: String) 
 }
 
 #[tauri::command]
-fn submit_security_approval(app: AppHandle, id: String, approved: bool) -> Result<bool, String> {
-    let _ = app.emit("caelus://approval-resolved", serde_json::json!({
-        "id": id,
-        "approved": approved
-    }));
-    Ok(approved)
+fn get_pending_approvals(state: State<'_, AppState>) -> Vec<serde_json::Value> {
+    state
+        .pending_approvals
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+async fn submit_security_approval(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    decision: Option<String>,
+    approved: Option<bool>,
+    double_confirmed: Option<bool>,
+) -> Result<bool, String> {
+    let decision_str = decision.unwrap_or_else(|| {
+        if approved.unwrap_or(false) {
+            "allow_once".to_string()
+        } else {
+            "deny".to_string()
+        }
+    });
+    let is_approved = decision_str == "allow_once" || decision_str == "allow_session";
+    let is_double_confirmed = double_confirmed.unwrap_or(false);
+    let client = Arc::clone(&state.client);
+    let id_clone = id.clone();
+    let dec_clone = decision_str.clone();
+    let send_res = tauri::async_runtime::spawn_blocking(move || {
+        client.send_approval_response(&id_clone, &dec_clone, is_double_confirmed)
+    })
+    .await
+    .map_err(|e| format!("Approval task join error: {e}"))?;
+    send_res?;
+
+    if let Ok(mut pending) = state.pending_approvals.lock() {
+        pending.retain(|item| {
+            item.get("approval_id").and_then(|v| v.as_str()) != Some(id.as_str())
+                && item.get("id").and_then(|v| v.as_str()) != Some(id.as_str())
+        });
+    }
+    if let Some(ov) = app.get_webview_window("overlay") {
+        let _ = ov.hide();
+    }
+
+    let _ = app.emit(
+        "caelus://approval-resolved",
+        serde_json::json!({
+            "id": id,
+            "decision": decision_str,
+            "approved": is_approved,
+            "double_confirmed": is_double_confirmed
+        }),
+    );
+    Ok(is_approved)
+}
+
+#[tauri::command]
+async fn cancel_turn(state: State<'_, AppState>, session_id: Option<String>) -> Result<(), String> {
+    let client = Arc::clone(&state.client);
+    let sid = session_id.unwrap_or_else(|| "desktop-client".to_string());
+    tauri::async_runtime::spawn_blocking(move || client.cancel_turn(&sid))
+        .await
+        .map_err(|e| format!("Task join error: {}", e))?
+}
+
+fn shutdown_daemon_gracefully(app: &AppHandle) {
+    if let Some(st) = app.try_state::<AppState>() {
+        let client = Arc::clone(&st.client);
+        let handle = std::thread::spawn(move || {
+            if client.probe_pipe_exists() {
+                let _ = client.call_rpc_with_timeout(
+                    "caelus.stop",
+                    serde_json::json!({}),
+                    std::time::Duration::from_millis(800),
+                );
+            }
+        });
+        let _ = handle.join();
+    }
 }
 
 #[tauri::command]
 fn exit_application(app: AppHandle) -> Result<(), String> {
+    shutdown_daemon_gracefully(&app);
     app.exit(0);
     Ok(())
 }
@@ -521,57 +1275,392 @@ fn trigger_ptt(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-fn spawn_daemon_if_absent(client: &CaelusIpcClient) {
+fn find_valid_daemon_candidates() -> Vec<(std::path::PathBuf, Vec<String>)> {
+    let mut candidates: Vec<(std::path::PathBuf, Vec<String>)> = Vec::new();
+    if let Ok(cur_exe) = std::env::current_exe() {
+        if let Some(dir) = cur_exe.parent() {
+            let sidecar_exe = dir.join("caelus-daemon.exe");
+            if sidecar_exe.is_file() {
+                candidates.push((sidecar_exe, vec![]));
+            }
+            let sidecar_dir = dir.join("caelus-daemon").join("caelus-daemon.exe");
+            if sidecar_dir.is_file() {
+                candidates.push((sidecar_dir, vec![]));
+            }
+            let venv_walk = dir.ancestors().take(5).find_map(|p| {
+                let v = p.join(".venv").join("Scripts").join("python.exe");
+                if v.is_file() { Some(v) } else { None }
+            });
+            if let Some(v) = venv_walk {
+                candidates.push((v, vec!["-m".into(), "caelus".into(), "daemon".into(), "start".into()]));
+            }
+        }
+    }
+    candidates.push((std::path::PathBuf::from("caelus.exe"), vec!["daemon".into(), "start".into()]));
+    candidates.push((std::path::PathBuf::from("python.exe"), vec!["-m".into(), "caelus".into(), "daemon".into(), "start".into()]));
+    candidates.push((std::path::PathBuf::from("py.exe"), vec!["-m".into(), "caelus".into(), "daemon".into(), "start".into()]));
+    candidates
+}
+
+fn validate_daemon_candidate(exe: &std::path::Path) -> bool {
+    let fname = exe.file_name().and_then(|n| n.to_str()).unwrap_or("").to_lowercase();
+    if fname == "caelus-daemon.exe" || fname == "caelus.exe" {
+        if exe.is_absolute() {
+            return exe.is_file();
+        }
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            return std::process::Command::new(exe)
+                .arg("--version")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .creation_flags(CREATE_NO_WINDOW)
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            return false;
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        std::process::Command::new(exe)
+            .args(["-c", "import caelus.core.service"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
+}
+
+fn spawn_daemon_if_absent(client: &Arc<CaelusIpcClient>, boot_state: &Arc<std::sync::Mutex<DaemonBootStatus>>) {
     if client.probe_pipe_exists() {
+        let mut st = boot_state.lock().unwrap();
+        st.status = "connected".to_string();
+        st.error = None;
         return;
     }
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        for exe in ["caelus.exe", "python.exe", "py.exe"] {
-            let args: &[&str] = if exe == "caelus.exe" {
-                &["daemon", "start"]
-            } else {
-                &["-m", "caelus", "daemon", "start"]
+        let logs_dir = get_caelus_data_dir().join("logs");
+        let _ = std::fs::create_dir_all(&logs_dir);
+        let boot_log = logs_dir.join("daemon_boot.log");
+
+        for (exe, args) in find_valid_daemon_candidates() {
+            if !validate_daemon_candidate(&exe) {
+                continue;
+            }
+            let stderr_cfg = match std::fs::File::create(&boot_log) {
+                Ok(f) => std::process::Stdio::from(f),
+                Err(_) => std::process::Stdio::null(),
             };
-            if std::process::Command::new(exe)
-                .args(args)
+            if let Ok(mut child) = std::process::Command::new(&exe)
+                .args(&args)
+                .env("CAELUS_DAEMON_QUIET_STDERR", "1")
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
+                .stderr(stderr_cfg)
                 .creation_flags(CREATE_NO_WINDOW)
                 .spawn()
-                .is_ok()
             {
-                break;
+                let pid = child.id();
+                let interp = exe.to_string_lossy().to_string();
+                {
+                    let mut st = boot_state.lock().unwrap();
+                    st.status = "booting".to_string();
+                    st.error = None;
+                    st.pid = Some(pid);
+                    st.interpreter = Some(interp);
+                }
+                let client_ref = Arc::clone(client);
+                let boot_ref = Arc::clone(boot_state);
+                let log_ref = boot_log.clone();
+                std::thread::spawn(move || {
+                    for _ in 0..60 {
+                        if client_ref.probe_pipe_exists() {
+                            let mut st = boot_ref.lock().unwrap();
+                            st.status = "connected".to_string();
+                            st.error = None;
+                            return;
+                        }
+                        if let Ok(Some(exit_status)) = child.try_wait() {
+                            let tail = std::fs::read_to_string(&log_ref)
+                                .ok()
+                                .map(|s| s.lines().rev().take(8).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join(" | "))
+                                .unwrap_or_default();
+                            let mut st = boot_ref.lock().unwrap();
+                            st.status = "boot_error".to_string();
+                            st.error = Some(format!(
+                                "Daemon exited during startup ({}). {}",
+                                exit_status,
+                                if tail.is_empty() { "Check ~/.caelus/logs/caelus.log".to_string() } else { tail }
+                            ));
+                            return;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(250));
+                    }
+                    let mut st = boot_ref.lock().unwrap();
+                    if st.status == "booting" {
+                        st.status = "boot_error".to_string();
+                        st.error = Some("Daemon startup timed out after 15s waiting for Named Pipe.".to_string());
+                    }
+                });
+                return;
             }
         }
+        let mut st = boot_state.lock().unwrap();
+        st.status = "boot_error".to_string();
+        st.error = Some("No valid CAELUS daemon executable or Python environment found.".to_string());
     }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
+#[tauri::command]
+async fn list_task_plans(state: State<'_, AppState>, limit: Option<u32>) -> Result<serde_json::Value, String> {
+    let client = Arc::clone(&state.client);
+    let lim = limit.unwrap_or(50);
+    tauri::async_runtime::spawn_blocking(move || {
+        client.call_rpc_with_timeout(
+            "caelus.list_plans",
+            serde_json::json!({ "limit": lim }),
+            std::time::Duration::from_secs(10),
+        )
+    })
+    .await
+    .map_err(|e| format!("list_task_plans join error: {e}"))?
+}
+
+#[tauri::command]
+async fn create_task_plan(state: State<'_, AppState>, objective: String) -> Result<serde_json::Value, String> {
+    let client = Arc::clone(&state.client);
+    tauri::async_runtime::spawn_blocking(move || {
+        client.call_rpc_with_timeout(
+            "caelus.plan_task",
+            serde_json::json!({ "objective": objective }),
+            std::time::Duration::from_secs(120),
+        )
+    })
+    .await
+    .map_err(|e| format!("create_task_plan join error: {e}"))?
+}
+
+#[tauri::command]
+async fn execute_task_plan(
+    state: State<'_, AppState>,
+    plan_id: String,
+    session_id: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let client = Arc::clone(&state.client);
+    let sid = session_id.unwrap_or_else(|| format!("task:{}", plan_id));
+    tauri::async_runtime::spawn_blocking(move || {
+        client.call_rpc_with_timeout(
+            "caelus.execute_plan",
+            serde_json::json!({ "plan_id": plan_id, "session_id": sid, "approve": true }),
+            std::time::Duration::from_secs(300),
+        )
+    })
+    .await
+    .map_err(|e| format!("execute_task_plan join error: {e}"))?
+}
+
+#[tauri::command]
+async fn cancel_task_plan(state: State<'_, AppState>, plan_id: String) -> Result<serde_json::Value, String> {
+    let client = Arc::clone(&state.client);
+    tauri::async_runtime::spawn_blocking(move || {
+        client.call_rpc_with_timeout(
+            "caelus.cancel_plan",
+            serde_json::json!({ "plan_id": plan_id }),
+            std::time::Duration::from_secs(15),
+        )
+    })
+    .await
+    .map_err(|e| format!("cancel_task_plan join error: {e}"))?
+}
+
+#[tauri::command]
+async fn get_security_telemetry(state: State<'_, AppState>, limit: Option<u32>) -> Result<serde_json::Value, String> {
+    let client = Arc::clone(&state.client);
+    let lim = limit.unwrap_or(30);
+    tauri::async_runtime::spawn_blocking(move || {
+        client.call_rpc_with_timeout(
+            "caelus.get_security_telemetry",
+            serde_json::json!({ "limit": lim }),
+            std::time::Duration::from_secs(10),
+        )
+    })
+    .await
+    .map_err(|e| format!("get_security_telemetry join error: {e}"))?
+}
+
+#[tauri::command]
+async fn query_memory(
+    state: State<'_, AppState>,
+    query: Option<String>,
+    category: Option<String>,
+    limit: Option<u32>,
+) -> Result<serde_json::Value, String> {
+    let client = Arc::clone(&state.client);
+    let q = query.unwrap_or_default();
+    let lim = limit.unwrap_or(20);
+    tauri::async_runtime::spawn_blocking(move || {
+        client.call_rpc_with_timeout(
+            "caelus.query_memory",
+            serde_json::json!({ "query": q, "category": category, "limit": lim }),
+            std::time::Duration::from_secs(15),
+        )
+    })
+    .await
+    .map_err(|e| format!("query_memory join error: {e}"))?
+}
+
+#[tauri::command]
+async fn delete_memory(state: State<'_, AppState>, record_id: String) -> Result<serde_json::Value, String> {
+    let client = Arc::clone(&state.client);
+    tauri::async_runtime::spawn_blocking(move || {
+        client.call_rpc_with_timeout(
+            "caelus.delete_memory",
+            serde_json::json!({ "record_id": record_id }),
+            std::time::Duration::from_secs(15),
+        )
+    })
+    .await
+    .map_err(|e| format!("delete_memory join error: {e}"))?
+}
+
+#[tauri::command]
+async fn export_diagnostics(state: State<'_, AppState>, output_path: Option<String>) -> Result<serde_json::Value, String> {
+    let client = Arc::clone(&state.client);
+    tauri::async_runtime::spawn_blocking(move || {
+        client.call_rpc_with_timeout(
+            "caelus.export_diagnostics",
+            serde_json::json!({ "output_path": output_path }),
+            std::time::Duration::from_secs(30),
+        )
+    })
+    .await
+    .map_err(|e| format!("export_diagnostics join error: {e}"))?
+}
+
+#[tauri::command]
+async fn export_memories(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    let client = Arc::clone(&state.client);
+    tauri::async_runtime::spawn_blocking(move || {
+        client.call_rpc_with_timeout(
+            "caelus.export_memories",
+            serde_json::json!({}),
+            std::time::Duration::from_secs(30),
+        )
+    })
+    .await
+    .map_err(|e| format!("export_memories join error: {e}"))?
+}
+
 pub fn run() {
     let client = Arc::new(CaelusIpcClient::new(None));
-    spawn_daemon_if_absent(&client);
+    let daemon_boot = Arc::new(std::sync::Mutex::new(DaemonBootStatus {
+        status: "booting".to_string(),
+        error: None,
+        pid: None,
+        interpreter: None,
+    }));
+    spawn_daemon_if_absent(&client, &daemon_boot);
     let initial_hotkeys = load_saved_hotkeys();
     let app_state = AppState {
         client,
         hotkeys: std::sync::Mutex::new(initial_hotkeys.clone()),
+        pending_approvals: std::sync::Mutex::new(Vec::new()),
+        daemon_boot,
+        active_sessions: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+        ptt_held: Arc::new(std::sync::atomic::AtomicBool::new(false)),
     };
 
     tauri::Builder::default()
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, shortcut, event| {
+                    let ptt_sc = "ctrl+shift+space".parse::<Shortcut>().ok();
+                    if event.state() == ShortcutState::Released {
+                        if Some(*shortcut) == ptt_sc {
+                            if let Some(st) = app.try_state::<AppState>() {
+                                if st.ptt_held.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                                    let c = Arc::clone(&st.client);
+                                    std::thread::spawn(move || {
+                                        if c.probe_pipe_exists() {
+                                            let _ = c.call_rpc("caelus.voice_ptt_stop", serde_json::json!({}));
+                                        }
+                                    });
+                                    let _ = app.emit("caelus://ptt-released", ());
+                                }
+                            }
+                        }
+                        return;
+                    }
                     if event.state() == ShortcutState::Pressed {
-                        let ptt_sc = "ctrl+shift+space".parse::<Shortcut>().ok();
+                        let abort_sc = "ctrl+alt+escape".parse::<Shortcut>().ok();
                         let cycle_sc = app
                             .try_state::<AppState>()
                             .and_then(|st| st.hotkeys.lock().ok().and_then(|g| g.cycle_hotkey.parse::<Shortcut>().ok()));
 
-                        if Some(*shortcut) == ptt_sc {
-                            let _ = app.emit("caelus://ptt-triggered", ());
+                        if Some(*shortcut) == abort_sc {
+                            signal_hardware_abort_event();
+                            if let Some(ov) = app.get_webview_window("overlay") {
+                                let _ = ov.hide();
+                            }
+                            if let Some(st) = app.try_state::<AppState>() {
+                                if let Ok(mut pending) = st.pending_approvals.lock() {
+                                    pending.clear();
+                                }
+                                let active_sids: Vec<String> = st
+                                    .active_sessions
+                                    .lock()
+                                    .map(|s| s.iter().cloned().collect())
+                                    .unwrap_or_default();
+                                let c = Arc::clone(&st.client);
+                                std::thread::spawn(move || {
+                                    for sid in active_sids {
+                                        let _ = c.cancel_turn(&sid);
+                                    }
+                                    let _ = c.cancel_turn("desktop-client");
+                                    let _ = c.cancel_turn("companion-pill");
+                                    if c.probe_pipe_exists() {
+                                        let _ = c.call_rpc("caelus.voice_stop", serde_json::json!({}));
+                                    }
+                                });
+                            }
+                            let _ = app.emit("caelus://emergency-abort", ());
+                        } else if Some(*shortcut) == ptt_sc {
+                            // Debounce against OS auto-repeat while key is held down
+                            let rising_edge = app
+                                .try_state::<AppState>()
+                                .map(|st| !st.ptt_held.swap(true, std::sync::atomic::Ordering::SeqCst))
+                                .unwrap_or(true);
+                            if rising_edge {
+                                if let Some(st) = app.try_state::<AppState>() {
+                                    let c = Arc::clone(&st.client);
+                                    std::thread::spawn(move || {
+                                        if c.probe_pipe_exists() {
+                                            let _ = c.call_rpc("caelus.voice_ptt_start", serde_json::json!({ "session_id": "voice-ptt" }));
+                                        }
+                                    });
+                                }
+                                let _ = app.emit("caelus://ptt-triggered", ());
+                            }
                         } else if cycle_sc.is_some() && Some(*shortcut) == cycle_sc {
                             let _ = app.emit("caelus://cycle-companion", ());
                         } else if let Some(companion) = app.get_webview_window("companion") {
@@ -614,6 +1703,21 @@ pub fn run() {
                     eprintln!("[CAELUS] PTT shortcut registration notice: {e}");
                 }
             }
+            if let Ok(abort_shortcut) = "ctrl+alt+escape".parse::<Shortcut>() {
+                if let Err(e) = app.global_shortcut().register(abort_shortcut) {
+                    eprintln!("[CAELUS] Emergency UIA abort shortcut registration notice: {e}");
+                }
+            }
+
+            // Apply WDA_EXCLUDEFROMCAPTURE to all CAELUS windows and make overlay click-through
+            for label in ["main", "companion", "overlay"] {
+                if let Some(w) = app.get_webview_window(label) {
+                    apply_capture_exclusion(&w);
+                    if label == "overlay" {
+                        let _ = w.set_ignore_cursor_events(true);
+                    }
+                }
+            }
 
             // Set up System Tray menu
             let chat_item = MenuItem::with_id(app, "open_chat", "Open SATURA Chat", true, None::<&str>)?;
@@ -654,6 +1758,7 @@ pub fn run() {
                             }
                         }
                         "quit" => {
+                            shutdown_daemon_gracefully(app);
                             app.exit(0);
                         }
                         _ => {}
@@ -669,6 +1774,95 @@ pub fn run() {
             // Place companion in center of screen
             if let Some(companion) = app.get_webview_window("companion") {
                 let _ = companion.center();
+            }
+
+            // Forward unsolicited daemon push frames (ApprovalRequest, EventPush) to frontend
+            let app_handle_push = app.handle().clone();
+            if let Some(st) = app.try_state::<AppState>() {
+                st.client.set_push_handler(move |frame| {
+                    if let Ok(json_val) = serde_json::from_slice::<serde_json::Value>(&frame.payload) {
+                        match frame.frame_type {
+                            ipc::FrameType::ApprovalRequest => {
+                                if let Some(st) = app_handle_push.try_state::<AppState>() {
+                                    if let Ok(mut pending) = st.pending_approvals.lock() {
+                                        pending.push(json_val.clone());
+                                    }
+                                }
+                                let app_ui = app_handle_push.clone();
+                                let json_ui = json_val.clone();
+                                let _ = app_handle_push.run_on_main_thread(move || {
+                                    let _ = open_or_focus_main_dashboard(&app_ui);
+                                    let tname = json_ui.get("tool_name").and_then(|v| v.as_str()).unwrap_or("");
+                                    if tname == "uia_click_element" || tname == "uia_type_field" {
+                                        if let Some(args) = json_ui.get("arguments") {
+                                            if let (Some(x), Some(y)) = (
+                                                args.get("x").and_then(|v| v.as_i64()),
+                                                args.get("y").and_then(|v| v.as_i64()),
+                                            ) {
+                                                let mut local_x = x;
+                                                let mut local_y = y;
+                                                if let Some(ov) = app_ui.get_webview_window("overlay") {
+                                                    if let Ok(monitors) = ov.available_monitors() {
+                                                        for m in monitors {
+                                                            let mp = m.position();
+                                                            let ms = m.size();
+                                                            if x >= mp.x as i64
+                                                                && x < (mp.x as i64 + ms.width as i64)
+                                                                && y >= mp.y as i64
+                                                                && y < (mp.y as i64 + ms.height as i64)
+                                                            {
+                                                                let _ = ov.set_position(tauri::Position::Physical(*mp));
+                                                                let _ = ov.set_size(tauri::Size::Physical(*ms));
+                                                                local_x = x - mp.x as i64;
+                                                                local_y = y - mp.y as i64;
+                                                                break;
+                                                            }
+                                                        }
+                                                    }
+                                                    let _ = ov.show();
+                                                }
+                                                let _ = app_ui.emit(
+                                                    "caelus://overlay-annotate",
+                                                    serde_json::json!({
+                                                        "tool": tname,
+                                                        "x": local_x,
+                                                        "y": local_y
+                                                    }),
+                                                );
+                                            }
+                                        }
+                                    }
+                                });
+                                let _ = app_handle_push.emit("caelus://approval-request", json_val);
+                            }
+                            ipc::FrameType::EventPush => {
+                                let ev_name = json_val.get("event").and_then(|v| v.as_str()).unwrap_or("");
+                                if let Some(data) = json_val.get("data") {
+                                    match ev_name {
+                                        "telemetry" => {
+                                            let _ = app_handle_push.emit("caelus://telemetry", data.clone());
+                                        }
+                                        "model_pull_progress" => {
+                                            let _ = app_handle_push.emit("caelus://model-pull-progress", data.clone());
+                                        }
+                                        "quarantine" => {
+                                            let _ = app_handle_push.emit("caelus://quarantine", data.clone());
+                                        }
+                                        "task_event" => {
+                                            let _ = app_handle_push.emit("caelus://task-event", data.clone());
+                                        }
+                                        "voice_state" => {
+                                            let _ = app_handle_push.emit("caelus://voice-state", data.clone());
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                                let _ = app_handle_push.emit("caelus://daemon-event", json_val);
+                            }
+                            _ => {}
+                        }
+                    }
+                });
             }
 
             Ok(())
@@ -702,6 +1896,7 @@ pub fn run() {
         })
         .manage(app_state)
         .invoke_handler(tauri::generate_handler![
+            get_daemon_diagnostics,
             get_daemon_health,
             send_prompt,
             toggle_companion,
@@ -721,7 +1916,37 @@ pub fn run() {
             get_hotkeys,
             set_summon_hotkey,
             set_cycle_hotkey,
+            get_pending_approvals,
             submit_security_approval,
+            cancel_turn,
+            list_workspace_files,
+            list_backups,
+            backup_create,
+            backup_verify,
+            backup_restore,
+            set_quarantine_mode,
+            pick_folder,
+            preview_obsidian_vault,
+            list_obsidian_notes,
+            read_obsidian_note,
+            get_hardware_profile,
+            pull_ollama_model,
+            update_inference_config,
+            set_gateway_policy,
+            set_cloud_provider,
+            set_api_key,
+            test_cloud_provider,
+            get_onboarding_state,
+            complete_onboarding,
+            list_task_plans,
+            create_task_plan,
+            execute_task_plan,
+            cancel_task_plan,
+            get_security_telemetry,
+            query_memory,
+            delete_memory,
+            export_memories,
+            export_diagnostics,
             trigger_ptt,
             exit_application
         ])

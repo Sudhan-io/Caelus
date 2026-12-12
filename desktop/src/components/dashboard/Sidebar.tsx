@@ -4,7 +4,6 @@ import {
   IconOverview,
   IconTerminal,
   IconModels,
-  IconObservatory,
   IconSettings,
   IconResearch,
   IconChevronsLeft,
@@ -15,6 +14,7 @@ export type DashboardRoute =
   | "overview"
   | "conversation"
   | "projects"
+  | "vault"
   | "agents"
   | "tasks"
   | "memory"
@@ -32,11 +32,11 @@ interface RouteItem {
 }
 
 const ROUTES: RouteItem[] = [
-  { id: "overview", label: "Overview", icon: <IconOverview size={16} /> },
+  { id: "overview", label: "Home", icon: <IconOverview size={16} /> },
   { id: "conversation", label: "Chat", icon: <IconTerminal size={16} /> },
-  { id: "models", label: "Local Models", icon: <IconModels size={16} /> },
-  { id: "guide", label: "Guide", icon: <IconResearch size={16} /> },
-  { id: "observatory", label: "Observatory", icon: <IconObservatory size={16} /> },
+  { id: "projects", label: "Workspace", icon: <IconResearch size={16} /> },
+  { id: "vault", label: "Vault", icon: <IconOverview size={16} /> },
+  { id: "models", label: "Models", icon: <IconModels size={16} /> },
   { id: "settings", label: "Settings", icon: <IconSettings size={16} /> },
 ];
 
@@ -81,6 +81,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </button>
         ))}
       </nav>
+
+      <div className="sidebar-footer-links">
+        <button
+          className={`nav-item-btn nav-item-subtle ${activeRoute === "guide" ? "active" : ""}`}
+          onClick={() => onRouteChange("guide")}
+          title="Help & Guide"
+        >
+          <span className="nav-glyph"><IconResearch size={15} /></span>
+          {!collapsed && <span className="nav-label">Help &amp; Guide</span>}
+        </button>
+      </div>
     </aside>
   );
 };

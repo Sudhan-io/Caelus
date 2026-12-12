@@ -29,9 +29,10 @@ def get_resource_path(relative_path: Union[str, Path]) -> Path:
 
 class SpeechConfig(BaseModel):
     """Configuration for local speech recognition, synthesis, and VAD."""
-    stt_model_size: str = Field(default="large-v3-turbo", description="Whisper model size/variant")
+    stt_model_size: str = Field(default="base.en", description="Whisper model size/variant")
     stt_cpu_threads: int = Field(default=4, description="Number of CPU threads dedicated to STT decoding")
     stt_p_cores: list[int] = Field(default_factory=lambda: [0, 1, 2, 3], description="Intel physical P-Core affinity list")
+    vad_model_path: Optional[str] = Field(default=None, description="Optional path to Silero VAD ONNX model")
     vad_trailing_silence_ms: int = Field(default=400, description="Milliseconds of trailing silence to finalize recording")
     pre_speech_buffer_ms: int = Field(default=200, description="Milliseconds of audio pre-buffering to prevent clipped starts")
     custom_lexicon_path: str = Field(default="data/lexicon.json", description="Path to custom vocabulary and domain terminology file")
@@ -121,6 +122,7 @@ class InferenceConfig(BaseModel):
     """Configuration for local Ollama inference optimization parameters."""
     num_ctx: int = Field(default=4096, description="Context window size allocated in VRAM")
     temperature: float = Field(default=0.7, description="Generation sampling temperature")
+    max_tokens: Optional[int] = Field(default=None, description="Optional max output tokens limit per turn")
     flash_attention: bool = Field(default=False, description="Enable Flash Attention in Ollama backend if supported")
     cache_type_k: str = Field(default="f16", description="KV cache key quantization type (e.g. f16, q8_0, q4_0)")
     cache_type_v: str = Field(default="f16", description="KV cache value quantization type (e.g. f16, q8_0, q4_0)")
@@ -222,13 +224,49 @@ class CompanionConfig(BaseModel):
     )
 
 
+def _default_workspace_root() -> Path:
+    """Uses ~/Documents when running packaged desktop binary so CWD never traps files in Program Files."""
+    if getattr(sys, "frozen", False):
+        docs = Path.home() / "Documents"
+        return docs if docs.exists() else Path.home()
+    return Path.cwd()
+
+
 class CaelusConfig(BaseModel):
     """Global CAELUS assistant settings."""
     local_model: str = Field(default="llama3.2:3b", description="Primary local Ollama model")
-    fallback_model: str = Field(default="google/gemini-2.5-flash", description="Cloud OpenRouter fallback model")
+    vision_model: Optional[str] = Field(default=None, description="Optional dedicated local Ollama vision model")
+    fallback_model: str = Field(default="google/gemini-2.5-flash", description="Cloud fallback model for active provider")
+    cloud_provider: str = Field(default="openrouter", description="Active cloud provider: openrouter, gemini, nvidia, or freellmapi")
+    cloud_models: dict[str, str] = Field(
+        default_factory=lambda: {
+            "openrouter": "google/gemini-2.5-flash",
+            "gemini": "gemini-2.5-flash",
+            "nvidia": "meta/llama-3.1-70b-instruct",
+            "freellmapi": "auto",
+        },
+        description="Per-provider default model identifiers",
+    )
+    freellmapi_base_url: str = Field(default="http://localhost:3001/v1", description="OpenAI-compatible base URL for FreeLLMAPI")
+    gateway_policy: str = Field(default="local_only", description="Persisted routing policy (local_only, auto_fallback, cloud_only)")
     ollama_url: str = Field(default="http://localhost:11434", description="Base URL for local Ollama instance")
-    timeout_seconds: int = Field(default=30, description="HTTP request timeout in seconds")
-    workspace_root: Path = Field(default_factory=Path.cwd, description="Default root directory for workspace file tasks")
+    timeout_seconds: int = Field(default=120, description="HTTP request timeout in seconds")
+    vision_timeout_seconds: int = Field(default=90, description="HTTP request timeout for vision/VLM turns")
+    allow_cloud_vision: bool = Field(default=False, description="Explicit consent to upload screenshots to cloud VLM")
+    user_name: str = Field(default="", description="Preferred display name set during first-run onboarding")
+    onboarding_completed: bool = Field(default=False, description="Whether first-run setup wizard has been completed")
+    terms_version: Optional[str] = Field(default=None, description="Version string of accepted Terms & Privacy notice")
+    terms_accepted_at: Optional[str] = Field(default=None, description="UTC ISO timestamp of Terms acceptance")
+    enable_tools_in_chat: bool = Field(default=True, description="Allow authorized tool calling inside chat turns")
+    http_fetch_allowed_domains: Optional[list[str]] = Field(
+        default=None,
+        description="Optional domain allowlist for http_fetch (None=unrestricted public hosts, []=deny all)",
+    )
+    http_fetch_require_per_host_approval: bool = Field(
+        default=True,
+        description="Scope http_fetch allow_session grants per normalized target host and block cross-host redirects",
+    )
+    workspace_root: Path = Field(default_factory=_default_workspace_root, description="Default root directory for workspace file tasks")
     data_dir: Path = Field(default_factory=lambda: Path.home() / ".caelus", description="User data directory")
     speech: SpeechConfig = Field(default_factory=SpeechConfig, description="Speech subsystem configuration")
     memory: MemoryConfig = Field(default_factory=MemoryConfig, description="Persistent hybrid memory configuration")
@@ -301,6 +339,11 @@ def setup_logging(
     target_dir.mkdir(parents=True, exist_ok=True)
     log_file = (target_dir / cfg.log_filename).resolve()
 
+    if filter_instance is None:
+        from caelus.security.log_scrubber import LogSecretScrubber
+
+        filter_instance = LogSecretScrubber()
+
     root_logger = logging.getLogger()
     resolved_level = getattr(logging, (level or cfg.level).upper(), logging.INFO)
     root_logger.setLevel(resolved_level)
@@ -326,7 +369,7 @@ def setup_logging(
             file_handler.addFilter(filter_instance)
         root_logger.addHandler(file_handler)
 
-    if cfg.console_logging:
+    if cfg.console_logging and os.environ.get("CAELUS_DAEMON_QUIET_STDERR") != "1":
         has_stream = any(
             isinstance(h, logging.StreamHandler) and not isinstance(h, RotatingFileHandler)
             for h in root_logger.handlers

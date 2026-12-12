@@ -8,7 +8,10 @@ import math
 import threading
 import weakref
 from typing import AsyncIterator, List, Optional
-import numpy as np
+try:
+    import numpy as np
+except ImportError:
+    np = None  # type: ignore[assignment]
 from caelus.protocols import AudioCapture, AudioDeviceError
 from caelus.speech.vad import VoiceActivityDetector, VADState
 

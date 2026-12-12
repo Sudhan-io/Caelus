@@ -2,7 +2,7 @@
 
 import time
 from enum import Enum
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional, Union
 from pydantic import BaseModel, Field
 
 
@@ -92,7 +92,7 @@ class ToolCall(BaseModel):
 class ChatMessage(BaseModel):
     """Structured message in a conversation turn."""
     role: Role
-    content: Optional[str] = None
+    content: Optional[Union[str, List[Dict[str, Any]]]] = None
     name: Optional[str] = None
     tool_calls: Optional[List[ToolCall]] = None
     tool_call_id: Optional[str] = None
@@ -109,6 +109,45 @@ class ChatMessage(BaseModel):
         if self.tool_call_id is not None:
             data["tool_call_id"] = self.tool_call_id
         return data
+
+
+def extract_text_from_content(content: Optional[Union[str, List[Dict[str, Any]]]]) -> str:
+    """Safely extracts plain text from string or multimodal block-list ChatMessage content."""
+    if content is None:
+        return ""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: List[str] = []
+        for block in content:
+            if isinstance(block, dict):
+                btype = block.get("type")
+                if btype == "text" and isinstance(block.get("text"), str):
+                    parts.append(block["text"])
+                elif btype in ("image_url", "image", "input_image"):
+                    parts.append("[Image]")
+            elif isinstance(block, str):
+                parts.append(block)
+        return "\n".join(parts)
+    return str(content)
+
+
+def count_image_blocks(content: Optional[Union[str, List[Dict[str, Any]]]]) -> int:
+    """Counts image blocks inside multimodal ChatMessage content."""
+    if not isinstance(content, list):
+        return 0
+    return sum(
+        1
+        for block in content
+        if isinstance(block, dict) and block.get("type") in ("image_url", "image", "input_image")
+    )
+
+
+def strip_images_from_content(content: Optional[Union[str, List[Dict[str, Any]]]]) -> Optional[str]:
+    """Collapses multimodal content into text with image stubs for SQLite persistence."""
+    if content is None or isinstance(content, str):
+        return content
+    return extract_text_from_content(content)
 
 
 class ToolDefinition(BaseModel):
@@ -144,6 +183,9 @@ class ChatChunk(BaseModel):
     tool_call_delta: Optional[ToolCall] = None
     finish_reason: Optional[str] = None
     reset_turn: bool = False
+    failover_provider: Optional[str] = None
+    usage: Optional[Dict[str, Any]] = None
+    model: Optional[str] = None
 
     @property
     def is_tool_call(self) -> bool:
@@ -171,5 +213,12 @@ class MemoryRecord(BaseModel):
     metadata: Dict[str, Any] = Field(default_factory=dict, description="Arbitrary JSON metadata")
     created_at: float = Field(default_factory=time.time, description="Unix timestamp of record creation")
     score: float = Field(default=0.0, description="Relevance score assigned during retrieval")
+    trust_tier: Literal["local_verified", "web_cited", "untrusted_external"] = Field(
+        default="local_verified",
+        description="Provenance trust tier for context isolation and ranking",
+    )
+    source_url: Optional[str] = Field(default=None, description="Cited source URL when fetched from web")
+    fetched_at: Optional[float] = Field(default=None, description="Unix timestamp of web fetch")
+    content_sha256: Optional[str] = Field(default=None, description="SHA-256 digest of fetched content")
 
 

@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import json
 import logging
+from pathlib import Path
 import sys
 from typing import List, Optional
 from rich.console import Console
@@ -21,8 +22,24 @@ from caelus.gateway.router import ModelGateway, RoutingPolicy
 
 _ORIGINAL_OLLAMA_PROVIDER = OllamaProvider
 _ORIGINAL_MODEL_GATEWAY = ModelGateway
-from caelus.speech.pipeline import VoicePipeline
-from caelus.speech.sentence_splitter import SentenceSplitter
+VoicePipeline = None
+SentenceSplitter = None
+
+
+def _get_voice_pipeline_cls():
+    global VoicePipeline
+    if VoicePipeline is None:
+        from caelus.speech.pipeline import VoicePipeline as _VP
+        VoicePipeline = _VP
+    return VoicePipeline
+
+
+def _get_sentence_splitter_cls():
+    global SentenceSplitter
+    if SentenceSplitter is None:
+        from caelus.speech.sentence_splitter import SentenceSplitter as _SS
+        SentenceSplitter = _SS
+    return SentenceSplitter
 from caelus.security.firewall import ExecutionFirewall
 from caelus.security.approval_manager import ApprovalManager, ApprovalRequest, ApprovalResponse
 from caelus.security.audit import AuditLogger
@@ -66,7 +83,14 @@ def create_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--version", action="version", version=f"Caelus v{__version__}")
     parser.add_argument("--model", type=str, default=None, help="Local Ollama model name")
-    parser.add_argument("--fallback", type=str, default=None, help="Cloud OpenRouter fallback model name")
+    parser.add_argument("--fallback", type=str, default=None, help="Cloud fallback model name")
+    parser.add_argument(
+        "--provider",
+        type=str,
+        default=None,
+        choices=["openrouter", "gemini", "nvidia", "freellmapi"],
+        help="Cloud provider preset (openrouter, gemini, nvidia, freellmapi)",
+    )
 
     routing_group = parser.add_mutually_exclusive_group()
     routing_group.add_argument(
@@ -135,6 +159,9 @@ class CaelusREPL:
         client: Optional[NamedPipeClient] = None,
         policy: Optional[RoutingPolicy] = None,
         allow_cloud_fallback: bool = False,
+        local_model: Optional[str] = None,
+        fallback_model: Optional[str] = None,
+        cloud_provider: Optional[str] = None,
     ):
         self.gateway = gateway
         self.console = console or Console()
@@ -143,6 +170,9 @@ class CaelusREPL:
         self.client = client
         self.policy = policy
         self.allow_cloud_fallback = allow_cloud_fallback
+        self.local_model = local_model
+        self.fallback_model = fallback_model
+        self.cloud_provider = cloud_provider
         self.retriever = retriever
         self.memory_store = memory_store or (getattr(retriever, "store", None))
         self.task_storage = task_storage
@@ -150,6 +180,7 @@ class CaelusREPL:
             approval_manager=ApprovalManager(),
             memory_store=self.memory_store,
             retriever=self.retriever,
+            config=get_config(),
         )
         try:
             if getattr(self.firewall, "memory_store", None) is None and self.memory_store is not None:
@@ -160,7 +191,7 @@ class CaelusREPL:
             pass
         self.compactor = compactor
         self.voice_pipeline = (
-            VoicePipeline(
+            _get_voice_pipeline_cls()(
                 gateway=self.gateway,
                 retriever=self.retriever,
                 compactor=self.compactor,
@@ -179,7 +210,8 @@ class CaelusREPL:
             else None
         )
         self.history: List[ChatMessage] = []
-        if self.memory_store:
+        is_quarantined = bool(getattr(self.firewall, "quarantine_mode", False))
+        if self.memory_store and not is_quarantined:
             try:
                 saved = self.memory_store._sync_load_session(self.session_id)
                 if saved:
@@ -205,10 +237,15 @@ class CaelusREPL:
                     reason="Non-interactive terminal: approval unavailable",
                 )
 
+            from rich.markup import escape as rich_escape
+            from caelus.security.audit_ledger import sanitize_audit_arguments
+            from caelus.security.log_scrubber import scrub_secrets_from_string
+            safe_args = sanitize_audit_arguments(req.arguments or {}, tool_name=req.tool_name)
+            safe_reason = scrub_secrets_from_string(str(req.reason))
             self.console.print(Panel(
-                f"[bold yellow]⚠️ High-Risk Action Requested:[/bold yellow] [cyan]{req.tool_name}[/cyan]\n"
-                f"[dim]Reason: {req.reason}[/dim]\n"
-                f"Arguments:\n[dim]{json.dumps(req.arguments, indent=2)}[/dim]",
+                f"[bold yellow]⚠️ High-Risk Action Requested:[/bold yellow] [cyan]{rich_escape(str(req.tool_name))}[/cyan]\n"
+                f"[dim]Reason: {rich_escape(safe_reason)}[/dim]\n"
+                f"Arguments:\n[dim]{rich_escape(json.dumps(safe_args, indent=2))}[/dim]",
                 title="[bold red]Security Approval Required[/bold red]",
                 border_style="red",
             ))
@@ -272,17 +309,49 @@ class CaelusREPL:
         if self.firewall and self.firewall.approval_manager:
             self.firewall.approval_manager.register_handler(cli_approval_handler)
 
+    def _read_runtime_status(self) -> dict:
+        """Resolves model/policy metadata safely across standalone (gateway) and IPC client modes."""
+        cfg = get_config()
+        if self.gateway is not None:
+            cloud_prov = getattr(self.gateway.openrouter, "provider_id", getattr(cfg, "cloud_provider", "openrouter"))
+            return {
+                "local_model": self.local_model or self.gateway.ollama.model,
+                "fallback_model": self.fallback_model or self.gateway.openrouter.model,
+                "cloud_provider": self.cloud_provider or cloud_prov,
+                "policy": self.gateway.policy.value,
+                "ollama_url": self.gateway.ollama.base_url,
+            }
+        health: dict = {}
+        if self.client is not None:
+            try:
+                health = self.client.health_check() or {}
+            except Exception:
+                health = {}
+        eff_policy = (
+            self.policy.value
+            if self.policy is not None
+            else str(health.get("gateway_policy") or getattr(cfg, "gateway_policy", "local_only"))
+        )
+        return {
+            "local_model": self.local_model or str(health.get("local_model") or cfg.local_model),
+            "fallback_model": self.fallback_model or str(health.get("fallback_model") or cfg.fallback_model),
+            "cloud_provider": self.cloud_provider or str(health.get("cloud_provider") or getattr(cfg, "cloud_provider", "openrouter")),
+            "policy": eff_policy,
+            "ollama_url": cfg.ollama_url,
+        }
+
     def print_welcome(self):
+        info = self._read_runtime_status()
         banner = Text()
         banner.append("CAELUS ", style="bold cyan")
         banner.append(f"v{__version__} — Personal AI Desktop Assistant\n", style="bold white")
-        banner.append(f"• Local Model:    {self.gateway.ollama.model}\n", style="dim")
-        banner.append(f"• Fallback Model: {self.gateway.openrouter.model}\n", style="dim")
-        banner.append(f"• Routing Policy: {self.gateway.policy.value}\n", style="dim")
-        if self.gateway.policy == RoutingPolicy.AUTO_FALLBACK:
-            banner.append("  ⚠️ Cloud fallback authorized: queries may reach OpenRouter if local inference fails.\n", style="bold yellow")
+        banner.append(f"• Local Model:    {info['local_model']}\n", style="dim")
+        banner.append(f"• Cloud Provider: {info['cloud_provider']} ({info['fallback_model']})\n", style="dim")
+        banner.append(f"• Routing Policy: {info['policy']}\n", style="dim")
+        if info["policy"] == RoutingPolicy.AUTO_FALLBACK.value:
+            banner.append("  ⚠️ Cloud fallback authorized: queries may reach configured cloud provider if local inference fails.\n", style="bold yellow")
         banner.append(f"• Voice Spoken:   {'Enabled' if self.voice_mode else 'Disabled'}\n", style="dim")
-        banner.append("Commands: /plan <objective>, /listen, /voice, /status, /policy, /model <name>, /clear, /exit", style="italic blue")
+        banner.append("Commands: /plan <objective>, /listen, /voice, /status, /policy, /model <name>, /provider <name>, /key <prov> <key>, /clear, /exit", style="italic blue")
         self.console.print(Panel(banner, border_style="cyan", title="[bold]Welcome[/bold]"))
 
     async def execute_turn(self, user_input: str):
@@ -291,17 +360,33 @@ class CaelusREPL:
 
         if self.client:
             try:
-                policy_val = self.policy.value if self.policy else "local_only"
-                for delta in self.client.stream_turn(
-                    prompt=user_input,
-                    session_id=self.session_id,
-                    routing_policy=policy_val,
-                    allow_cloud_fallback=self.allow_cloud_fallback,
-                ):
+                stream_kw: dict = {
+                    "prompt": user_input,
+                    "session_id": self.session_id,
+                    "routing_policy": self.policy.value if self.policy is not None else None,
+                    "allow_cloud_fallback": self.allow_cloud_fallback,
+                }
+                if self.local_model is not None:
+                    stream_kw["model"] = self.local_model
+                if self.fallback_model is not None:
+                    stream_kw["fallback_model"] = self.fallback_model
+                if self.cloud_provider is not None:
+                    stream_kw["cloud_provider"] = self.cloud_provider
+
+                spoken_parts: list[str] = []
+                for delta in self.client.stream_turn(**stream_kw):
                     self.console.print(delta, end="", highlight=False)
+                    if self.voice_mode and delta:
+                        spoken_parts.append(delta)
                 self.console.print()
+                if self.voice_mode and spoken_parts:
+                    self._speak_ipc_reply("".join(spoken_parts))
                 return
             except KeyboardInterrupt:
+                try:
+                    self.client.cancel_turn(self.session_id)
+                except Exception:
+                    pass
                 self.console.print("\n[yellow][Interrupted by user][/yellow]")
                 return
             except Exception as e:
@@ -322,9 +407,10 @@ class CaelusREPL:
                 return
 
         try:
-            # 1. Retrieve relevant memories via HybridRetriever
+            # 1. Retrieve relevant memories via HybridRetriever (blocked in Quarantine Mode)
+            is_quarantined = bool(getattr(self.firewall, "quarantine_mode", False))
             memories = []
-            if self.retriever:
+            if self.retriever and not is_quarantined:
                 try:
                     import inspect
                     if hasattr(self.retriever, "retrieve"):
@@ -372,7 +458,7 @@ class CaelusREPL:
             self.orchestrator.firewall = self.firewall
             self.orchestrator.compactor = self.compactor
 
-            splitter = SentenceSplitter(min_clause_words=4) if (self.voice_mode and self.voice_pipeline) else None
+            splitter = _get_sentence_splitter_cls()(min_clause_words=4) if (self.voice_mode and self.voice_pipeline) else None
 
             async for event in self.orchestrator.run_turn(self.history):
                 if isinstance(event, TurnReset):
@@ -382,7 +468,7 @@ class CaelusREPL:
                         except Exception:
                             pass
                     if splitter:
-                        splitter = SentenceSplitter(min_clause_words=4)
+                        splitter = _get_sentence_splitter_cls()(min_clause_words=4)
                 elif isinstance(event, TokenChunk):
                     self.console.print(event.text, end="", highlight=False)
                     if self.voice_mode and self.voice_pipeline and splitter and hasattr(self.voice_pipeline, "tts"):
@@ -415,7 +501,7 @@ class CaelusREPL:
                         pass
                 await self.voice_pipeline.wait_for_playback()
 
-            if self.memory_store:
+            if self.memory_store and not bool(getattr(self.firewall, "quarantine_mode", False)):
                 try:
                     await self.memory_store.save_session(self.session_id, self.history)
                 except Exception:
@@ -443,10 +529,48 @@ class CaelusREPL:
         except Exception as e:
             self.console.print(f"\n[bold red]Unexpected Error:[/bold red] {e}")
 
+    def _speak_ipc_reply(self, text: str) -> None:
+        """Speaks text output cleanly via daemon RPC or local TTS fallback without crashing CLI."""
+        clean = (text or "").strip()
+        if not clean:
+            return
+        if self.client is not None:
+            try:
+                self.client.call("caelus.voice_speak", {"text": clean})
+                return
+            except Exception:
+                pass
+        try:
+            from caelus.speech.tts import TextToSpeech
+            tts = TextToSpeech()
+            async def _speak_local():
+                async for _ in tts.synthesize_stream(clean):
+                    pass
+            asyncio.run(_speak_local())
+        except Exception as exc:
+            logger.debug("CLI voice playback skipped: %s", exc)
+
     async def execute_voice_listen(self):
         """Listens from microphone and runs full voice turn."""
+        if self.gateway is None:
+            if self.client is not None:
+                try:
+                    res = self.client.call("caelus.voice_listen_once", {"session_id": self.session_id}, timeout=45.0)
+                    transcribed = str((res or {}).get("transcript") or "").strip()
+                    if not transcribed:
+                        self.console.print("[dim][No speech detected][/dim]")
+                        return
+                    self.console.print(f"[bold cyan]You (Spoken):[/bold cyan] {transcribed}")
+                    await self.execute_turn(transcribed)
+                    return
+                except Exception as exc:
+                    self.console.print(f"[yellow]Voice capture via daemon unavailable ({exc}). Run with `--standalone` after installing speech extras, or configure in Desktop Settings.[/yellow]")
+                    return
+            self.console.print("[yellow]Voice capture requires standalone gateway or running daemon.[/yellow]")
+            return
+
         if not self.voice_pipeline:
-            self.voice_pipeline = VoicePipeline(gateway=self.gateway)
+            self.voice_pipeline = _get_voice_pipeline_cls()(gateway=self.gateway, speech_config=get_config().speech)
 
         self.console.print("\n[bold green][Listening... speak now][/bold green]")
         try:
@@ -474,9 +598,14 @@ class CaelusREPL:
 
         if verb == "/clear":
             self.history.clear()
+            if self.client is not None:
+                try:
+                    self.client.call("caelus.clear_session", {"session_id": self.session_id})
+                except Exception:
+                    pass
             if getattr(self, "retriever", None) and hasattr(self.retriever, "reset_session_dedup"):
                 self.retriever.reset_session_dedup(self.session_id)
-            if self.memory_store:
+            if self.memory_store and not bool(getattr(self.firewall, "quarantine_mode", False)):
                 try:
                     self.memory_store._sync_clear_session(self.session_id)
                 except Exception:
@@ -486,49 +615,119 @@ class CaelusREPL:
 
         if verb == "/voice":
             self.voice_mode = not self.voice_mode
-            if self.voice_mode and not self.voice_pipeline:
-                self.voice_pipeline = VoicePipeline(gateway=self.gateway)
+            if self.voice_mode and self.gateway is not None and not self.voice_pipeline:
+                try:
+                    self.voice_pipeline = _get_voice_pipeline_cls()(gateway=self.gateway, speech_config=get_config().speech)
+                except Exception as exc:
+                    self.console.print(f"[yellow]Voice pipeline initialization warning: {exc}[/yellow]")
             self.console.print(f"[green]Voice spoken response: {'Enabled' if self.voice_mode else 'Disabled'}[/green]")
             return False
 
         if verb == "/status":
+            info = self._read_runtime_status()
+            keys_summary = ", ".join(
+                f"{p}={'Yes' if get_api_key(p) else 'No'}"
+                for p in ("openrouter", "gemini", "nvidia", "freellmapi")
+            )
             status_text = (
                 f"[bold]Active Configuration:[/bold]\n"
-                f"• Policy:        {self.gateway.policy.value}\n"
-                f"• Ollama Model:  {self.gateway.ollama.model} ({self.gateway.ollama.base_url})\n"
-                f"• Cloud Model:   {self.gateway.openrouter.model}\n"
-                f"• Voice Mode:    {'Enabled' if self.voice_mode else 'Disabled'}\n"
-                f"• Turns in Mem:  {len(self.history)}\n"
-                f"• Cloud Key Set: {'Yes' if get_api_key('openrouter') else 'No'}"
+                f"• Mode:           {'IPC Daemon' if self.client and not self.gateway else 'Standalone'}\n"
+                f"• Policy:         {info['policy']}\n"
+                f"• Ollama Model:   {info['local_model']} ({info['ollama_url']})\n"
+                f"• Cloud Provider: {info['cloud_provider']} ({info['fallback_model']})\n"
+                f"• Voice Mode:     {'Enabled' if self.voice_mode else 'Disabled'}\n"
+                f"• Turns in Mem:   {len(self.history)}\n"
+                f"• Cloud Keys:     {keys_summary}"
             )
             self.console.print(Panel(status_text, border_style="blue", title="Status"))
             return False
 
         if verb == "/model" and len(parts) > 1:
             new_model = parts[1]
-            self.gateway.ollama.model = new_model
+            self.local_model = new_model
+            if self.client is not None:
+                try:
+                    res = self.client.call("caelus.set_model", {"model": new_model})
+                    active = (res or {}).get("active_model", new_model)
+                    self.console.print(f"[green]Daemon local model updated to: {active}[/green]")
+                    return False
+                except Exception as exc:
+                    self.console.print(f"[red]Failed updating daemon model: {exc}[/red]")
+                    return False
+            if self.gateway is not None:
+                self.gateway.ollama.model = new_model
             self.console.print(f"[green]Local model updated to: {new_model}[/green]")
             return False
 
-        if verb == "/key" and len(parts) > 2:
-            service = parts[1]
-            token = parts[2]
+        if verb == "/provider" and len(parts) > 1:
+            prov = parts[1].lower()
+            mod_arg = parts[2] if len(parts) > 2 else None
+            self.cloud_provider = prov
+            if mod_arg:
+                self.fallback_model = mod_arg
+            if self.client is not None:
+                try:
+                    res = self.client.call("caelus.set_cloud_provider", {"provider": prov, "model": mod_arg})
+                    self.console.print(f"[green]Cloud provider updated to: {res}[/green]")
+                    return False
+                except Exception as exc:
+                    self.console.print(f"[red]Failed updating cloud provider: {exc}[/red]")
+                    return False
+            if self.gateway is not None and hasattr(self.gateway, "reload_cloud_provider"):
+                cfg = CaelusConfig.load_from_file()
+                cfg.cloud_provider = prov  # type: ignore[assignment]
+                if mod_arg:
+                    cfg.cloud_models[prov] = mod_arg
+                self.gateway.reload_cloud_provider(cfg)
+            self.console.print(f"[green]Cloud provider preference set to: {prov}[/green]")
+            return False
+
+        if verb == "/key" and len(parts) >= 2:
+            service = parts[1].lower()
+            if len(parts) > 2:
+                token = parts[2]
+            else:
+                import getpass
+                token = getpass.getpass(f"Enter API key for {service}: ")
+            if self.client is not None:
+                try:
+                    res = self.client.call("caelus.set_api_key", {"provider": service, "api_key": token})
+                    self.console.print(f"[green]Credential status for '{service}': {res}[/green]")
+                    return False
+                except Exception as exc:
+                    self.console.print(f"[red]Failed updating API key: {exc}[/red]")
+                    return False
             set_api_key(service, token)
+            if self.gateway is not None and hasattr(self.gateway, "reload_cloud_provider"):
+                cfg = CaelusConfig.load_from_file()
+                if self.cloud_provider:
+                    cfg.cloud_provider = self.cloud_provider  # type: ignore[assignment]
+                self.gateway.reload_cloud_provider(cfg)
             self.console.print(f"[green]Stored key for '{service}' securely in Windows Credential Manager.[/green]")
             return False
 
         if verb == "/policy" and len(parts) > 1:
             val = parts[1].lower()
             if val in ("local", "local_only"):
-                self.gateway.policy = RoutingPolicy.LOCAL_ONLY
+                next_pol = RoutingPolicy.LOCAL_ONLY
             elif val in ("cloud", "cloud_only"):
-                self.gateway.policy = RoutingPolicy.CLOUD_ONLY
+                next_pol = RoutingPolicy.CLOUD_ONLY
             elif val in ("auto", "auto_fallback"):
-                self.gateway.policy = RoutingPolicy.AUTO_FALLBACK
+                next_pol = RoutingPolicy.AUTO_FALLBACK
             else:
                 self.console.print("[red]Unknown policy. Options: local, cloud, auto[/red]")
                 return False
-            self.console.print(f"[green]Policy switched to: {self.gateway.policy.value}[/green]")
+            self.policy = next_pol
+            self.allow_cloud_fallback = next_pol == RoutingPolicy.AUTO_FALLBACK
+            if self.gateway is not None:
+                self.gateway.policy = next_pol
+            if self.client is not None:
+                try:
+                    self.client.call("caelus.set_policy", {"policy": next_pol.value})
+                except Exception as exc:
+                    self.console.print(f"[red]Failed updating daemon policy: {exc}[/red]")
+                    return False
+            self.console.print(f"[green]Policy switched to: {next_pol.value}[/green]")
             return False
 
         if verb == "/plan":
@@ -565,9 +764,25 @@ class CaelusREPL:
             self.console.print("[yellow]Usage: /plan <objective>[/yellow]")
             return None
 
+        if self.gateway is None:
+            if self.client is not None:
+                self.console.print(f"\n[dim cyan]🧠 Requesting daemon task plan for: '{objective}'...[/dim cyan]")
+                try:
+                    plan_res = self.client.call("caelus.plan_task", {"objective": objective}, timeout=120.0)
+                    self.console.print(Panel(json.dumps(plan_res, indent=2), border_style="cyan", title="Task Plan"))
+                except Exception as exc:
+                    self.console.print(
+                        f"[yellow]Daemon task planning RPC unavailable ({exc}). "
+                        "Use `--standalone` or upgrade daemon to Phase 9 Task DAG RPCs.[/yellow]"
+                    )
+                return None
+            self.console.print("[red]No gateway or IPC daemon available for planning.[/red]")
+            return None
+
         self.console.print(f"\n[dim cyan]🧠 Planning objective: '{objective}'...[/dim cyan]")
 
-        planner = TaskPlanner(gateway=self.gateway, firewall=self.firewall, retriever=self.retriever)
+        is_quarantined = bool(getattr(self.firewall, "quarantine_mode", False))
+        planner = TaskPlanner(gateway=self.gateway, firewall=self.firewall, retriever=None if is_quarantined else self.retriever)
         ui_bridge = TaskUIBridge(console=self.console)
         task_storage = self.task_storage or TaskStorage()
         own_storage = self.task_storage is None
@@ -603,7 +818,7 @@ class CaelusREPL:
                 firewall=self.firewall,
                 approval_manager=self.firewall.approval_manager if self.firewall else None,
                 workspace_root=getattr(self.firewall, "workspace_root", None),
-                memory_store=self.memory_store,
+                memory_store=None if is_quarantined else self.memory_store,
                 embedding_engine=getattr(self, "embedding_engine", None) or (getattr(self.retriever, "embedding_engine", None) if self.retriever else None),
             )
             async for event in executor.run_plan(plan, on_event=ui_bridge.handle_event):
@@ -711,6 +926,7 @@ async def async_main(args: Optional[argparse.Namespace] = None):
         or getattr(OllamaProvider, "_mock_return_value", None) is not None
     )
 
+    explicit_policy = any(getattr(args, f, False) for f in ("offline", "cloud", "allow_cloud_fallback"))
     if not getattr(args, "standalone", False) and not is_legacy_mock_test:
         # Pure IPC connection to shared background daemon: No in-process fallback
         client = NamedPipeClient(timeout=1.5)
@@ -733,20 +949,37 @@ async def async_main(args: Optional[argparse.Namespace] = None):
                         console=console,
                         voice_mode=args.voice,
                         client=client,
-                        policy=policy,
+                        policy=policy if explicit_policy else None,
                         allow_cloud_fallback=getattr(args, "allow_cloud_fallback", False),
+                        local_model=args.model,
+                        fallback_model=args.fallback,
+                        cloud_provider=getattr(args, "provider", None),
                     )
                     await repl.execute_plan_command(prompt_trimmed)
                     return
 
-                for token in client.stream_turn(
-                    prompt=prompt_trimmed,
-                    session_id="cli-default",
-                    routing_policy=policy.value,
-                    allow_cloud_fallback=getattr(args, "allow_cloud_fallback", False),
-                ):
+                stream_kwargs: dict = {
+                    "prompt": prompt_trimmed,
+                    "session_id": "cli-default",
+                    "routing_policy": policy.value if explicit_policy else None,
+                    "allow_cloud_fallback": getattr(args, "allow_cloud_fallback", False),
+                }
+                if args.model is not None:
+                    stream_kwargs["model"] = args.model
+                if args.fallback is not None:
+                    stream_kwargs["fallback_model"] = args.fallback
+                if getattr(args, "provider", None) is not None:
+                    stream_kwargs["cloud_provider"] = args.provider
+
+                spoken_parts: list[str] = []
+                for token in client.stream_turn(**stream_kwargs):
                     console.print(token, end="", highlight=False)
+                    if args.voice and token:
+                        spoken_parts.append(token)
                 console.print()
+                if args.voice and spoken_parts:
+                    helper_repl = CaelusREPL(console=console, voice_mode=True, client=client)
+                    helper_repl._speak_ipc_reply("".join(spoken_parts))
                 return
 
             # Interactive REPL mode
@@ -754,8 +987,11 @@ async def async_main(args: Optional[argparse.Namespace] = None):
                 console=console,
                 voice_mode=args.voice,
                 client=client,
-                policy=policy,
+                policy=policy if explicit_policy else None,
                 allow_cloud_fallback=getattr(args, "allow_cloud_fallback", False),
+                local_model=args.model,
+                fallback_model=args.fallback,
+                cloud_provider=getattr(args, "provider", None),
             )
             await repl.run()
         except CaelusError as e:
@@ -767,7 +1003,16 @@ async def async_main(args: Optional[argparse.Namespace] = None):
 
     # Legacy in-process path for test harnesses that explicitly monkeypatched internal providers
     ollama = OllamaProvider(base_url=cfg.ollama_url, model=local_model, timeout=float(cfg.timeout_seconds))
-    openrouter = OpenRouterProvider(model=fallback_model, timeout=float(cfg.timeout_seconds))
+    raw_provider = getattr(args, "provider", None) or getattr(cfg, "cloud_provider", "openrouter")
+    eff_provider = raw_provider.lower() if isinstance(raw_provider, str) else "openrouter"
+    if eff_provider == "openrouter":
+        openrouter = OpenRouterProvider(model=fallback_model, timeout=float(cfg.timeout_seconds))
+    else:
+        from caelus.gateway.router import build_cloud_provider_from_config
+        cfg.cloud_provider = eff_provider  # type: ignore[assignment]
+        openrouter = build_cloud_provider_from_config(cfg) or OpenRouterProvider(
+            model=fallback_model, timeout=float(cfg.timeout_seconds)
+        )
 
     gateway = ModelGateway(
         ollama_provider=ollama,
@@ -780,11 +1025,23 @@ async def async_main(args: Optional[argparse.Namespace] = None):
     embedding_engine: Optional[EmbeddingEngine] = None
     retriever: Optional[HybridRetriever] = None
     compactor: Optional[ContextCompactor] = None
+    tombstone_ledger: Optional[Any] = None
+    quarantine_mode = False
 
     try:
         if getattr(cfg, "memory", None):
-            memory_store = SQLiteMemoryStore(config=cfg.memory)
-            compactor = ContextCompactor(store=memory_store, config=cfg.memory)
+            from caelus.memory.tombstones import DeletionTombstoneLedger, TombstoneIntegrityError
+            tomb_path = cfg.data_dir / "security" / "memory_deletions.db"
+            tombstone_ledger = DeletionTombstoneLedger(tomb_path)
+            try:
+                tombstone_ledger.verify_integrity()
+            except TombstoneIntegrityError as tomb_err:
+                quarantine_mode = True
+                Console(stderr=True).print(f"[bold red]Quarantine Mode active (tombstone integrity failure):[/bold red] {tomb_err}")
+            memory_store = SQLiteMemoryStore(config=cfg.memory, tombstone_ledger=tombstone_ledger)
+            if not quarantine_mode:
+                memory_store._sync_reconcile_tombstones()
+            compactor = ContextCompactor(store=None if quarantine_mode else memory_store, config=cfg.memory)
             embedding_engine = EmbeddingEngine(config=cfg.memory)
             retriever = HybridRetriever(
                 store=memory_store,
@@ -792,13 +1049,16 @@ async def async_main(args: Optional[argparse.Namespace] = None):
                 config=cfg.memory,
             )
     except Exception:
-        pass
+        quarantine_mode = True
 
     firewall = ExecutionFirewall(
+        workspace_root=cfg.workspace_root,
         approval_manager=ApprovalManager(),
         memory_store=memory_store,
         retriever=retriever,
+        config=cfg,
     )
+    firewall.quarantine_mode = quarantine_mode
 
     if args.prompt:
         prompt_trimmed = args.prompt.strip()
@@ -879,6 +1139,9 @@ async def async_main(args: Optional[argparse.Namespace] = None):
         compactor=compactor,
         memory_store=memory_store,
         retriever=retriever,
+        local_model=getattr(args, "model", None),
+        fallback_model=getattr(args, "fallback_model", None),
+        cloud_provider=getattr(args, "provider", None),
     )
     await repl.run()
 
@@ -920,10 +1183,18 @@ async def handle_daemon_command(subargs: List[str], console: Optional[Console] =
             client.close()
 
     if action == "start":
+        safe_mode = "--safe-mode" in subargs
+        from caelus.config import get_config, setup_logging
         from caelus.core.service import CaelusCoreService, SingleInstanceError
         from caelus.ipc.server import NamedPipeServer
 
-        service = CaelusCoreService()
+        cfg = get_config()
+        try:
+            setup_logging(getattr(cfg, "logging", None))
+        except Exception as log_err:
+            logger.debug("Daemon logging setup skipped: %s", log_err)
+
+        service = CaelusCoreService(cfg=cfg, safe_mode=safe_mode)
         try:
             await service.start()
         except SingleInstanceError as e:
@@ -947,21 +1218,151 @@ async def handle_daemon_command(subargs: List[str], console: Optional[Console] =
     return 2
 
 
+def _read_passphrase_secure(use_stdin: bool, confirm: bool = False) -> str:
+    if use_stdin:
+        return sys.stdin.readline().rstrip("\r\n")
+    import getpass
+    pp = getpass.getpass("Backup passphrase: ")
+    if confirm:
+        pp2 = getpass.getpass("Confirm passphrase: ")
+        if pp != pp2:
+            raise ValueError("Passphrases do not match.")
+    return pp
+
+
+def handle_backup_command(argv: list[str]) -> int:
+    import argparse
+    import time as _time
+    from caelus.config import get_config
+    from caelus.ipc.client import NamedPipeClient
+    from caelus.memory.backup import create_encrypted_backup, restore_encrypted_backup, verify_backup
+    from caelus.memory.sqlite_store import SQLiteMemoryStore
+    from caelus.memory.tombstones import DeletionTombstoneLedger
+
+    parser = argparse.ArgumentParser(prog="caelus backup", description="Manage encrypted CAELUS backups")
+    sub = parser.add_subparsers(dest="action", required=True)
+    for act in ("create", "verify", "restore"):
+        p = sub.add_parser(act)
+        if act == "create":
+            p.add_argument("--out", default="", help="Destination .cbak file path")
+        else:
+            p.add_argument("path", help="Path to .cbak archive")
+        p.add_argument("--passphrase-stdin", action="store_true", help="Read passphrase from stdin")
+
+    args = parser.parse_args(argv)
+    cfg = get_config()
+    pp = _read_passphrase_secure(args.passphrase_stdin, confirm=(args.action == "create" and not args.passphrase_stdin))
+
+    client = NamedPipeClient()
+    daemon_online = False
+    try:
+        client.connect(timeout=0.5)
+        daemon_online = True
+    except Exception:
+        daemon_online = False
+
+    if daemon_online:
+        try:
+            if args.action == "create":
+                res = client.call("caelus.backup_create", {"passphrase": pp, "dest_path": args.out or None}, timeout=90.0)
+            elif args.action == "verify":
+                res = client.call("caelus.backup_verify", {"backup_path": args.path, "passphrase": pp}, timeout=90.0)
+            else:
+                res = client.call("caelus.backup_restore", {"backup_path": args.path, "passphrase": pp}, timeout=90.0)
+            print(json.dumps(res, indent=2))
+            return 0
+        finally:
+            client.close()
+
+    if args.action == "verify":
+        res = verify_backup(Path(args.path), pp)
+        print(json.dumps(res, indent=2))
+        return 0
+
+    tomb_path = cfg.data_dir / "security" / "memory_deletions.db"
+    ledger = DeletionTombstoneLedger(tomb_path)
+    try:
+        ledger.verify_integrity()
+        tasks_db = cfg.data_dir / "tasks.db"
+        if args.action == "create":
+            dest = Path(args.out) if args.out else (cfg.data_dir / "backups" / f"caelus-backup-{int(_time.time())}.cbak")
+            store = SQLiteMemoryStore(cfg.memory, tombstone_ledger=ledger)
+            try:
+                res = create_encrypted_backup(store, pp, dest, tasks_db_path=tasks_db if tasks_db.exists() else None)
+            finally:
+                store.close()
+        else:
+            res = restore_encrypted_backup(
+                Path(args.path),
+                pp,
+                cfg.memory.resolved_db_path,
+                tombstone_ledger=ledger,
+                tasks_db_path=tasks_db,
+            )
+        print(json.dumps(res, indent=2))
+        return 0
+    finally:
+        ledger.close()
+
+
+def handle_diagnostics_command(argv: list[str]) -> int:
+    import argparse
+    from caelus.config import get_config
+    from caelus.core.service import CaelusCoreService
+    from caelus.ipc.client import NamedPipeClient
+
+    out = Console()
+    parser = argparse.ArgumentParser(prog="caelus diagnostics")
+    sub = parser.add_subparsers(dest="action", required=True)
+    p_exp = sub.add_parser("export", help="Export secret-scrubbed diagnostics bundle")
+    p_exp.add_argument("--out", "-o", default=None, help="Output zip file path")
+    args = parser.parse_args(argv)
+
+    if args.action == "export":
+        client = NamedPipeClient()
+        try:
+            res = client.call("caelus.export_diagnostics", {"output_path": args.out}, timeout=30.0)
+            out.print(f"[green]Diagnostics exported:[/green] {res}")
+            return 0
+        except Exception:
+            cfg = get_config()
+            svc = CaelusCoreService(cfg=cfg, enforce_mutex=False, safe_mode=True)
+            res = svc.export_diagnostics(output_path=args.out)
+            out.print(f"[green]Diagnostics exported (offline):[/green] {res}")
+            return 0
+    return 2
+
+
 def main():
     """Synchronous entrypoint for console script."""
-    if "chat" in sys.argv:
-        sys.argv.remove("chat")
-    if "repl" in sys.argv:
-        sys.argv.remove("repl")
-    if "cli" in sys.argv:
-        sys.argv.remove("cli")
-    if "ask" in sys.argv:
-        idx = sys.argv.index("ask")
-        sys.argv[idx] = "--prompt"
+    if len(sys.argv) > 1:
+        subcmd = sys.argv[1].lower()
+        if subcmd in ("chat", "repl", "cli"):
+            del sys.argv[1]
+        elif subcmd == "ask":
+            sys.argv[1] = "--prompt"
 
     if len(sys.argv) > 1 and sys.argv[1] == "daemon":
         try:
             code = asyncio.run(handle_daemon_command(sys.argv[2:]))
+            if code != 0:
+                sys.exit(code)
+        except KeyboardInterrupt:
+            pass
+        return
+
+    if len(sys.argv) > 1 and sys.argv[1] == "backup":
+        try:
+            code = handle_backup_command(sys.argv[2:])
+            if code != 0:
+                sys.exit(code)
+        except KeyboardInterrupt:
+            pass
+        return
+
+    if len(sys.argv) > 1 and sys.argv[1] == "diagnostics":
+        try:
+            code = handle_diagnostics_command(sys.argv[2:])
             if code != 0:
                 sys.exit(code)
         except KeyboardInterrupt:

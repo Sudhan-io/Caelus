@@ -1,0 +1,423 @@
+"""Shared OpenAI-compatible cloud LLM client supporting OpenRouter, Gemini, NVIDIA NIM, and FreeLLMAPI."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from typing import AsyncIterator, Dict, List, Optional
+import httpx
+
+from caelus.config import get_api_key
+from caelus.protocols import (
+    CaelusError,
+    ModelProvider,
+    ProviderAuthError,
+    ProviderUnavailableError,
+)
+from caelus.types import ChatChunk, ChatMessage, ChatResponse, ToolCall, ToolDefinition
+
+
+@dataclass(frozen=True)
+class CloudProviderSpec:
+    """Preset metadata for supported cloud OpenAI-compatible inference endpoints."""
+
+    provider_id: str
+    display_name: str
+    base_url: str
+    default_model: str
+    keyring_service: str
+    allows_custom_base_url: bool = False
+
+
+CLOUD_PROVIDER_SPECS: Dict[str, CloudProviderSpec] = {
+    "openrouter": CloudProviderSpec(
+        provider_id="openrouter",
+        display_name="OpenRouter",
+        base_url="https://openrouter.ai/api/v1",
+        default_model="google/gemini-2.5-flash",
+        keyring_service="openrouter",
+    ),
+    "gemini": CloudProviderSpec(
+        provider_id="gemini",
+        display_name="Google Gemini",
+        base_url="https://generativelanguage.googleapis.com/v1beta/openai",
+        default_model="gemini-2.5-flash",
+        keyring_service="gemini",
+    ),
+    "nvidia": CloudProviderSpec(
+        provider_id="nvidia",
+        display_name="NVIDIA NIM",
+        base_url="https://integrate.api.nvidia.com/v1",
+        default_model="meta/llama-3.1-70b-instruct",
+        keyring_service="nvidia",
+    ),
+    "freellmapi": CloudProviderSpec(
+        provider_id="freellmapi",
+        display_name="FreeLLMAPI",
+        base_url="http://localhost:3001/v1",
+        default_model="auto",
+        keyring_service="freellmapi",
+        allows_custom_base_url=True,
+    ),
+}
+
+
+def get_cloud_provider_spec(provider_id: str) -> CloudProviderSpec:
+    key = (provider_id or "openrouter").strip().lower()
+    if key not in CLOUD_PROVIDER_SPECS:
+        raise ValueError(f"Unsupported cloud provider '{provider_id}'. Valid options: {', '.join(CLOUD_PROVIDER_SPECS)}")
+    return CLOUD_PROVIDER_SPECS[key]
+
+
+class OpenAICompatibleProvider(ModelProvider):
+    """Streaming and tool-calling client for OpenAI-compatible cloud/router APIs."""
+
+    context_window: int = 128_000
+
+    def __init__(
+        self,
+        provider_id: str = "openrouter",
+        base_url: Optional[str] = None,
+        api_key: Optional[str] = None,
+        model: Optional[str] = None,
+        timeout: float = 60.0,
+        client: Optional[httpx.AsyncClient] = None,
+        context_window: int = 128_000,
+        extra_headers: Optional[Dict[str, str]] = None,
+    ) -> None:
+        spec = CLOUD_PROVIDER_SPECS.get(provider_id.lower())
+        self.provider_id = provider_id.lower()
+        self.display_name = spec.display_name if spec else provider_id.title()
+        self.keyring_service = spec.keyring_service if spec else self.provider_id
+        self.base_url = (base_url or (spec.base_url if spec else "https://openrouter.ai/api/v1")).rstrip("/")
+        self.model = model or (spec.default_model if spec else "google/gemini-2.5-flash")
+        self.api_key = api_key or get_api_key(self.keyring_service)
+        self.timeout = timeout
+        self._client = client
+        self.context_window = context_window
+        self.extra_headers = dict(extra_headers or {})
+
+    def reload_api_key(self) -> Optional[str]:
+        """Refreshes api_key cleanly from environment / Windows Credential Locker."""
+        self.api_key = get_api_key(self.keyring_service)
+        return self.api_key
+
+    def _get_client(self) -> httpx.AsyncClient:
+        if self._client is None or getattr(self._client, "is_closed", False):
+            self._client = httpx.AsyncClient(timeout=self.timeout)
+        return self._client
+
+    async def aclose(self) -> None:
+        if self._client is not None:
+            if hasattr(self._client, "aclose"):
+                await self._client.aclose()
+            self._client = None
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc_val, exc_tb):
+        await self.aclose()
+
+    def _get_headers(self) -> dict:
+        if not self.api_key:
+            raise ProviderAuthError(
+                f"{self.display_name} API key not configured. Set via Onboarding, Models settings, or keyring '{self.keyring_service}'.",
+                provider=self.provider_id,
+            )
+        headers = {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json",
+        }
+        if self.provider_id == "openrouter":
+            headers.setdefault("HTTP-Referer", "https://github.com/caelus-assistant/caelus")
+            headers.setdefault("X-Title", "CAELUS AI Desktop Assistant")
+        headers.update(self.extra_headers)
+        return headers
+
+    def _build_payload(
+        self,
+        messages: List[ChatMessage],
+        tools: Optional[List[ToolDefinition]],
+        temperature: float,
+        max_tokens: Optional[int],
+        stream: bool,
+        model_override: Optional[str] = None,
+    ) -> dict:
+        payload: dict = {
+            "model": model_override or self.model,
+            "messages": [m.to_dict() for m in messages],
+            "temperature": temperature,
+            "stream": stream,
+        }
+        if stream and self.provider_id != "nvidia":
+            payload["stream_options"] = {"include_usage": True}
+        if max_tokens:
+            payload["max_tokens"] = max_tokens
+        if tools:
+            payload["tools"] = [t.to_openai_dict() for t in tools]
+        return payload
+
+    async def stream_chat(
+        self,
+        messages: List[ChatMessage],
+        tools: Optional[List[ToolDefinition]] = None,
+        temperature: float = 0.7,
+        max_tokens: Optional[int] = None,
+        model_override: Optional[str] = None,
+    ) -> AsyncIterator[ChatChunk]:
+        """Streams response tokens and tool call deltas."""
+        headers = self._get_headers()
+        url = f"{self.base_url}/chat/completions"
+        payload = self._build_payload(
+            messages=messages,
+            tools=tools,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            stream=True,
+            model_override=model_override,
+        )
+
+        client = self._get_client()
+        try:
+            async with client.stream("POST", url, headers=headers, json=payload) as response:
+                if response.status_code != 200:
+                    error_text = await response.aread()
+                    decoded = error_text.decode("utf-8", errors="replace")
+                    if response.status_code in (401, 403):
+                        raise ProviderAuthError(
+                            f"{self.display_name} authentication failed (HTTP {response.status_code}). Invalid API key.",
+                            provider=self.provider_id,
+                        )
+                    if response.status_code == 429:
+                        raise ProviderUnavailableError(
+                            f"{self.display_name} rate limit reached (HTTP 429).",
+                            provider=self.provider_id,
+                        )
+                    raise CaelusError(
+                        f"{self.display_name} returned HTTP {response.status_code}: {decoded}"
+                    )
+
+                tool_call_builders: Dict[int, Dict[str, str]] = {}
+                async for line in response.aiter_lines():
+                    line = line.strip()
+                    if not line or not line.startswith("data: "):
+                        continue
+                    data_str = line[6:]
+                    if data_str == "[DONE]":
+                        yield ChatChunk(finish_reason="stop")
+                        break
+                    try:
+                        chunk_json = json.loads(data_str)
+                        if "error" in chunk_json:
+                            err = chunk_json["error"]
+                            is_429 = False
+                            if isinstance(err, dict):
+                                code = err.get("code") or err.get("status")
+                                msg = str(err.get("message", ""))
+                                is_429 = code == 429 or str(code) == "429" or "429" in msg or "rate limit" in msg.lower()
+                            elif isinstance(err, str):
+                                is_429 = "429" in err or "rate limit" in err.lower()
+                            elif err == 429:
+                                is_429 = True
+                            if is_429:
+                                raise ProviderUnavailableError(
+                                    f"{self.display_name} rate limit reached mid-stream (HTTP 429): {err}",
+                                    provider=self.provider_id,
+                                )
+                            raise CaelusError(f"{self.display_name} mid-stream error: {err}")
+
+                        chunk_usage = chunk_json.get("usage") if isinstance(chunk_json.get("usage"), dict) else None
+                        chunk_model = chunk_json.get("model") if isinstance(chunk_json.get("model"), str) else None
+                        choices = chunk_json.get("choices") or []
+                        if not choices:
+                            if chunk_usage is not None:
+                                yield ChatChunk(usage=chunk_usage, model=chunk_model)
+                            continue
+                        choice = choices[0]
+                        delta = choice.get("delta", {}) if isinstance(choice, dict) else {}
+                        finish_reason = choice.get("finish_reason") if isinstance(choice, dict) else None
+
+                        text_delta = delta.get("content") or ""
+                        raw_tcs = delta.get("tool_calls") or []
+                        if raw_tcs:
+                            for idx_tc, raw_tc in enumerate(raw_tcs):
+                                idx = raw_tc.get("index", 0)
+                                if idx not in tool_call_builders:
+                                    tool_call_builders[idx] = {
+                                        "id": raw_tc.get("id") or "",
+                                        "name": "",
+                                        "arguments": "",
+                                    }
+                                elif raw_tc.get("id"):
+                                    tool_call_builders[idx]["id"] = raw_tc["id"]
+                                fn = raw_tc.get("function") or {}
+                                if fn.get("name"):
+                                    tool_call_builders[idx]["name"] = fn["name"]
+                                if fn.get("arguments"):
+                                    tool_call_builders[idx]["arguments"] += fn["arguments"]
+
+                                tc_delta = ToolCall(
+                                    id=tool_call_builders[idx]["id"],
+                                    name=tool_call_builders[idx]["name"],
+                                    arguments=tool_call_builders[idx]["arguments"],
+                                )
+                                yield ChatChunk(
+                                    text_delta=text_delta,
+                                    tool_call_delta=tc_delta,
+                                    finish_reason=finish_reason,
+                                    usage=chunk_usage if idx_tc == len(raw_tcs) - 1 else None,
+                                    model=chunk_model,
+                                )
+                                text_delta = ""
+                        else:
+                            yield ChatChunk(
+                                text_delta=text_delta,
+                                tool_call_delta=None,
+                                finish_reason=finish_reason,
+                                usage=chunk_usage,
+                                model=chunk_model,
+                            )
+                    except json.JSONDecodeError:
+                        continue
+        except (httpx.ConnectError, httpx.TransportError, httpx.ProtocolError, httpx.HTTPError) as e:
+            if isinstance(e, httpx.ConnectError):
+                raise ProviderUnavailableError(
+                    f"{self.display_name} service unreachable (Network disconnected).",
+                    provider=self.provider_id,
+                ) from e
+            if isinstance(e, httpx.TimeoutException):
+                raise ProviderUnavailableError(
+                    f"{self.display_name} request timed out after {self.timeout}s.",
+                    provider=self.provider_id,
+                ) from e
+            raise ProviderUnavailableError(
+                f"{self.display_name} streaming HTTP error: {e}",
+                provider=self.provider_id,
+            ) from e
+
+    async def complete_chat(
+        self,
+        messages: List[ChatMessage],
+        tools: Optional[List[ToolDefinition]] = None,
+        temperature: float = 0.7,
+        max_tokens: Optional[int] = None,
+        model_override: Optional[str] = None,
+    ) -> ChatResponse:
+        """Executes non-streaming completion."""
+        headers = self._get_headers()
+        url = f"{self.base_url}/chat/completions"
+        payload = self._build_payload(
+            messages=messages,
+            tools=tools,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            stream=False,
+            model_override=model_override,
+        )
+
+        client = self._get_client()
+        try:
+            res = await client.post(url, headers=headers, json=payload)
+            if res.status_code != 200:
+                if res.status_code in (401, 403):
+                    raise ProviderAuthError(
+                        f"{self.display_name} authentication failed (HTTP {res.status_code}).",
+                        provider=self.provider_id,
+                    )
+                if res.status_code == 429:
+                    raise ProviderUnavailableError(
+                        f"{self.display_name} rate limit reached (HTTP 429).",
+                        provider=self.provider_id,
+                    )
+                raise CaelusError(f"{self.display_name} error {res.status_code}: {res.text}")
+
+            data = res.json()
+            choice = (data.get("choices") or [{}])[0]
+            msg = choice.get("message", {})
+            tool_calls = None
+            if msg.get("tool_calls"):
+                tool_calls = [
+                    ToolCall(
+                        id=tc.get("id", ""),
+                        name=tc.get("function", {}).get("name", ""),
+                        arguments=tc.get("function", {}).get("arguments", "{}"),
+                    )
+                    for tc in msg["tool_calls"]
+                ]
+            return ChatResponse(
+                content=msg.get("content"),
+                tool_calls=tool_calls,
+                finish_reason=choice.get("finish_reason"),
+                usage=data.get("usage"),
+            )
+        except (httpx.ConnectError, httpx.TransportError, httpx.ProtocolError, httpx.HTTPError) as e:
+            if isinstance(e, httpx.ConnectError):
+                raise ProviderUnavailableError(f"{self.display_name} service unreachable.", provider=self.provider_id) from e
+            if isinstance(e, httpx.TimeoutException):
+                raise ProviderUnavailableError(f"{self.display_name} timed out after {self.timeout}s.", provider=self.provider_id) from e
+            raise ProviderUnavailableError(f"{self.display_name} HTTP error: {e}", provider=self.provider_id) from e
+
+    async def test_connection(self) -> Dict[str, object]:
+        """Tests live authentication & endpoint reachability via GET /models (or minimal completion fallback)."""
+        headers = self._get_headers()
+        models_url = f"{self.base_url}/models"
+        try:
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                resp = await client.get(models_url, headers=headers)
+                if resp.status_code == 200:
+                    data = resp.json()
+                    models = [m.get("id") for m in (data.get("data") or []) if isinstance(m, dict) and m.get("id")]
+                    return {
+                        "status": "online",
+                        "provider": self.provider_id,
+                        "display_name": self.display_name,
+                        "model_count": len(models),
+                        "sample_models": models[:12],
+                    }
+                if resp.status_code in (401, 403):
+                    return {
+                        "status": "offline",
+                        "provider": self.provider_id,
+                        "display_name": self.display_name,
+                        "message": f"Authentication failed (HTTP {resp.status_code}). Check your API key.",
+                    }
+                # Fallback lightweight probe if /models isn't supported (e.g. custom proxy)
+                ping_res = await client.post(
+                    f"{self.base_url}/chat/completions",
+                    headers=headers,
+                    json={
+                        "model": self.model,
+                        "messages": [{"role": "user", "content": "ping"}],
+                        "max_tokens": 1,
+                        "stream": False,
+                    },
+                )
+                if ping_res.status_code == 200:
+                    return {
+                        "status": "online",
+                        "provider": self.provider_id,
+                        "display_name": self.display_name,
+                        "model_count": 1,
+                        "sample_models": [self.model],
+                    }
+                return {
+                    "status": "offline",
+                    "provider": self.provider_id,
+                    "display_name": self.display_name,
+                    "message": f"HTTP {ping_res.status_code}: {ping_res.text[:160]}",
+                }
+        except ProviderAuthError as auth_err:
+            return {
+                "status": "offline",
+                "provider": self.provider_id,
+                "display_name": self.display_name,
+                "message": str(auth_err),
+            }
+        except Exception as exc:
+            return {
+                "status": "offline",
+                "provider": self.provider_id,
+                "display_name": self.display_name,
+                "message": str(exc),
+            }

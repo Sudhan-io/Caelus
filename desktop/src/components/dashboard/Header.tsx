@@ -3,39 +3,59 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { DashboardRoute } from "./Sidebar";
 import { IconSearch } from "../ui/Icons";
 
+export interface TelemetrySnapshot {
+  ttftMs?: number | null;
+  tokensPerSecond?: number | null;
+  totalTokens?: number | null;
+  cacheHitRatio?: number | null;
+}
+
 interface HeaderProps {
   activeRoute: DashboardRoute;
   daemonConnected: boolean;
   gatewayPolicy: string;
+  telemetry?: TelemetrySnapshot | null;
   companionVisible: boolean;
   onToggleCompanion: () => void;
   onOpenCommandPalette: () => void;
   inspectorOpen?: boolean;
   onToggleInspector?: () => void;
+  quarantineMode?: boolean;
+  quarantineReason?: string;
+  quarantineError?: string;
+  quarantineBusy?: boolean;
+  onClearQuarantine?: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
   activeRoute,
   daemonConnected,
   gatewayPolicy,
+  telemetry: _telemetry = null,
   companionVisible,
   onToggleCompanion,
   onOpenCommandPalette,
   inspectorOpen = false,
   onToggleInspector,
+  quarantineMode = false,
+  quarantineReason = "",
+  quarantineError = "",
+  quarantineBusy = false,
+  onClearQuarantine,
 }) => {
   const routeNames: Record<DashboardRoute, string> = {
-    overview: "Overview",
+    overview: "Home",
     conversation: "Chat",
-    projects: "Project Workspaces",
-    agents: "Agent Topology",
-    tasks: "Workflow Ledger",
-    memory: "Memory Atlas",
-    research: "Synthesis Engine",
-    models: "Local Models",
-    integrations: "Tool Bus",
-    observatory: "Observatory",
-    guide: "User Guide",
+    projects: "Workspace",
+    vault: "Obsidian Vault",
+    agents: "Agents",
+    tasks: "Task Planner",
+    memory: "Memory",
+    research: "Research",
+    models: "Models & Cloud",
+    integrations: "Integrations",
+    observatory: "Security",
+    guide: "Help & Guide",
     settings: "Settings",
   };
 
@@ -48,38 +68,37 @@ export const Header: React.FC<HeaderProps> = ({
   };
 
   return (
-    <header className="dashboard-header telemetry-ribbon" data-tauri-drag-region onMouseDown={handleHeaderMouseDown}>
-      {/* Left Cell: Engine Status */}
+    <>
+      <header className="dashboard-header telemetry-ribbon" data-tauri-drag-region onMouseDown={handleHeaderMouseDown}>
+      {/* Left Cell: Brand + Engine Dot */}
       <div className="ribbon-cell header-left" data-tauri-drag-region>
-        <span className={`local-core-tag font-mono ${daemonConnected ? "online" : "offline"}`}>
-          ● {daemonConnected ? "LOCAL CORE" : "QUIESCENT"}
-        </span>
-        <span className="breadcrumb-divider">|</span>
         <span className="app-name-serif">CAELUS</span>
+        <span className="breadcrumb-divider">/</span>
+        <span className="ribbon-session-title">{routeNames[activeRoute]}</span>
       </div>
 
-      {/* Center Cell: Session Title & Palette Trigger */}
+      {/* Center Cell: Minimal Search Trigger */}
       <div className="ribbon-cell header-center" data-tauri-drag-region>
-        <span className="ribbon-session-title">{routeNames[activeRoute]}</span>
-        <button className="search-palette-trigger" onClick={onOpenCommandPalette} title="Command Palette (Ctrl+K)">
+        <button className="search-palette-trigger" onClick={onOpenCommandPalette} title="Search or run command (Ctrl+K)">
           <IconSearch size={12} />
+          <span>Search or ask...</span>
           <kbd className="search-kbd">Ctrl+K</kbd>
         </button>
       </div>
 
-      {/* Right Cell: Policy + Surface Toggles */}
+      {/* Right Cell: Quiet Ready Indicator + Surface Toggles */}
       <div className="ribbon-cell header-right">
-        <div className="telemetry-metrics-strip font-mono tabular-nums">
-          <span className="metric-item">POLICY: {gatewayPolicy}</span>
-        </div>
+        <span className={`local-core-tag font-mono ${daemonConnected ? "online" : "offline"}`} title={`Privacy mode: ${gatewayPolicy}`}>
+          ● {daemonConnected ? "Ready" : "Offline"}
+        </span>
 
         {onToggleInspector && (
           <button
             className={`ribbon-action-btn ${inspectorOpen ? "active" : ""}`}
             onClick={onToggleInspector}
-            title="Toggle Memory Inspector (Ctrl+I)"
+            title="Toggle System Details (Ctrl+I)"
           >
-            <span>Inspector</span>
+            <span>Details</span>
           </button>
         )}
 
@@ -103,5 +122,38 @@ export const Header: React.FC<HeaderProps> = ({
         </button>
       </div>
     </header>
+    {quarantineMode && (
+      <div
+        className="font-mono"
+        style={{
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: "12px",
+          padding: "8px 16px",
+          background: "rgba(239, 68, 68, 0.14)",
+          borderBottom: "1px solid rgba(239, 68, 68, 0.45)",
+          color: "#fca5a5",
+          fontSize: "11px",
+        }}
+      >
+        <span>
+          QUARANTINE MODE ACTIVE — Memory retrieval &amp; persistence paused.
+          {quarantineReason ? ` (${quarantineReason})` : ""}
+          {quarantineError ? ` · Error: ${quarantineError}` : ""}
+        </span>
+        {onClearQuarantine && (
+          <button
+            className="ribbon-action-btn"
+            style={{ borderColor: "rgba(248, 113, 113, 0.6)", color: "#fecaca" }}
+            disabled={quarantineBusy}
+            onClick={onClearQuarantine}
+          >
+            {quarantineBusy ? "Verifying..." : "Verify & Exit Quarantine"}
+          </button>
+        )}
+      </div>
+    )}
+    </>
   );
 };

@@ -351,6 +351,9 @@ class WindowsProcessGuard:
         "git", "git.exe",
         "python", "python.exe",
         "uv", "uv.exe",
+        "node", "node.exe",
+        "cargo", "cargo.exe",
+        "rustc", "rustc.exe",
         "powershell", "powershell.exe",
     }
 
@@ -366,7 +369,7 @@ class WindowsProcessGuard:
         "SYSTEMROOT", "SYSTEMDRIVE", "COMSPEC", "PATH", "PATHEXT",
         "TEMP", "TMP", "USERPROFILE", "HOMEDRIVE", "HOMEPATH",
         "WINDIR", "PROGRAMFILES", "PROGRAMFILES(X86)", "COMMONPROGRAMFILES",
-        "VIRTUAL_ENV",
+        "VIRTUAL_ENV", "CARGO_HOME", "RUSTUP_HOME", "APPDATA", "LOCALAPPDATA",
     }
 
     MAX_OUTPUT_BYTES: int = 64 * 1024  # 64 KB per stream
@@ -497,15 +500,21 @@ class WindowsProcessGuard:
 
         return None
 
-    def resolve_and_validate_executable(self, executable: str, cwd: Optional[Path] = None) -> Path:
+    def resolve_and_validate_executable(
+        self,
+        executable: str,
+        cwd: Optional[Path] = None,
+        profile: Optional[Union[JobProfile, str]] = None,
+    ) -> Path:
         """Validates and canonicalizes executable against allowlist and trusted directories (SEC-03 remediation)."""
         exe_path = Path(executable)
         exe_name = exe_path.name.lower()
 
         # 1. Allowlist verification
-        base_py = getattr(sys, "_base_executable", None)
-        active_py = Path(base_py if base_py else sys.executable).resolve()
-        venv_py = Path(sys.executable).resolve()
+        is_frozen = bool(getattr(sys, "frozen", False))
+        base_py = None if is_frozen else getattr(sys, "_base_executable", None)
+        active_py = None if is_frozen else Path(base_py if base_py else sys.executable).resolve()
+        venv_py = None if is_frozen else Path(sys.executable).resolve()
         is_allowed = (
             exe_name in self.allowlist
             or executable in self.allowlist
@@ -513,7 +522,7 @@ class WindowsProcessGuard:
         )
 
         try:
-            if not is_allowed and (exe_path.resolve() == active_py or exe_path.resolve() == venv_py):
+            if not is_allowed and active_py is not None and (exe_path.resolve() == active_py or exe_path.resolve() == venv_py):
                 is_allowed = True
         except Exception:
             pass
@@ -522,6 +531,7 @@ class WindowsProcessGuard:
             raise PermissionDeniedError(f"Executable '{executable}' is not in the approved allowlist.")
 
         # 2. Canonical path resolution
+        workspace_venv_py = (self.workspace_root / ".venv" / "Scripts" / "python.exe").resolve()
         has_dir_part = (os.path.sep in executable) or (bool(os.path.altsep) and os.path.altsep in executable)
         if has_dir_part:
             effective_cwd = Path(cwd or self.workspace_root).resolve()
@@ -531,7 +541,15 @@ class WindowsProcessGuard:
         else:
             # Bare command name
             if exe_name in ("python.exe", "python"):
-                cand_path = active_py
+                if active_py is not None:
+                    cand_path = active_py
+                elif workspace_venv_py.is_file() and not workspace_venv_py.is_symlink():
+                    cand_path = workspace_venv_py
+                else:
+                    found = self._find_executable_in_trusted_path(executable)
+                    if not found:
+                        raise PermissionDeniedError(f"Executable '{executable}' could not be located in trusted PATH.")
+                    cand_path = found
             else:
                 found = self._find_executable_in_trusted_path(executable)
                 if not found:
@@ -539,8 +557,9 @@ class WindowsProcessGuard:
                 cand_path = found
 
         # On Windows, if cand_path resolves to the venv launcher shim, redirect to the base python binary
-        # so single-process sandboxes (Profile A) run the actual single-process interpreter directly.
-        if sys.platform == "win32" and base_py:
+        # ONLY for single-process Profile A sandboxes; Profile B permits multi-process trees so .venv site-packages work!
+        eff_prof = self._validate_profile(profile if profile is not None else getattr(self, "_profile", JobProfile.PROFILE_A_TOOL))
+        if sys.platform == "win32" and base_py and venv_py is not None and eff_prof != JobProfile.PROFILE_B_BUILD:
             try:
                 if cand_path == venv_py:
                     cand_path = Path(base_py).resolve()
@@ -548,8 +567,10 @@ class WindowsProcessGuard:
                 pass
 
         # 3. Trusted location enforcement
-        # Active python executable is always trusted
-        if cand_path == active_py:
+        # Active python executable or verified workspace .venv python.exe is trusted
+        if active_py is not None and cand_path == active_py:
+            return cand_path
+        if exe_name in ("python.exe", "python") and cand_path == workspace_venv_py and not cand_path.is_symlink():
             return cand_path
 
         # Explicitly authorized canonical paths in allowlist
@@ -572,7 +593,7 @@ class WindowsProcessGuard:
         # Check untrusted locations: temporary dirs and workspace root
         temp_dir = Path(tempfile.gettempdir()).resolve()
         in_temp = cand_path == temp_dir or cand_path.is_relative_to(temp_dir)
-        in_workspace = (cand_path == self.workspace_root or cand_path.is_relative_to(self.workspace_root)) and cand_path != active_py
+        in_workspace = (cand_path == self.workspace_root or cand_path.is_relative_to(self.workspace_root)) and (active_py is None or cand_path != active_py)
 
         if not in_trusted_dir or in_temp or in_workspace:
             raise PermissionDeniedError(
@@ -1015,7 +1036,7 @@ class WindowsProcessGuard:
             raise CaelusError("WindowsProcessGuard is closed: no command may be executed after closure.")
 
         # 1. Canonical executable validation & resolution (SEC-03 remediation)
-        validated_exe = self.resolve_and_validate_executable(executable, cwd=cwd)
+        validated_exe = self.resolve_and_validate_executable(executable, cwd=cwd, profile=profile)
 
         work_dir = str(cwd or self.workspace_root)
         clean_env = self.build_sanitized_env(env_override)

@@ -13,7 +13,9 @@ from typing import Any, Dict, List, Optional, Tuple
 from caelus.config import MemoryConfig
 from caelus.memory.hybrid import extract_user_query, sanitize_memory_content
 from caelus.protocols import MemoryStore
-from caelus.types import ChatMessage, MemoryRecord, Role
+from caelus.security.audit_ledger import sanitize_audit_arguments
+from caelus.security.log_scrubber import scrub_secrets_from_string
+from caelus.types import ChatMessage, MemoryRecord, Role, count_image_blocks, extract_text_from_content
 
 logger = logging.getLogger(__name__)
 
@@ -30,7 +32,12 @@ def estimate_message_tokens(msg: ChatMessage) -> int:
     """Estimates the token count of a single ChatMessage conservatively."""
     tokens = MESSAGE_FRAMING_TOKENS
     if msg.content:
-        tokens += int(math.ceil(len(msg.content) / CHARS_PER_TOKEN))
+        text_body = extract_text_from_content(msg.content)
+        if text_body:
+            tokens += int(math.ceil(len(text_body) / CHARS_PER_TOKEN))
+        img_count = count_image_blocks(msg.content)
+        if img_count:
+            tokens += img_count * 768
 
     if msg.tool_calls:
         for tc in msg.tool_calls:
@@ -129,11 +136,12 @@ class ContextCompactor:
         projected: List[ChatMessage] = []
         for idx, msg in enumerate(messages):
             if msg.role == Role.TOOL and msg.content:
-                content_len = len(msg.content)
+                text_body = extract_text_from_content(msg.content)
+                content_len = len(text_body)
                 is_old_tool = idx not in protected_tail
                 if content_len > max_tool_chars or (is_old_tool and content_len > 512):
                     if idx == latest_tool_idx:
-                        preview = msg.content[:512]
+                        preview = text_body[:512]
                         stub = (
                             f"{preview}\n[Tool output micro-compacted: {content_len} chars total; "
                             f"tool={msg.name or 'unknown'}, call_id={msg.tool_call_id or 'none'}]"
@@ -170,7 +178,7 @@ class ContextCompactor:
                         snippet = snippet[:137] + "..."
                     bullets.append(f"- [user] {snippet}")
             elif msg.role == Role.ASSISTANT and msg.content:
-                snippet = " ".join(sanitize_memory_content(msg.content).strip().split())
+                snippet = " ".join(sanitize_memory_content(extract_text_from_content(msg.content)).strip().split())
                 if snippet:
                     if len(snippet) > 140:
                         snippet = snippet[:137] + "..."
@@ -289,9 +297,18 @@ class ContextCompactor:
             archive_records: List[MemoryRecord] = []
             sess_key = session_id or "default"
             for p in pruned_messages:
-                content_text = p.content.strip() if (p.content and p.content.strip()) else ""
+                raw_text = extract_text_from_content(p.content)
+                content_text = raw_text.strip() if (raw_text and raw_text.strip()) else ""
                 if p.tool_calls:
-                    tc_desc = " ".join(f"{tc.name}({tc.arguments})" for tc in p.tool_calls)
+                    tc_parts: List[str] = []
+                    for tc in p.tool_calls:
+                        try:
+                            parsed_a = json.loads(tc.arguments) if isinstance(tc.arguments, str) and tc.arguments.strip() else {}
+                            safe_a = json.dumps(sanitize_audit_arguments(parsed_a, tool_name=tc.name))
+                        except Exception:
+                            safe_a = scrub_secrets_from_string(str(tc.arguments))
+                        tc_parts.append(f"{tc.name}({safe_a})")
+                    tc_desc = " ".join(tc_parts)
                     if content_text:
                         content_text = f"{content_text} | tool_calls: {tc_desc}"
                     else:

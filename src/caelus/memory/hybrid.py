@@ -3,13 +3,14 @@
 from collections import OrderedDict, defaultdict
 import re
 import time
-from typing import Dict, List, Optional, Sequence, Set
+from typing import Any, Dict, List, Optional, Sequence, Set
 
 from caelus.config import MemoryConfig
 from caelus.protocols import MemoryStore
-from caelus.types import MemoryRecord
+from caelus.types import MemoryRecord, extract_text_from_content
 from caelus.memory.embedding import EmbeddingEngine
 from caelus.memory.memory_age import format_memory_staleness_caveat, memory_age_days, memory_age_label
+from caelus.security.log_scrubber import scrub_secrets_from_string
 
 UNTRUSTED_CONTEXT_OPEN = '<retrieved_context integrity="untrusted">'
 UNTRUSTED_CONTEXT_CLOSE = "</retrieved_context>"
@@ -21,15 +22,16 @@ ANTI_INJECTION_NOTICE = (
 )
 
 
-def sanitize_memory_content(content: str) -> str:
+def sanitize_memory_content(content: Any) -> str:
     """Escapes XML boundary tags in memory content to prevent delimiter breakout attacks."""
-    if not content:
+    text = extract_text_from_content(content) if not isinstance(content, str) else content
+    if not text:
         return ""
     # Sanitize closing/opening delimiter tags (case-insensitive) so untrusted payloads cannot terminate or spoof envelopes
     return re.sub(
-        r"(?i)<\s*(/?\s*retrieved_context\b[^>]*)>",
+        r"(?i)<\s*(/?\s*(?:retrieved_context|citation|trust_tier|session_summary|system-reminder|tool_output|tool_call)\b[^>]*)>",
         lambda match: f"&lt;{match.group(1)}&gt;",
-        content,
+        text,
     )
 
 
@@ -68,17 +70,28 @@ def format_retrieved_context(memories: List[MemoryRecord], include_age_warnings:
     ]
     now = time.time()
     for m in memories:
-        category_tag = f"[{m.category}]"
+        safe_cat = sanitize_memory_content(str(getattr(m, "category", "general"))).replace("]", ")")
+        category_tag = f"[{safe_cat}]"
         safe_content = sanitize_memory_content(m.content)
+        src_url = getattr(m, "source_url", None)
+        t_tier = getattr(m, "trust_tier", "local_verified")
+        safe_tier = sanitize_memory_content(str(t_tier or "local_verified")).replace("]", ")")
+        if src_url:
+            safe_url = sanitize_memory_content(scrub_secrets_from_string(str(src_url))).replace("]", ")").replace("|", "/")
+            cite_suffix = f" [source: {safe_url} | tier={safe_tier}]"
+        elif safe_tier != "local_verified":
+            cite_suffix = f" [tier={safe_tier}]"
+        else:
+            cite_suffix = ""
         created_at = getattr(m, "created_at", None)
         if include_age_warnings and created_at and memory_age_days(created_at, now=now) > 1.0:
             label = memory_age_label(created_at, now=now)
-            lines.append(f"- {category_tag} [age: {label}] {safe_content}")
+            lines.append(f"- {category_tag} [age: {label}] {safe_content}{cite_suffix}")
             caveat = format_memory_staleness_caveat(created_at, now=now)
             if caveat:
                 lines.append(f"  {caveat}")
         else:
-            lines.append(f"- {category_tag} {safe_content}")
+            lines.append(f"- {category_tag} {safe_content}{cite_suffix}")
     lines.append(UNTRUSTED_CONTEXT_CLOSE)
     return "\n".join(lines)
 
@@ -98,7 +111,7 @@ def assemble_user_message_content(user_text: str, memories: Optional[List[Memory
     return f"{context_str}\n\n{user_text}"
 
 
-def extract_user_query(content: Optional[str]) -> str:
+def extract_user_query(content: Optional[Any]) -> str:
     """Extracts the original user query from a message that may have retrieved context attached.
 
     Uses deterministic partition on the first genuine outer closing delimiter if and only if
@@ -106,9 +119,10 @@ def extract_user_query(content: Optional[str]) -> str:
     ordinary user messages discussing '<retrieved_context>' or '</retrieved_context>' are never
     misidentified as envelopes or truncated.
     """
-    if not content:
+    text = extract_text_from_content(content)
+    if not text:
         return ""
-    stripped = content.strip()
+    stripped = text.strip()
     if stripped.startswith(UNTRUSTED_CONTEXT_OPEN) and UNTRUSTED_CONTEXT_CLOSE in stripped:
         _, separator, remainder = stripped.partition(UNTRUSTED_CONTEXT_CLOSE)
         if separator:
@@ -221,8 +235,14 @@ class HybridRetriever:
                 m for m in lexical_candidates
                 if m.score >= self.config.min_relevance_score and not self._is_already_surfaced(seen_map, m)
             ]
+            if filtered and max(r.score for r in filtered) > 1.0:
+                for r in filtered:
+                    if r.score > 0:
+                        r.score = r.score / (r.score + 1.0)
             if boost_recent:
                 self._apply_recency_boost(filtered, query)
+            self._apply_trust_weighting(filtered)
+            filtered = [r for r in filtered if r.score >= self.config.min_relevance_score]
             filtered.sort(key=lambda r: r.score, reverse=True)
             selected = filtered[:effective_limit]
             await self._enrich_kg_neighbors(selected)
@@ -281,6 +301,8 @@ class HybridRetriever:
 
         if boost_recent:
             self._apply_recency_boost(fused_records, query)
+        self._apply_trust_weighting(fused_records)
+        fused_records = [r for r in fused_records if r.score >= self.config.min_relevance_score]
 
         # Sort descending by fused RRF score
         fused_records.sort(key=lambda r: r.score, reverse=True)
@@ -339,6 +361,18 @@ class HybridRetriever:
 
             r.score = min(1.0, r.score * recency_mult * category_mult)
 
+    @staticmethod
+    def _apply_trust_weighting(records: List[MemoryRecord]) -> None:
+        """Applies provenance trust-tier weighting regardless of recency boost."""
+        multipliers = {
+            "local_verified": 1.0,
+            "web_cited": 0.9,
+            "untrusted_external": 0.65,
+        }
+        for r in records:
+            trust_mult = multipliers.get(getattr(r, "trust_tier", "local_verified"), 0.8)
+            r.score = min(1.0, r.score * trust_mult)
+
     async def retrieve_task_context(
         self,
         objective: str,
@@ -354,11 +388,16 @@ class HybridRetriever:
         if not records:
             return ""
 
-        lines = ["### Relevant Prior Task & Execution Context:"]
+        lines = [
+            UNTRUSTED_CONTEXT_OPEN,
+            ANTI_INJECTION_NOTICE,
+            "### Relevant Prior Task & Execution Context:",
+        ]
         for r in records:
-            cat = getattr(r, "category", "general")
-            content = getattr(r, "content", "").strip()
-            lines.append(f"- [{cat}] {content}")
+            safe_cat = sanitize_memory_content(str(getattr(r, "category", "general"))).replace("]", ")")
+            safe_content = sanitize_memory_content(getattr(r, "content", "").strip())
+            lines.append(f"- [{safe_cat}] {safe_content}")
+        lines.append(UNTRUSTED_CONTEXT_CLOSE)
         return "\n".join(lines)
 
     async def get_records_by_ids(self, record_ids: List[str]) -> List[MemoryRecord]:

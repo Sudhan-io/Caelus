@@ -170,7 +170,8 @@
 .minimal-prompt-pill.response-mode {
   height: auto;
   min-height: 48px;
-  max-height: 180px;
+  max-height: 128px;
+  overflow-y: auto;
   min-width: 380px;
   max-width: 520px;
   padding: 14px 18px;

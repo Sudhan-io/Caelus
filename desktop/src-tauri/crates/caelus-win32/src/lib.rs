@@ -108,7 +108,88 @@ pub fn format_user_pipe_name(sid: &str) -> String {
 }
 
 pub fn format_user_pipe_sddl(sid: &str) -> String {
-    format!("D:(A;;GA;;;{sid})")
+    format!("D:(D;;GA;;;AN)(A;;GRGW;;;{sid})")
+}
+
+#[cfg(target_os = "windows")]
+pub fn pick_folder_dialog(title: Option<&str>) -> Option<String> {
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+    use std::ptr;
+
+    const COINIT_APARTMENTTHREADED: u32 = 0x2;
+    const BIF_RETURNONLYFSDIRS: u32 = 0x0001;
+    const BIF_EDITBOX: u32 = 0x0010;
+    const BIF_NEWDIALOGSTYLE: u32 = 0x0040;
+
+    #[repr(C)]
+    #[allow(non_snake_case)]
+    struct BROWSEINFOW {
+        hwndOwner: *mut c_void,
+        pidlRoot: *const c_void,
+        pszDisplayName: *mut u16,
+        lpszTitle: *const u16,
+        ulFlags: u32,
+        lpfn: *const c_void,
+        lParam: isize,
+        iImage: i32,
+    }
+
+    #[link(name = "shell32")]
+    extern "system" {
+        fn SHBrowseForFolderW(lpbi: *mut BROWSEINFOW) -> *mut c_void;
+        fn SHGetPathFromIDListW(pidl: *const c_void, pszPath: *mut u16) -> i32;
+    }
+
+    #[link(name = "ole32")]
+    extern "system" {
+        fn CoInitializeEx(pvReserved: *mut c_void, dwCoInit: u32) -> i32;
+        fn CoTaskMemFree(pv: *mut c_void);
+        fn CoUninitialize();
+    }
+
+    let title_str = title.unwrap_or("Select Folder");
+    let title_wide: Vec<u16> = std::ffi::OsStr::new(title_str)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut display_buf = vec![0u16; 260];
+    let mut path_buf = vec![0u16; 32768];
+
+    unsafe {
+        let hr = CoInitializeEx(ptr::null_mut(), COINIT_APARTMENTTHREADED);
+        let did_init = hr == 0 || hr == 1;
+        let mut bi = BROWSEINFOW {
+            hwndOwner: ptr::null_mut(),
+            pidlRoot: ptr::null(),
+            pszDisplayName: display_buf.as_mut_ptr(),
+            lpszTitle: title_wide.as_ptr(),
+            ulFlags: BIF_RETURNONLYFSDIRS | BIF_EDITBOX | BIF_NEWDIALOGSTYLE,
+            lpfn: ptr::null(),
+            lParam: 0,
+            iImage: 0,
+        };
+        let pidl = SHBrowseForFolderW(&mut bi);
+        let mut out: Option<String> = None;
+        if !pidl.is_null() {
+            if SHGetPathFromIDListW(pidl, path_buf.as_mut_ptr()) != 0 {
+                let len = path_buf.iter().position(|&c| c == 0).unwrap_or(0);
+                if len > 0 {
+                    out = Some(String::from_utf16_lossy(&path_buf[..len]));
+                }
+            }
+            CoTaskMemFree(pidl);
+        }
+        if did_init {
+            CoUninitialize();
+        }
+        out
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn pick_folder_dialog(_title: Option<&str>) -> Option<String> {
+    None
 }
 
 #[cfg(target_os = "windows")]
@@ -1184,6 +1265,8 @@ mod tests {
 
     #[test]
     fn test_named_pipe_security_descriptor_constructs() {
+        let sddl = format_user_pipe_sddl("S-1-5-21-1-2-3-1000");
+        assert_eq!(sddl, "D:(D;;GA;;;AN)(A;;GRGW;;;S-1-5-21-1-2-3-1000)");
         let sd = build_pipe_security_descriptor_for_current_user().expect("Pipe DACL SDDL should build");
         assert!(!sd.as_ptr().is_null());
     }

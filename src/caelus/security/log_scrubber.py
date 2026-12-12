@@ -24,12 +24,12 @@ SECRET_SCRUB_PATTERNS: List[Tuple[re.Pattern, str]] = [
     ),
     # 5. AWS Access Key IDs
     (re.compile(r"\b(?:AKIA|ABIA|ACCA|ASIA)[0-9A-Z]{16}\b"), "[REDACTED_AWS_KEY]"),
-    # 6. Key-Value credential assignments in logs (e.g. api_key="...", password=...)
+    # 6. Key-Value & JSON credential assignments in logs (quoted multi-word with escapes or unquoted, including prefixed keys & URL params)
     (
         re.compile(
-            r"(?i)\b(api[_-]?key|secret|token|password|passwd|auth|access_token|refresh_token)\s*([:=])\s*['\"]?([^\s'\",;&}]+)['\"]?"
+            r"(?i)([A-Za-z0-9_.-]*(?:api[_-]?key|secret|token|password|passwd|passphrase|auth|signature|sig|sas|key|code)[\"']?[ \t]*[:=][ \t]*)(?:\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|[^\s'\",;&}]+)"
         ),
-        r"\1\2'[REDACTED_SECRET]'",
+        r"\1'[REDACTED_SECRET]'",
     ),
 ]
 
@@ -52,7 +52,7 @@ def scrub_secrets_recursive(data: Any) -> Any:
         sanitized = {}
         for k, v in data.items():
             k_lower = str(k).lower()
-            if any(sec in k_lower for sec in ("key", "secret", "token", "password", "auth", "credential")):
+            if any(sec in k_lower for sec in ("key", "secret", "token", "password", "passwd", "passphrase", "auth", "credential", "sig", "sas")):
                 sanitized[k] = "[REDACTED_SECRET]"
             else:
                 sanitized[k] = scrub_secrets_recursive(v)
@@ -67,21 +67,23 @@ class LogSecretScrubber(logging.Filter):
     """Deterministic logging filter attached to loggers and handlers to scrub credentials before writing."""
 
     def filter(self, record: logging.LogRecord) -> bool:
-        """Sanitizes record.msg and record.args in-place before log formatting."""
+        """Sanitizes record.msg and record.args in-place without breaking %-formatting."""
         try:
-            if isinstance(record.msg, str):
-                record.msg = scrub_secrets_from_string(record.msg)
-            elif record.msg is not None:
-                record.msg = scrub_secrets_recursive(record.msg)
-
             if record.args:
                 if isinstance(record.args, dict):
                     record.args = scrub_secrets_recursive(record.args)
                 elif isinstance(record.args, tuple):
                     record.args = tuple(
-                        scrub_secrets_from_string(str(a)) if isinstance(a, str) else scrub_secrets_recursive(a)
+                        scrub_secrets_from_string(a) if isinstance(a, str) else scrub_secrets_recursive(a)
                         for a in record.args
                     )
+                formatted = record.getMessage()
+                record.msg = scrub_secrets_from_string(formatted)
+                record.args = None
+            elif isinstance(record.msg, str):
+                record.msg = scrub_secrets_from_string(record.msg)
+            elif record.msg is not None:
+                record.msg = scrub_secrets_recursive(record.msg)
         except Exception:
             # Never let a scrubbing error crash logging; fail closed by redacting
             record.msg = "[REDACTED_UNPARSED_LOG_RECORD]"

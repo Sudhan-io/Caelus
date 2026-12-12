@@ -9,7 +9,10 @@ import sys
 from dataclasses import dataclass, asdict
 from typing import Any, AsyncIterator, Dict, List, Optional
 
-import numpy as np
+try:
+    import numpy as np
+except ImportError:
+    np = None  # type: ignore[assignment]
 
 # NumPy 2.x hygiene (HYG-P2-01): ensure sounddevice._array uses safe np.reshape instead of deprecated data.shape = -1, channels
 try:
@@ -778,7 +781,7 @@ class TextToSpeech(TextToSpeechEngine):
             "kokoro_available": bool(kokoro_pkg and m_path and v_path),
             "kokoro_model_path": str(m_path) if m_path else None,
             "kokoro_voices_path": str(v_path) if v_path else None,
-            "kokoro_install_help": "Run 'pip install kokoro-onnx' and place kokoro-v0_19.onnx + voices.json in ~/.caelus/models/kokoro/",
+            "kokoro_install_help": "Run 'pip install kokoro-onnx' and place kokoro-v1.0.onnx + voices-v1.0.bin in ~/.caelus/models/",
             "piper_available": self.is_piper_available,
             "piper_path": self.piper_path,
             "sapi5_available": self.is_sapi5_available,

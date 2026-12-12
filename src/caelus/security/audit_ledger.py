@@ -119,33 +119,46 @@ SENSITIVE_KEY_SUBSTRINGS = (
     "private_key",
     "credential",
     "cookie",
+    "passphrase",
 )
 
 SECRET_VALUE_PATTERNS = [
     re.compile(r"sk-[a-zA-Z0-9_\-]{20,}", re.IGNORECASE),
-    re.compile(r"ghp_[a-zA-Z0-9]{36}", re.IGNORECASE),
+    re.compile(r"gh[pousr]_[a-zA-Z0-9]{36}", re.IGNORECASE),
+    re.compile(r"\b(?:AKIA|ABIA|ACCA|ASIA)[0-9A-Z]{16}\b"),
     re.compile(r"Bearer\s+[a-zA-Z0-9_\-\.]+", re.IGNORECASE),
     re.compile(r"-----BEGIN [A-Z ]+ PRIVATE KEY-----[\s\S]*?-----END [A-Z ]+ PRIVATE KEY-----"),
+    re.compile(
+        r"(?i)([?&](?:api_?key|access_token|refresh_token|id_token|auth_token|client_secret|token|secret|password|passwd|passphrase|auth|signature|sig|sas|key|code|X-Amz-Security-Token|X-Amz-Signature)=)([^&#\s]+)"
+    ),
+    re.compile(
+        r"(?i)([A-Za-z0-9_.-]*(?:passphrase|password|passwd|secret|token|api[_-]?key)[\"']?\s*[:=]\s*)(?:\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|[^\s'\",;&}]+)"
+    ),
 ]
 
 
-def sanitize_audit_arguments(data: Any) -> Any:
+def sanitize_audit_arguments(data: Any, tool_name: Optional[str] = None) -> Any:
     """Recursively scrub sensitive keys and secret token patterns from audit arguments."""
     if isinstance(data, dict):
         sanitized: Dict[str, Any] = {}
         for k, v in data.items():
             k_lower = str(k).lower()
-            if any(s in k_lower for s in SENSITIVE_KEY_SUBSTRINGS):
+            if (tool_name == "uia_type_field" and k_lower in ("text", "value")) or any(
+                s in k_lower for s in SENSITIVE_KEY_SUBSTRINGS
+            ):
                 sanitized[k] = "[REDACTED]"
             else:
-                sanitized[k] = sanitize_audit_arguments(v)
+                sanitized[k] = sanitize_audit_arguments(v, tool_name=tool_name)
         return sanitized
     elif isinstance(data, list):
-        return [sanitize_audit_arguments(item) for item in data]
+        return [sanitize_audit_arguments(item, tool_name=tool_name) for item in data]
     elif isinstance(data, str):
         val = data
         for pattern in SECRET_VALUE_PATTERNS:
-            val = pattern.sub("[REDACTED]", val)
+            if pattern.groups >= 1:
+                val = pattern.sub(r"\1[REDACTED]", val)
+            else:
+                val = pattern.sub("[REDACTED]", val)
         return val
     return data
 
@@ -442,7 +455,7 @@ class AuditLedger:
 
             tier_str = tier.value if hasattr(tier, "value") else str(tier)
             timestamp_str = datetime.now(timezone.utc).isoformat()
-            sanitized_args = sanitize_audit_arguments(arguments)
+            sanitized_args = sanitize_audit_arguments(arguments, tool_name=tool_name)
 
             record = AuditRecord(
                 sequence_id=seq_id,
@@ -457,7 +470,7 @@ class AuditLedger:
                 approval_id=approval_id,
                 outcome=outcome,
                 duration_ms=duration_ms,
-                error_category=error,
+                error_category=sanitize_audit_arguments(error, tool_name=tool_name) if error else None,
                 prev_hash=prev_hash,
                 current_hash="",
             )
@@ -499,7 +512,17 @@ class AuditLedger:
             last_current_hash = ""
 
             with open(self.log_path, "r", encoding="utf-8") as f:
-                for line_idx, line in enumerate(f, start=1):
+                try:
+                    lines = list(enumerate(f, start=1))
+                except UnicodeDecodeError as exc:
+                    self.is_locked = True
+                    return AuditVerificationResult(
+                        is_valid=False,
+                        verified_records=verified_count,
+                        violation_reason=f"Corrupt non-UTF8 bytes in audit log: {exc}",
+                        tampered_sequence_id=expected_seq,
+                    )
+                for line_idx, line in lines:
                     stripped = line.strip()
                     if not stripped:
                         continue
@@ -587,3 +610,24 @@ class AuditLedger:
                 self._last_record_cache = (verified_count, last_current_hash)
 
             return AuditVerificationResult(is_valid=True, verified_records=verified_count)
+
+    def get_recent_events(self, limit: int = 50) -> List[Dict[str, Any]]:
+        """Returns up to `limit` most recent audit ledger records (newest first)."""
+        lim = max(1, min(int(limit), 500))
+        with self._lock:
+            if not self.log_path.exists():
+                return []
+            try:
+                with open(self.log_path, "r", encoding="utf-8", errors="replace") as fh:
+                    lines = [ln.strip() for ln in fh if ln.strip()]
+            except OSError:
+                return []
+        events: List[Dict[str, Any]] = []
+        for raw in reversed(lines[-lim:]):
+            try:
+                rec = json.loads(raw)
+                if isinstance(rec, dict):
+                    events.append(rec)
+            except Exception:
+                continue
+        return events

@@ -5,7 +5,7 @@ import os
 import re
 import sys
 from pathlib import Path
-from typing import Iterable, List, Optional, Set, Tuple
+from typing import Iterable, List, Optional, Set, Tuple, Union
 
 import ctypes
 from ctypes import wintypes
@@ -17,6 +17,8 @@ logger = logging.getLogger(__name__)
 # Win32 Constants and Structures
 GENERIC_READ = 0x80000000
 GENERIC_WRITE = 0x40000000
+DELETE = 0x00010000
+SYNCHRONIZE = 0x00100000
 FILE_APPEND_DATA = 0x0004
 FILE_SHARE_READ = 0x00000001
 FILE_SHARE_WRITE = 0x00000002
@@ -30,9 +32,14 @@ FILE_ATTRIBUTE_NORMAL = 0x00000080
 FILE_ATTRIBUTE_DIRECTORY = 0x00000010
 FILE_ATTRIBUTE_REPARSE_POINT = 0x00000400
 FILE_FLAG_BACKUP_SEMANTICS = 0x02000000
+FILE_DISPOSITION_INFO_CLASS = 4
 INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
 FILE_NAME_NORMALIZED = 0x0
 VOLUME_NAME_DOS = 0x0
+
+
+class FILE_DISPOSITION_INFO(ctypes.Structure):
+    _fields_ = [("DeleteFile", wintypes.BOOLEAN)]
 
 IO_REPARSE_TAG_MOUNT_POINT = 0xA0000003
 IO_REPARSE_TAG_SYMLINK = 0xA000000C
@@ -96,6 +103,14 @@ if sys.platform == "win32":
 
     kernel32.DeleteFileW.argtypes = [wintypes.LPCWSTR]
     kernel32.DeleteFileW.restype = wintypes.BOOL
+
+    kernel32.SetFileInformationByHandle.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+    ]
+    kernel32.SetFileInformationByHandle.restype = wintypes.BOOL
 else:
     kernel32 = None
 
@@ -139,6 +154,10 @@ PROTECTED_EXACT_FILENAMES = frozenset({
     "audit_ledger.db",
     "audit_secrets",
     "audit_secrets.json",
+    "memory_deletions.db",
+    "memory_deletions.db-wal",
+    "memory_deletions.db-shm",
+    "tombstone.key",
     "secrets.json",
     "secrets.yaml",
     "secrets.yml",
@@ -601,7 +620,23 @@ class WindowsPathGuard:
             err = ctypes.get_last_error()
             raise OSError(err, f"CreateFileW failed for '{full_path}' with Win32 error {err}.")
 
-        # 3. Post-Open Verification
+        # 3 & 4. Handle-first physical path + boundary verification
+        self._verify_opened_handle(
+            hTarget,
+            full_path,
+            target_str,
+            cleanup_new_file=not existed_before,
+        )
+        return int(hTarget)
+
+    def _verify_opened_handle(
+        self,
+        hTarget: int,
+        full_path: str,
+        target_str: str,
+        cleanup_new_file: bool = False,
+    ) -> Path:
+        """Verifies physical handle path via GetFinalPathNameByHandleW; closes & raises on violation."""
         buf = ctypes.create_unicode_buffer(32768)
         res = kernel32.GetFinalPathNameByHandleW(
             hTarget,
@@ -611,10 +646,9 @@ class WindowsPathGuard:
         )
 
         if res == 0:
-            # Failed to retrieve physical path - fail closed!
             err = ctypes.get_last_error()
             kernel32.CloseHandle(hTarget)
-            if not existed_before and os.path.exists(full_path):
+            if cleanup_new_file and os.path.exists(full_path):
                 kernel32.DeleteFileW(full_path)
             logger.error(f"[SECURITY ALERT] GetFinalPathNameByHandleW failed for '{full_path}': Win32 error {err}")
             raise PathSecurityViolationError(
@@ -624,7 +658,6 @@ class WindowsPathGuard:
         physical_path_str = self._clean_extended_prefix(buf.value)
         physical_path = Path(physical_path_str)
 
-        # 4. Fail-Closed Enforcement
         contained = False
         phys_matching_root = None
         for root in self.allowed_roots:
@@ -633,17 +666,14 @@ class WindowsPathGuard:
                 phys_matching_root = root
                 break
 
-        post_violation = None
         if not contained:
             post_violation = f"Physical path '{physical_path_str}' escapes authorized workspace ({self.workspace_root})"
         else:
             post_violation = self.check_sensitive_path(physical_path, relative_to=phys_matching_root)
 
         if post_violation:
-            # Immediately close handle
             kernel32.CloseHandle(hTarget)
-            # Delete uncommitted file if newly created
-            if not existed_before and os.path.exists(full_path):
+            if cleanup_new_file and os.path.exists(full_path):
                 try:
                     kernel32.DeleteFileW(full_path)
                 except Exception:
@@ -652,8 +682,75 @@ class WindowsPathGuard:
             raise PathSecurityViolationError(
                 f"Access to path '{target_str}' failed handle-first post-open verification: {post_violation}."
             )
+        return physical_path
 
-        return int(hTarget)
+    def delete_sandboxed_file(self, target: Union[str, Path]) -> bool:
+        """Deletes a file strictly handle-first using DELETE|SYNCHRONIZE + SetFileInformationByHandle.
+
+        Never uses FILE_FLAG_DELETE_ON_CLOSE; rejects directories and marks FileDispositionInfo
+        only after GetFinalPathNameByHandleW confirms boundary & sensitive-path safety.
+        Returns True if deleted, False if target did not exist.
+        """
+        target_str = str(target)
+        authorized = self.authorize_path(target, mode="write")
+
+        if os.path.isdir(authorized):
+            raise PathSecurityViolationError(
+                f"Cannot delete directory '{target_str}' via handle-first file deletion."
+            )
+
+        if kernel32 is None:
+            if authorized.exists():
+                authorized.unlink()
+                return True
+            return False
+
+        full_path = str(authorized)
+        hTarget = kernel32.CreateFileW(
+            full_path,
+            DELETE | SYNCHRONIZE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            None,
+            OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL,
+            None,
+        )
+
+        if hTarget is None or hTarget == 0 or hTarget == -1 or hTarget == 0xFFFFFFFFFFFFFFFF or hTarget == 0xFFFFFFFF:
+            err = ctypes.get_last_error()
+            if err in (2, 3):  # ERROR_FILE_NOT_FOUND / ERROR_PATH_NOT_FOUND
+                return False
+            if err == 5 and os.path.isdir(authorized):
+                raise PathSecurityViolationError(
+                    f"Cannot delete directory '{target_str}' via handle-first file deletion."
+                )
+            raise OSError(err, f"CreateFileW(DELETE) failed for '{full_path}' with Win32 error {err}.")
+
+        try:
+            physical_path = self._verify_opened_handle(
+                hTarget, full_path, target_str, cleanup_new_file=False
+            )
+        except Exception:
+            raise
+
+        if os.path.isdir(physical_path):
+            kernel32.CloseHandle(hTarget)
+            raise PathSecurityViolationError(
+                f"Cannot delete directory '{target_str}' via handle-first file deletion."
+            )
+
+        disp = FILE_DISPOSITION_INFO(DeleteFile=True)
+        ok = kernel32.SetFileInformationByHandle(
+            hTarget,
+            FILE_DISPOSITION_INFO_CLASS,
+            ctypes.byref(disp),
+            ctypes.sizeof(disp),
+        )
+        set_err = ctypes.get_last_error() if not ok else 0
+        kernel32.CloseHandle(hTarget)
+        if not ok:
+            raise OSError(set_err, f"SetFileInformationByHandle(FileDispositionInfo) failed: Win32 error {set_err}")
+        return True
 
     @staticmethod
     def close_handle(handle: int) -> bool:

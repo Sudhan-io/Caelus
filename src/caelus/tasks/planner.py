@@ -423,7 +423,11 @@ class TaskPlanner:
     ) -> None:
         self.gateway = gateway
         self.firewall = firewall
-        self.retriever = retriever or getattr(firewall, "retriever", None)
+        fw_quarantined = bool(
+            getattr(firewall, "quarantine_mode", False)
+            or (callable(getattr(firewall, "quarantine_check", None)) and firewall.quarantine_check())
+        )
+        self.retriever = retriever if (retriever is not None or fw_quarantined) else getattr(firewall, "retriever", None)
 
     def _extract_json_from_response(self, text: str) -> Dict[str, Any]:
         """Extracts JSON object from Markdown code fence or raw string."""

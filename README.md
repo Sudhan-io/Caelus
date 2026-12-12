@@ -8,19 +8,19 @@ Engineered with a local-first architecture, Caelus runs large language models on
 
 ## Current Development Status
 
-> **Development State:** **Active Pre-1.0 Development (Alpha)**  
-> Caelus is actively developed and unfinished. While its core desktop GUI, task planner, voice pipeline, and security firewall are fully functional and supported by an automated test suite with over 580 passing tests, APIs and internal architectures may evolve prior to a tagged stable release. It is currently suitable for developers, security researchers, and early adopters running Windows 10/11 64-bit.
+> **Release Version:** **CAELUS v1.0.0 (Production Release)**  
+> Caelus is a local-first Windows 11 desktop & CLI AI assistant powered by a decoupled Python core daemon (`CaelusCoreService` / `caelus-daemon.exe`), a Tauri v2 + React + Rust native host (`CAELUS Desktop`), 16-byte binary framed Win32 Named Pipe IPC (`\\\\.\\pipe\\caelus-ipc-{sid}`), and a 3-Tier Interactive Security Firewall.
 
 ---
 
 ## What Caelus Does
 
-- **Native Windows Desktop Experience:** Runs as a floating, dark-themed PySide6 desktop window with a global hotkey (`Alt+Space`), system tray residency, and push-to-talk voice capture.
-- **Local-First Model Routing:** Streams conversational responses from local Ollama instances (`qwen2.5:7b-instruct-q4_K_M` by default), with automatic failover to cloud providers (OpenRouter) if the local provider is unreachable, times out, or exceeds context limits, as well as explicit local-only or cloud-only routing policies.
-- **Autonomous Task Planning & Execution:** Decomposes complex user requests into directed acyclic graph (DAG) task plans via `TaskPlanner`, executing steps with topological dependency resolution and SQLite checkpoint state recovery.
-- **3-Tier Interactive Security Firewall:** Regulates model-generated tool calls through authorization tiers: Tier 1 read-only actions run autonomously, Tier 2 reversible actions are logged to a cryptographic audit ledger, and Tier 3 high-risk operations require explicit human confirmation via an interactive modal prompt.
-- **Tiered Memory & Context Compaction:** Maintains a clear separation across memory tiers: an active working conversation context bounded by rolling token compaction; an SQLite FTS5 full-text lexical archive for historical pruned conversation turns; and a curated declarative memory store with FastEmbed semantic embeddings and Reciprocal Rank Fusion (RRF) hybrid retrieval. Conversation archive turns are indexed for lexical search without requiring vector embeddings.
-- **Asymmetric Neural Voice Pipeline:** Transcribes user speech via Faster-Whisper with Silero Voice Activity Detection (VAD), and synthesizes spoken responses using Kokoro-82M ONNX (24kHz neural synthesis) with automatic fallbacks to Piper and Windows SAPI5.
+- **Dual-Surface Tauri v2 Desktop & CLI:** Features a frameless 3D holographic companion (`Satura`, `Luna`, `Orbita`, `Thena`) with global shortcuts (`Ctrl+Space`, `Ctrl+Shift+Space` PTT, `Ctrl+Alt+Escape` emergency abort), full desktop cockpit, first-run onboarding wizard, and full IPC CLI parity (`caelus`).
+- **Local-First Model Routing & Multi-Cloud Failover:** Streams from local Ollama (`llama3.2:3b` default, hardware-tiered sizing, embedding model filtering), with explicit consent-gated failover or cloud routing to **OpenRouter, Google Gemini, NVIDIA NIM, or FreeLLMAPI** (keys stored in Windows Credential Manager via DPAPI).
+- **Autonomous Task DAG & Coding Sandbox:** Decomposes multi-step objectives into verifiable DAGs (`TaskPlanner` / `TaskExecutor`), provides AST symbol indexing (`find_symbols`, `get_file_outline`), atomic multi-file patching with rollback (`apply_multi_file_patch`), and Profile B (2048 MB) sandboxed build/test execution (`run_build_tests`).
+- **3-Tier Interactive Security Firewall:** Tier 1 read-only autonomous, Tier 2 audited mutations, Tier 3 high-impact/build actions requiring explicit human confirmation over duplex Named Pipe IPC, plus Win32 Job Object Profiles A & B, handle-first `WindowsPathGuard`, and HMAC-SHA256 audit & tombstone ledgers.
+- **Tiered Memory, Obsidian & Diagnostics:** Hybrid vector + FTS5 memory with context compaction, optional Obsidian vault sync, fail-closed Quarantine Mode, `--safe-mode` recovery, encrypted `.caelus` backup/restore, and secret-scrubbed diagnostics export.
+- **Neural Voice Pipeline:** Faster-Whisper STT + Silero VAD + Kokoro-82M ONNX neural TTS (with Piper and Windows SAPI5 fallbacks) and debounced hold-to-talk PTT.
 
 ---
 
@@ -64,10 +64,10 @@ Engineered with a local-first architecture, Caelus runs large language models on
 
 - **Platform:** Windows 10 (Build 19041+) / Windows 11 (64-bit)
 - **Runtime:** Python >= 3.10 (64-bit)
-- **Desktop UI:** PySide6 (Qt 6 for Python), ctypes / Win32 API integration (`RegisterHotKey`)
-- **CLI Interface:** Click, Rich terminal rendering, Argparse
+- **Desktop UI:** Tauri v2 + React 18 + TypeScript + Rust native host (`caelus-win32`, `caelus-sandbox`)
+- **CLI Interface:** Rich terminal rendering, Argparse (`caelus`, `caelus daemon`, `caelus backup`, `caelus diagnostics`)
 - **Local LLM Inference:** [Ollama](https://ollama.com/) (OpenAI-compatible local HTTP streaming)
-- **Cloud Fallback Gateway:** OpenRouter API via HTTPX; credentials stored in Windows Credential Manager via Keyring (DPAPI)
+- **Cloud Fallback Gateway:** OpenRouter, Google Gemini, NVIDIA NIM, and FreeLLMAPI via HTTPX; credentials stored in Windows Credential Manager via Keyring (DPAPI)
 - **Speech Recognition (STT):** Faster-Whisper (INT8 quantized CT2 models on CPU) + Silero VAD
 - **Speech Synthesis (TTS):** Kokoro-82M ONNX (primary 24kHz neural TTS), with fallbacks to Piper ONNX and Windows PowerShell SAPI5
 - **Task Planner & DAG:** Custom topological task scheduler with SQLite checkpoint storage

@@ -1,291 +1,434 @@
 /**
- * CAELUS — Hierarchical Task DAG Execution Viewport
+ * CAELUS — Live Hierarchical Task DAG Execution Viewport
  */
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { OrbitaCharacter } from "../../characters/CelestialCharacters";
 import { IconCheck, IconRefresh, IconFile, IconChevronRight } from "../../ui/Icons";
 
-interface DagNode {
+interface StepVerification {
+  type: string;
+  target: string;
+  expected?: string | null;
+  passed?: boolean | null;
+  message?: string | null;
+}
+
+interface TaskStepRecord {
   id: string;
-  code: string;
   title: string;
-  phase: string;
-  status: "COMPLETED" | "ACTIVE" | "PENDING";
-  summary: string;
+  description: string;
+  tool_name?: string | null;
+  arguments?: Record<string, unknown>;
   dependencies: string[];
-  artifacts: string[];
-  logs: string[];
+  status: string;
+  result?: string | null;
+  error?: string | null;
+  verification?: StepVerification | null;
+}
+
+interface TaskPlanRecord {
+  id: string;
+  objective: string;
+  status: string;
+  approved: boolean;
+  steps: TaskStepRecord[];
+  execution_log: string[];
+  final_summary?: string | null;
+  created_at?: number;
+  updated_at?: number;
 }
 
 export const TasksPage: React.FC = () => {
-  const [filter, setFilter] = useState<"ALL" | "COMPLETED" | "ACTIVE" | "PENDING">("ALL");
-  const [selectedNodeId, setSelectedNodeId] = useState<string>("WP-M2-03");
-  const [isSimulating, setIsSimulating] = useState(false);
+  const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+  const [plans, setPlans] = useState<TaskPlanRecord[]>([]);
+  const [selectedPlanId, setSelectedPlanId] = useState<string>("");
+  const [selectedStepId, setSelectedStepId] = useState<string>("");
+  const [filter, setFilter] = useState<"ALL" | "COMPLETED" | "RUNNING" | "PENDING" | "FAILED">("ALL");
+  const [objectiveInput, setObjectiveInput] = useState("");
+  const [isPlanning, setIsPlanning] = useState(false);
+  const [isExecuting, setIsExecuting] = useState(false);
+  const [errorMsg, setErrorMsg] = useState("");
 
-  const [nodes, setNodes] = useState<DagNode[]>([
-    {
-      id: "WP-M2-01",
-      code: "WP-M2-01",
-      title: "Tauri v2 scaffolding and native host",
-      phase: "Milestone M2: Foundations",
-      status: "COMPLETED",
-      summary: "Dual-surface application chassis with Rust host, Vite, React 18, and Windows system tray integration.",
-      dependencies: ["WP-M1-Architecture-Approved"],
-      artifacts: ["desktop/src-tauri/Cargo.toml", "desktop/tauri.conf.json"],
-      logs: [
-        "Cargo build validated for x86_64-pc-windows-msvc",
-        "System tray menu registered with Show/Hide Companion",
-        "Tauri capability config locked down with zero network permissions",
-      ],
-    },
-    {
-      id: "WP-M2-02",
-      code: "WP-M2-02",
-      title: "Native Named Pipe IPC client and SID verification",
-      phase: "Milestone M2: Foundations",
-      status: "COMPLETED",
-      summary: "16-byte binary framed Win32 Named Pipe client with OpenProcessToken SID authentication.",
-      dependencies: ["WP-M2-01"],
-      artifacts: ["desktop/src-tauri/src/ipc.rs", "docs/architecture/ipc-spec.md"],
-      logs: [
-        "Named pipe \\\\.\\pipe\\caelus-ipc-{sid} connection established",
-        "Caller token SID matched to S-1-5-21 domain principal",
-        "16-byte framing packet protocol verified",
-      ],
-    },
-    {
-      id: "WP-M2-03",
-      code: "WP-M2-03",
-      title: "3D holographic companions and audited UI",
-      phase: "Milestone M2: Interaction Surface",
-      status: "ACTIVE",
-      summary: "Four 3D holographic companions (Satura, Luna, Orbita, Thena) with quiet-chrome dashboard cockpit.",
-      dependencies: ["WP-M2-02"],
-      artifacts: [
-        "desktop/src/components/characters/luna/LunaEllipticalCanvas.tsx",
-        "desktop/src/components/characters/orbita/OrbitaGimbalCanvas.tsx",
-        "desktop/src/components/characters/thena/ThenaPixelCanvas.tsx",
-        "desktop/src/components/modals/CommandPaletteModal.tsx",
-      ],
-      logs: [
-        "Luna 3D prolate ellipsoid + crescent halo active",
-        "Orbita 3D singularity + tri-gimbal depth occlusion active",
-        "Thena 3D feminine maiden + helical ribbons active",
-        "Speech invariant verified: mouth neutral during TEXT_STREAMING",
-      ],
-    },
-    {
-      id: "WP-M2-04",
-      code: "WP-M2-04",
-      title: "Multi-window dual surface synchronization",
-      phase: "Milestone M2: Interaction Surface",
-      status: "PENDING",
-      summary: "Cross-window event synchronization (caelus://set-character-family) between dashboard and companion.",
-      dependencies: ["WP-M2-03"],
-      artifacts: ["desktop/src/components/companion/CompanionWindow.tsx"],
-      logs: [
-        "Waiting for WP-M2-03 completion",
-        "Broadcast character family command prepared in Tauri lib.rs",
-      ],
-    },
-    {
-      id: "WP-M2-05",
-      code: "WP-M2-05",
-      title: "Security approval modal Win32 IPC handshake",
-      phase: "Milestone M2: Security Clearance",
-      status: "PENDING",
-      summary: "Operator confirmation modal dispatching caelus.submit_approval over Named Pipe for workspace actions.",
-      dependencies: ["WP-M2-04"],
-      artifacts: ["desktop/src/components/modals/SecurityClearanceModal.tsx"],
-      logs: [
-        "Awaiting integration of security gate handlers",
-        "Modal ready with diff inspector and HMAC confirmation token",
-      ],
-    },
-  ]);
+  const upsertPlan = (plan: TaskPlanRecord) => {
+    setPlans((prev) => {
+      const idx = prev.findIndex((p) => p.id === plan.id);
+      if (idx === -1) return [plan, ...prev];
+      const next = [...prev];
+      next[idx] = plan;
+      return next;
+    });
+  };
 
-  const filteredNodes = nodes.filter((n) => (filter === "ALL" ? true : n.status === filter));
-  const selectedNode = nodes.find((n) => n.id === selectedNodeId) || nodes[0];
+  const refreshPlans = async () => {
+    if (!isTauri) return;
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      const list = await invoke<TaskPlanRecord[]>("list_task_plans", { limit: 50 });
+      if (Array.isArray(list)) {
+        setPlans(list);
+        if (list.length > 0 && !selectedPlanId) {
+          setSelectedPlanId(list[0].id);
+          if (list[0].steps.length > 0) setSelectedStepId(list[0].steps[0].id);
+        }
+      }
+    } catch (err) {
+      setErrorMsg(String(err));
+    }
+  };
 
-  const handleSimulateStep = () => {
-    setIsSimulating(true);
-    setTimeout(() => {
-      setNodes((prev) =>
-        prev.map((node) => {
-          if (node.id === "WP-M2-03") {
-            return {
-              ...node,
-              status: "COMPLETED",
-              logs: [...node.logs, `[${new Date().toLocaleTimeString()}] Verification passed: 3D companions certified`],
-            };
-          }
-          if (node.id === "WP-M2-04") {
-            return {
-              ...node,
-              status: "ACTIVE",
-              logs: [...node.logs, `[${new Date().toLocaleTimeString()}] Activated: Cross-window broadcast online`],
-            };
-          }
-          return node;
-        })
-      );
-      setSelectedNodeId("WP-M2-04");
-      setIsSimulating(false);
-    }, 650);
+  useEffect(() => {
+    void refreshPlans();
+    if (!isTauri) return;
+    let cancelled = false;
+    let unlisten: (() => void) | undefined;
+    import("@tauri-apps/api/event").then(({ listen }) => {
+      listen<{ plan?: TaskPlanRecord }>("caelus://task-event", (ev) => {
+        if (cancelled) return;
+        const p = ev.payload?.plan;
+        if (p && p.id) {
+          upsertPlan(p);
+        } else {
+          void refreshPlans();
+        }
+      }).then((fn) => {
+        if (cancelled) fn();
+        else unlisten = fn;
+      });
+    });
+    return () => {
+      cancelled = true;
+      if (unlisten) unlisten();
+    };
+  }, []);
+
+  const selectedPlan = plans.find((p) => p.id === selectedPlanId) || plans[0] || null;
+  const steps = selectedPlan?.steps || [];
+
+  const normStatus = (raw: string): "COMPLETED" | "RUNNING" | "PENDING" | "FAILED" => {
+    const s = (raw || "").toUpperCase();
+    if (s === "COMPLETED") return "COMPLETED";
+    if (s === "RUNNING" || s === "IN_PROGRESS" || s === "ACTIVE") return "RUNNING";
+    if (s === "FAILED" || s === "CANCELLED" || s === "SKIPPED") return "FAILED";
+    return "PENDING";
+  };
+
+  const filteredSteps = steps.filter((st) => (filter === "ALL" ? true : normStatus(st.status) === filter));
+  const selectedStep = steps.find((st) => st.id === selectedStepId) || filteredSteps[0] || steps[0] || null;
+
+  const handleCreatePlan = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const obj = objectiveInput.trim();
+    if (!obj || isPlanning) return;
+    setErrorMsg("");
+    setIsPlanning(true);
+    try {
+      if (isTauri) {
+        const { invoke } = await import("@tauri-apps/api/core");
+        const created = await invoke<TaskPlanRecord>("create_task_plan", { objective: obj });
+        upsertPlan(created);
+        setSelectedPlanId(created.id);
+        setSelectedStepId(created.steps?.[0]?.id || "");
+        setObjectiveInput("");
+      }
+    } catch (err) {
+      setErrorMsg(`Plan creation failed: ${String(err)}`);
+    } finally {
+      setIsPlanning(false);
+    }
+  };
+
+  const handleExecutePlan = async () => {
+    if (!selectedPlan || isExecuting || !isTauri) return;
+    setErrorMsg("");
+    setIsExecuting(true);
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      const res = await invoke<{ plan?: TaskPlanRecord }>("execute_task_plan", {
+        planId: selectedPlan.id,
+        sessionId: `task:${selectedPlan.id}`,
+      });
+      if (res?.plan) upsertPlan(res.plan);
+    } catch (err) {
+      setErrorMsg(`Plan execution error: ${String(err)}`);
+    } finally {
+      setIsExecuting(false);
+      void refreshPlans();
+    }
+  };
+
+  const handleCancelPlan = async () => {
+    if (!selectedPlan || !isTauri) return;
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("cancel_task_plan", { planId: selectedPlan.id });
+      await refreshPlans();
+    } catch (err) {
+      setErrorMsg(`Cancel error: ${String(err)}`);
+    }
   };
 
   const filterLabels: Record<typeof filter, string> = {
     ALL: "All",
     COMPLETED: "Completed",
-    ACTIVE: "Active",
+    RUNNING: "Running",
     PENDING: "Pending",
+    FAILED: "Failed",
   };
+
+  const planIsRunning =
+    isExecuting || (selectedPlan ? normStatus(selectedPlan.status) === "RUNNING" : false);
 
   return (
     <div className="page-container tasks-page">
-      <div className="page-header-block flex-between">
+      <div className="page-header-block flex-between" style={{ gap: "16px", flexWrap: "wrap" }}>
         <div>
-          <h2 className="page-title">Hierarchical task DAG execution</h2>
+          <h2 className="page-title">Task Planner</h2>
           <p className="page-subtitle">
-            Structured multi-step plans, dependency resolution, and execution checkpoints
+            Break goals into step-by-step plans you can review, approve, and run safely
           </p>
         </div>
 
         <div className="dag-filter-strip">
-          {(["ALL", "COMPLETED", "ACTIVE", "PENDING"] as const).map((tab) => (
+          {(["ALL", "COMPLETED", "RUNNING", "PENDING", "FAILED"] as const).map((tab) => (
             <button
               key={tab}
               className={`dag-filter-pill tabular-nums ${filter === tab ? "active" : ""}`}
               onClick={() => setFilter(tab)}
             >
-              {filterLabels[tab]} ({nodes.filter((n) => (tab === "ALL" ? true : n.status === tab)).length})
+              {filterLabels[tab]} ({steps.filter((s) => (tab === "ALL" ? true : normStatus(s.status) === tab)).length})
             </button>
           ))}
         </div>
       </div>
 
-      <div className="tasks-layout-grid">
-        <div className="card-cockpit dag-view-card">
-          <div className="card-header flex-between">
-            <div className="flex-center-gap">
-              <span className="card-badge">Milestone M2</span>
-              <span className="status-pill online">Execution graph</span>
-            </div>
+      <form
+        onSubmit={(e) => void handleCreatePlan(e)}
+        className="card-cockpit"
+        style={{ padding: "12px 16px", display: "flex", gap: "10px", alignItems: "center" }}
+      >
+        <input
+          type="text"
+          className="onboarding-input"
+          value={objectiveInput}
+          onChange={(e) => setObjectiveInput(e.target.value)}
+          placeholder="What would you like Caelus to plan step-by-step? (e.g. 'Summarize docs and run tests')"
+          style={{ flex: 1 }}
+        />
+        <button type="submit" className="dag-simulate-btn" disabled={isPlanning || !objectiveInput.trim()}>
+          {isPlanning ? "Creating Plan..." : "Create Plan"}
+        </button>
+        <button type="button" className="provider-action-btn" onClick={() => void refreshPlans()}>
+          Refresh
+        </button>
+      </form>
+
+      {errorMsg && (
+        <div className="onboarding-error" style={{ marginTop: "4px" }}>
+          {errorMsg}
+        </div>
+      )}
+
+      {plans.length > 0 && (
+        <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+          {plans.map((p) => (
             <button
-              className="dag-simulate-btn flex-center-gap"
-              disabled={isSimulating}
-              onClick={handleSimulateStep}
+              key={p.id}
+              type="button"
+              className={`dag-filter-pill ${selectedPlan?.id === p.id ? "active" : ""}`}
+              onClick={() => {
+                setSelectedPlanId(p.id);
+                setSelectedStepId(p.steps?.[0]?.id || "");
+              }}
+              title={p.objective}
             >
-              <span>{isSimulating ? "Verifying step" : "Advance DAG step"}</span>
-              <IconChevronRight size={13} />
+              <span className="font-mono" style={{ marginRight: "6px" }}>[{p.status.toUpperCase()}]</span>
+              {p.objective.length > 42 ? `${p.objective.slice(0, 42)}...` : p.objective}
             </button>
+          ))}
+        </div>
+      )}
+
+      {!selectedPlan ? (
+        <div className="card-cockpit" style={{ padding: "32px", textAlign: "center" }}>
+          <h3 style={{ margin: "0 0 6px" }}>No task plans recorded yet</h3>
+          <p className="page-subtitle" style={{ margin: 0 }}>
+            Enter a goal above (or type <code>/plan</code> in Chat/CLI) to create a step-by-step plan.
+          </p>
+        </div>
+      ) : (
+        <div className="tasks-layout-grid">
+          <div className="card-cockpit dag-view-card">
+            <div className="card-header flex-between">
+              <div className="flex-center-gap">
+                <span className="card-badge font-mono">{selectedPlan.id.slice(0, 12)}</span>
+                <span className={`status-pill ${normStatus(selectedPlan.status) === "FAILED" ? "offline" : "online"}`}>
+                  {selectedPlan.approved ? "Approved" : "Awaiting approval"} · {selectedPlan.status.toUpperCase()}
+                </span>
+              </div>
+              <div style={{ display: "flex", gap: "8px" }}>
+                {planIsRunning && (
+                  <button className="provider-action-btn" onClick={() => void handleCancelPlan()}>
+                    Cancel
+                  </button>
+                )}
+                <button
+                  className="dag-simulate-btn flex-center-gap"
+                  disabled={planIsRunning || steps.length === 0 || normStatus(selectedPlan.status) === "COMPLETED"}
+                  onClick={() => void handleExecutePlan()}
+                >
+                  <span>
+                    {planIsRunning
+                      ? "Executing DAG..."
+                      : normStatus(selectedPlan.status) === "COMPLETED"
+                      ? "Completed"
+                      : selectedPlan.approved
+                      ? "Run Plan"
+                      : "Approve & Execute"}
+                  </span>
+                  <IconChevronRight size={13} />
+                </button>
+              </div>
+            </div>
+
+            <div className="dag-node-timeline">
+              {filteredSteps.map((step) => {
+                const st = normStatus(step.status);
+                const isSelected = selectedStep?.id === step.id;
+                return (
+                  <div
+                    key={step.id}
+                    className={`timeline-node ${st === "RUNNING" ? "active" : st.toLowerCase()} ${isSelected ? "selected" : ""}`}
+                    onClick={() => setSelectedStepId(step.id)}
+                  >
+                    <div className="node-marker">
+                      {st === "COMPLETED" ? (
+                        <IconCheck size={13} />
+                      ) : st === "RUNNING" ? (
+                        <IconRefresh size={13} />
+                      ) : (
+                        <span className="node-dot-hollow" />
+                      )}
+                    </div>
+                    <div className="node-detail">
+                      <div className="node-header-row">
+                        <span className="node-title">
+                          <span className="font-mono text-muted">{step.id}</span> {step.title}
+                        </span>
+                        <span
+                          className={`status-badge ${
+                            st === "COMPLETED"
+                              ? "operational"
+                              : st === "RUNNING"
+                              ? "partial"
+                              : st === "FAILED"
+                              ? "error"
+                              : "planned"
+                          }`}
+                        >
+                          {step.status}
+                        </span>
+                      </div>
+                      <span className="node-meta">{step.description}</span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
           </div>
 
-          <div className="dag-node-timeline">
-            {filteredNodes.map((node) => {
-              const isSelected = node.id === selectedNodeId;
-              return (
-                <div
-                  key={node.id}
-                  className={`timeline-node ${node.status.toLowerCase()} ${isSelected ? "selected" : ""}`}
-                  onClick={() => setSelectedNodeId(node.id)}
-                >
-                  <div className="node-marker">
-                    {node.status === "COMPLETED" ? (
-                      <IconCheck size={13} />
-                    ) : node.status === "ACTIVE" ? (
-                      <IconRefresh size={13} />
+          <div className="card-cockpit dag-detail-card">
+            <div className="card-header">
+              <span className="card-badge">Step details</span>
+              <span className="font-mono text-secondary">{selectedStep?.id || "—"}</span>
+            </div>
+
+            {selectedStep ? (
+              <div className="dag-detail-body">
+                <div className="detail-hero">
+                  <h3 className="detail-title">{selectedStep.title}</h3>
+                  <span className="detail-phase font-mono">
+                    {selectedStep.tool_name ? `Tool: ${selectedStep.tool_name}` : "Reasoning step"}
+                  </span>
+                  <p className="detail-summary">{selectedStep.description}</p>
+                </div>
+
+                <div className="detail-section">
+                  <span className="section-label">Dependency prerequisites</span>
+                  <div className="dep-chips-row">
+                    {selectedStep.dependencies.length > 0 ? (
+                      selectedStep.dependencies.map((dep, i) => (
+                        <span key={i} className="dep-chip font-mono">
+                          {dep}
+                        </span>
+                      ))
                     ) : (
-                      <span className="node-dot-hollow" />
+                      <span className="dep-chip font-mono">None (root step)</span>
                     )}
                   </div>
-                  <div className="node-detail">
-                    <div className="node-header-row">
-                      <span className="node-title">
-                        <span className="font-mono text-muted">{node.code}</span> {node.title}
-                      </span>
-                      <span
-                        className={`status-badge ${
-                          node.status === "COMPLETED"
-                            ? "operational"
-                            : node.status === "ACTIVE"
-                            ? "partial"
-                            : "planned"
-                        }`}
-                      >
-                        {node.status.charAt(0) + node.status.slice(1).toLowerCase()}
-                      </span>
+                </div>
+
+                {selectedStep.verification && (
+                  <div className="detail-section">
+                    <span className="section-label">Post-condition verification</span>
+                    <div className="dag-artifacts-list">
+                      <div className="artifact-item font-mono">
+                        <span className="art-glyph">
+                          <IconFile size={13} />
+                        </span>
+                        <span className="art-name">
+                          [{selectedStep.verification.type}] {selectedStep.verification.target}
+                          {selectedStep.verification.passed !== null && selectedStep.verification.passed !== undefined
+                            ? ` → ${selectedStep.verification.passed ? "PASSED" : "FAILED"}`
+                            : ""}
+                        </span>
+                      </div>
                     </div>
-                    <span className="node-meta">{node.summary}</span>
+                  </div>
+                )}
+
+                {(selectedStep.result || selectedStep.error) && (
+                  <div className="detail-section">
+                    <span className="section-label">{selectedStep.error ? "Step error" : "Step output"}</span>
+                    <div className="dag-log-box font-mono">
+                      <div className="dag-log-line">{selectedStep.error || selectedStep.result}</div>
+                    </div>
+                  </div>
+                )}
+
+                <div className="detail-section">
+                  <span className="section-label">Plan execution log</span>
+                  <div className="dag-log-box font-mono">
+                    {selectedPlan.execution_log.length > 0 ? (
+                      selectedPlan.execution_log.map((log, i) => (
+                        <div key={i} className="dag-log-line">
+                          {log}
+                        </div>
+                      ))
+                    ) : (
+                      <div className="dag-log-line">Awaiting execution...</div>
+                    )}
                   </div>
                 </div>
-              );
-            })}
-          </div>
-        </div>
 
-        <div className="card-cockpit dag-detail-card">
-          <div className="card-header">
-            <span className="card-badge">Step details</span>
-            <span className="font-mono text-secondary">{selectedNode.code}</span>
-          </div>
-
-          <div className="dag-detail-body">
-            <div className="detail-hero">
-              <h3 className="detail-title">{selectedNode.title}</h3>
-              <span className="detail-phase">{selectedNode.phase}</span>
-              <p className="detail-summary">{selectedNode.summary}</p>
-            </div>
-
-            <div className="detail-section">
-              <span className="section-label">Dependency prerequisites</span>
-              <div className="dep-chips-row">
-                {selectedNode.dependencies.map((dep, i) => (
-                  <span key={i} className="dep-chip font-mono">
-                    {dep}
-                  </span>
-                ))}
-              </div>
-            </div>
-
-            <div className="detail-section">
-              <span className="section-label">Verification artifacts</span>
-              <div className="dag-artifacts-list">
-                {selectedNode.artifacts.map((art, i) => (
-                  <div key={i} className="artifact-item font-mono">
-                    <span className="art-glyph">
-                      <IconFile size={13} />
+                <div className="character-banner-compact">
+                  <OrbitaCharacter size={52} />
+                  <div className="banner-info">
+                    <span className="banner-title">Orbita supervisory mesh</span>
+                    <span className="banner-sub">
+                      {selectedPlan.final_summary || "Topological execution & firewall verification active."}
                     </span>
-                    <span className="art-name">{art}</span>
                   </div>
-                ))}
+                </div>
               </div>
-            </div>
-
-            <div className="detail-section">
-              <span className="section-label">Execution log</span>
-              <div className="dag-log-box font-mono">
-                {selectedNode.logs.map((log, i) => (
-                  <div key={i} className="dag-log-line">
-                    {log}
-                  </div>
-                ))}
+            ) : (
+              <div className="dag-detail-body">
+                <p className="detail-summary">Select a step to inspect its dependencies, verification, and logs.</p>
               </div>
-            </div>
-
-            <div className="character-banner-compact">
-              <OrbitaCharacter size={52} />
-              <div className="banner-info">
-                <span className="banner-title">Orbita supervisory mesh</span>
-                <p className="banner-p">
-                  Validates execution checkpoint integrity before granting kernel execution handles.
-                </p>
-              </div>
-            </div>
+            )}
           </div>
         </div>
-      </div>
+      )}
     </div>
   );
 };

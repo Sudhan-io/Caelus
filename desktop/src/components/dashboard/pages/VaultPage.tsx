@@ -1,0 +1,760 @@
+/**
+ * CAELUS — Obsidian Vault Browser & Interactive Knowledge Graph
+ */
+
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { IconSearch } from "../../ui/Icons";
+
+export interface VaultNoteMeta {
+  id: string;
+  title: string;
+  rel_path: string;
+  folder: string;
+  links: string[];
+  tags: string[];
+}
+
+interface GraphNode {
+  id: string;
+  title: string;
+  rel_path: string;
+  folder: string;
+  tags: string[];
+  links: string[];
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  degree: number;
+}
+
+interface GraphEdge {
+  source: string;
+  target: string;
+}
+
+interface VaultPageProps {
+  onAskAboutNote?: (prompt: string) => void;
+}
+
+const VAULT_STORAGE_KEY = "caelus_obsidian_vault_path";
+
+export const VaultPage: React.FC<VaultPageProps> = ({ onAskAboutNote }) => {
+  const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+  const [vaultPath, setVaultPath] = useState<string>(() => {
+    try {
+      return localStorage.getItem(VAULT_STORAGE_KEY) || "";
+    } catch {
+      return "";
+    }
+  });
+  const [notes, setNotes] = useState<VaultNoteMeta[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState("");
+  const [viewTab, setViewTab] = useState<"graph" | "notes">("graph");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [selectedFolder, setSelectedFolder] = useState<string>("All");
+  const [selectedNote, setSelectedNote] = useState<VaultNoteMeta | null>(null);
+  const [noteContent, setNoteContent] = useState<string>("");
+  const [noteLoading, setNoteLoading] = useState(false);
+  const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
+
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const nodesRef = useRef<GraphNode[]>([]);
+  const edgesRef = useRef<GraphEdge[]>([]);
+  const hoveredNodeIdRef = useRef<string | null>(null);
+  const selectedNoteRef = useRef<VaultNoteMeta | null>(null);
+  hoveredNodeIdRef.current = hoveredNodeId;
+  selectedNoteRef.current = selectedNote;
+  const zoomRef = useRef(1);
+  const panRef = useRef({ x: 0, y: 0 });
+  const dragRef = useRef<{ active: boolean; startX: number; startY: number; origX: number; origY: number }>({
+    active: false,
+    startX: 0,
+    startY: 0,
+    origX: 0,
+    origY: 0,
+  });
+
+  // Load saved vault path from backend onboarding state if present
+  useEffect(() => {
+    if (!isTauri) return;
+    import("@tauri-apps/api/core").then(async ({ invoke }) => {
+      try {
+        const res = await invoke<{ obsidian?: { vault_path?: string }; obsidian_vault_path?: string }>("get_onboarding_state");
+        const detected = (res?.obsidian?.vault_path || res?.obsidian_vault_path || "").trim();
+        if (detected) {
+          setVaultPath(detected);
+          try {
+            localStorage.setItem(VAULT_STORAGE_KEY, detected);
+          } catch {}
+        }
+      } catch {}
+    });
+  }, [isTauri]);
+
+  const loadVaultNotes = async (pathToLoad: string) => {
+    const clean = pathToLoad.trim();
+    if (!clean) {
+      setNotes([]);
+      return;
+    }
+    setLoading(true);
+    setErrorMsg("");
+    try {
+      if (isTauri) {
+        const { invoke } = await import("@tauri-apps/api/core");
+        const res = await invoke<{ notes?: VaultNoteMeta[]; error?: string }>("list_obsidian_notes", {
+          vaultPath: clean,
+        });
+        if (res?.error) {
+          setErrorMsg(res.error);
+          setNotes([]);
+        } else {
+          const list = res?.notes || [];
+          setNotes(list);
+          if (list.length > 0 && !selectedNote) {
+            setSelectedNote(list[0]);
+          }
+        }
+      }
+    } catch (err) {
+      setErrorMsg(String(err));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (vaultPath) {
+      void loadVaultNotes(vaultPath);
+    }
+  }, [vaultPath]);
+
+  // Read note content when selectedNote changes
+  useEffect(() => {
+    if (!selectedNote || !vaultPath || !isTauri) {
+      setNoteContent("");
+      return;
+    }
+    setNoteLoading(true);
+    import("@tauri-apps/api/core")
+      .then(async ({ invoke }) => {
+        try {
+          const res = await invoke<{ content?: string }>("read_obsidian_note", {
+            vaultPath,
+            relPath: selectedNote.rel_path,
+          });
+          setNoteContent(res?.content || "");
+        } catch (err) {
+          setNoteContent(`Could not read note: ${String(err)}`);
+        } finally {
+          setNoteLoading(false);
+        }
+      });
+  }, [selectedNote, vaultPath, isTauri]);
+
+  const handlePickVault = async () => {
+    if (!isTauri) return;
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      const picked = await invoke<string | null>("pick_folder", {
+        title: "Select your Obsidian Vault folder",
+      });
+      if (picked && picked.trim()) {
+        const clean = picked.trim();
+        setVaultPath(clean);
+        setSelectedNote(null);
+        try {
+          localStorage.setItem(VAULT_STORAGE_KEY, clean);
+        } catch {}
+        try {
+          await invoke("complete_onboarding", {
+            payload: { obsidian_vault_path: clean, obsidian_enabled: true },
+          });
+        } catch {}
+      }
+    } catch (err) {
+      setErrorMsg(String(err));
+    }
+  };
+
+  const folders = useMemo(() => {
+    const set = new Set<string>(["All"]);
+    notes.forEach((n) => set.add(n.folder));
+    return Array.from(set).slice(0, 30);
+  }, [notes]);
+
+  const filteredNotes = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return notes.filter((n) => {
+      if (selectedFolder !== "All" && n.folder !== selectedFolder) return false;
+      if (!q) return true;
+      return (
+        n.title.toLowerCase().includes(q) ||
+        n.rel_path.toLowerCase().includes(q) ||
+        n.tags.some((t) => t.toLowerCase().includes(q))
+      );
+    });
+  }, [notes, selectedFolder, searchQuery]);
+
+  // Build graph nodes & edges from filtered notes
+  const { graphNodes, graphEdges, backlinksMap } = useMemo(() => {
+    const byId = new Map<string, VaultNoteMeta>();
+    filteredNotes.forEach((n) => byId.set(n.id.toLowerCase(), n));
+
+    const edges: GraphEdge[] = [];
+    const backlinks = new Map<string, VaultNoteMeta[]>();
+    const degreeMap = new Map<string, number>();
+
+    filteredNotes.forEach((n) => {
+      n.links.forEach((targetRaw) => {
+        const target = byId.get(targetRaw.toLowerCase());
+        if (target && target.rel_path !== n.rel_path) {
+          edges.push({ source: n.rel_path, target: target.rel_path });
+          degreeMap.set(n.rel_path, (degreeMap.get(n.rel_path) || 0) + 1);
+          degreeMap.set(target.rel_path, (degreeMap.get(target.rel_path) || 0) + 1);
+          const list = backlinks.get(target.rel_path) || [];
+          if (!list.some((x) => x.rel_path === n.rel_path)) {
+            list.push(n);
+            backlinks.set(target.rel_path, list);
+          }
+        }
+      });
+    });
+
+    const capped = filteredNotes.slice(0, 180);
+    const nodes: GraphNode[] = capped.map((n, idx) => {
+      const angle = idx * 2.39996; // Golden angle spiral initial layout
+      const radius = 34 + Math.sqrt(idx + 1) * 26;
+      return {
+        id: n.rel_path,
+        title: n.title,
+        rel_path: n.rel_path,
+        folder: n.folder,
+        tags: n.tags,
+        links: n.links,
+        x: Math.cos(angle) * radius,
+        y: Math.sin(angle) * radius,
+        vx: 0,
+        vy: 0,
+        degree: degreeMap.get(n.rel_path) || 0,
+      };
+    });
+
+    return { graphNodes: nodes, graphEdges: edges, backlinksMap: backlinks };
+  }, [filteredNotes]);
+
+  useEffect(() => {
+    nodesRef.current = graphNodes.map((n) => ({ ...n }));
+    edgesRef.current = graphEdges;
+  }, [graphNodes, graphEdges]);
+
+  // Force-directed monochrome constellation loop
+  useEffect(() => {
+    if (viewTab !== "graph") return;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+
+    let animId = 0;
+    let ticks = 0;
+
+    const resize = () => {
+      const parent = canvas.parentElement;
+      if (!parent) return;
+      const dpr = window.devicePixelRatio || 1;
+      canvas.width = parent.clientWidth * dpr;
+      canvas.height = parent.clientHeight * dpr;
+      canvas.style.width = `${parent.clientWidth}px`;
+      canvas.style.height = `${parent.clientHeight}px`;
+    };
+    resize();
+    window.addEventListener("resize", resize);
+
+    const stepSimulation = () => {
+      const nodes = nodesRef.current;
+      const edges = edgesRef.current;
+      const byId = new Map<string, GraphNode>();
+      nodes.forEach((n) => byId.set(n.id, n));
+
+      // Gentle repulsion + center gravity
+      for (let i = 0; i < nodes.length; i++) {
+        const a = nodes[i];
+        a.vx += -a.x * 0.004;
+        a.vy += -a.y * 0.004;
+        for (let j = i + 1; j < nodes.length; j++) {
+          const b = nodes[j];
+          const dx = a.x - b.x;
+          const dy = a.y - b.y;
+          const distSq = dx * dx + dy * dy + 12;
+          if (distSq < 26000) {
+            const force = 160 / distSq;
+            a.vx += dx * force;
+            a.vy += dy * force;
+            b.vx -= dx * force;
+            b.vy -= dy * force;
+          }
+        }
+      }
+
+      // Spring attraction along wikilinks
+      for (const e of edges) {
+        const s = byId.get(e.source);
+        const t = byId.get(e.target);
+        if (!s || !t) continue;
+        const dx = t.x - s.x;
+        const dy = t.y - s.y;
+        s.vx += dx * 0.014;
+        s.vy += dy * 0.014;
+        t.vx -= dx * 0.014;
+        t.vy -= dy * 0.014;
+      }
+
+      for (const n of nodes) {
+        n.vx *= 0.84;
+        n.vy *= 0.84;
+        n.x += n.vx;
+        n.y += n.vy;
+      }
+    };
+
+    const draw = () => {
+      const dpr = window.devicePixelRatio || 1;
+      const w = canvas.width;
+      const h = canvas.height;
+      if (ticks < 160) {
+        stepSimulation();
+        ticks++;
+      }
+
+      const isLight = document.documentElement.getAttribute("data-theme") === "light";
+      ctx.clearRect(0, 0, w, h);
+      ctx.fillStyle = isLight ? "#FAF8F4" : "#000000";
+      ctx.fillRect(0, 0, w, h);
+
+      const cx = w / 2 + panRef.current.x * dpr;
+      const cy = h / 2 + panRef.current.y * dpr;
+      const z = zoomRef.current * dpr;
+
+      const nodes = nodesRef.current;
+      const edges = edgesRef.current;
+      const byId = new Map<string, GraphNode>();
+      nodes.forEach((n) => byId.set(n.id, n));
+
+      const focusId = hoveredNodeIdRef.current || selectedNoteRef.current?.rel_path || null;
+      const connectedSet = new Set<string>();
+      if (focusId) {
+        connectedSet.add(focusId);
+        edges.forEach((e) => {
+          if (e.source === focusId) connectedSet.add(e.target);
+          if (e.target === focusId) connectedSet.add(e.source);
+        });
+      }
+
+      // Draw edges
+      for (const e of edges) {
+        const s = byId.get(e.source);
+        const t = byId.get(e.target);
+        if (!s || !t) continue;
+        const highlighted = focusId && (e.source === focusId || e.target === focusId);
+        ctx.strokeStyle = isLight
+          ? (highlighted ? "rgba(24, 24, 27, 0.55)" : "rgba(24, 24, 27, 0.14)")
+          : (highlighted ? "rgba(255, 255, 255, 0.55)" : "rgba(255, 255, 255, 0.10)");
+        ctx.lineWidth = (highlighted ? 1.4 : 0.8) * dpr;
+        ctx.beginPath();
+        ctx.moveTo(cx + s.x * z, cy + s.y * z);
+        ctx.lineTo(cx + t.x * z, cy + t.y * z);
+        ctx.stroke();
+      }
+
+      // Draw nodes & crisp labels
+      ctx.textAlign = "center";
+      ctx.font = `${11 * dpr}px "Plus Jakarta Sans", sans-serif`;
+      for (const n of nodes) {
+        const sx = cx + n.x * z;
+        const sy = cy + n.y * z;
+        const isSelected = selectedNoteRef.current?.rel_path === n.rel_path;
+        const isFocus = !focusId || connectedSet.has(n.rel_path);
+        const r = Math.min(8, 3.2 + n.degree * 0.65) * dpr;
+
+        ctx.globalAlpha = isFocus ? 1 : 0.24;
+        ctx.fillStyle = isLight
+          ? (isSelected ? "#18181B" : n.degree > 0 ? "#3F3F46" : "#71717A")
+          : (isSelected ? "#FFFFFF" : n.degree > 0 ? "#E4E4E7" : "#71717A");
+        ctx.beginPath();
+        ctx.arc(sx, sy, isSelected ? r * 1.35 : r, 0, Math.PI * 2);
+        ctx.fill();
+
+        if (isSelected) {
+          ctx.strokeStyle = isLight ? "rgba(24, 24, 27, 0.45)" : "rgba(255, 255, 255, 0.45)";
+          ctx.lineWidth = 1.5 * dpr;
+          ctx.beginPath();
+          ctx.arc(sx, sy, r * 2.1, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+
+        if (isSelected || n.id === hoveredNodeIdRef.current || zoomRef.current > 1.15 || n.degree >= 2) {
+          ctx.fillStyle = isLight
+            ? (isSelected ? "#18181B" : "#52525B")
+            : (isSelected ? "#FFFFFF" : "#A1A1AA");
+          ctx.fillText(n.title.slice(0, 26), sx, sy + r + 12 * dpr);
+        }
+      }
+      ctx.globalAlpha = 1;
+      animId = requestAnimationFrame(draw);
+    };
+
+    const handleWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const factor = e.deltaY < 0 ? 1.1 : 0.9;
+      zoomRef.current = Math.max(0.35, Math.min(3.0, zoomRef.current * factor));
+    };
+    canvas.addEventListener("wheel", handleWheel, { passive: false });
+
+    animId = requestAnimationFrame(draw);
+    return () => {
+      cancelAnimationFrame(animId);
+      window.removeEventListener("resize", resize);
+      canvas.removeEventListener("wheel", handleWheel);
+    };
+  }, [viewTab, graphNodes]);
+
+  const hitTestNode = (clientX: number, clientY: number): GraphNode | null => {
+    const canvas = canvasRef.current;
+    if (!canvas) return null;
+    const rect = canvas.getBoundingClientRect();
+    const px = clientX - rect.left - rect.width / 2 - panRef.current.x;
+    const py = clientY - rect.top - rect.height / 2 - panRef.current.y;
+    const gx = px / zoomRef.current;
+    const gy = py / zoomRef.current;
+
+    let closest: GraphNode | null = null;
+    let minD = 18 / zoomRef.current;
+    for (const n of nodesRef.current) {
+      const d = Math.hypot(n.x - gx, n.y - gy);
+      if (d < minD) {
+        minD = d;
+        closest = n;
+      }
+    }
+    return closest;
+  };
+
+  const selectedBacklinks = selectedNote ? backlinksMap.get(selectedNote.rel_path) || [] : [];
+
+  return (
+    <div className="page-container">
+      <div className="page-header-block flex-between" style={{ gap: "16px", flexWrap: "wrap" }}>
+        <div>
+          <h2 className="page-title">Obsidian Vault</h2>
+          <p className="page-subtitle">
+            Browse your notes, inspect links, and explore your local Knowledge Graph
+          </p>
+        </div>
+        <div style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
+          <button
+            type="button"
+            className="provider-action-btn"
+            onClick={handlePickVault}
+            title="Choose your local Obsidian vault folder"
+          >
+            {vaultPath ? "Change Vault" : "Select Vault Folder"}
+          </button>
+          {vaultPath && (
+            <button
+              type="button"
+              className="provider-action-btn"
+              onClick={() => void loadVaultNotes(vaultPath)}
+              disabled={loading}
+              title="Rescan markdown files and links in your vault"
+            >
+              {loading ? "Scanning..." : "Refresh"}
+            </button>
+          )}
+        </div>
+      </div>
+
+      {!vaultPath ? (
+        <div className="noir-card" style={{ maxWidth: "560px", padding: "28px" }}>
+          <span className="noir-card-index font-mono">OBSIDIAN INTEGRATION</span>
+          <h3 className="noir-card-title" style={{ marginTop: "6px" }}>Connect your Vault</h3>
+          <p className="noir-card-desc" style={{ marginBottom: "16px" }}>
+            Point CAELUS to your local Obsidian folder to browse notes, search tags, and visualize
+            how your ideas connect in the Knowledge Graph. Nothing leaves your PC.
+          </p>
+          <div>
+            <button type="button" className="noir-btn-primary" onClick={handlePickVault}>
+              Select Obsidian Vault Folder
+            </button>
+          </div>
+        </div>
+      ) : (
+        <>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "12px", marginBottom: "14px", flexWrap: "wrap" }}>
+            <div className="noir-subtabs" style={{ marginBottom: 0 }}>
+              <button
+                type="button"
+                className={`noir-subtab ${viewTab === "graph" ? "active" : ""}`}
+                onClick={() => setViewTab("graph")}
+              >
+                Knowledge Graph
+              </button>
+              <button
+                type="button"
+                className={`noir-subtab ${viewTab === "notes" ? "active" : ""}`}
+                onClick={() => setViewTab("notes")}
+              >
+                Browse Notes ({filteredNotes.length})
+              </button>
+            </div>
+
+            <div style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
+              <div style={{ position: "relative", display: "flex", alignItems: "center" }}>
+                <IconSearch size={13} />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search notes or #tags..."
+                  className="noir-input"
+                  style={{ marginLeft: "6px", width: "210px" }}
+                />
+              </div>
+              <select
+                value={selectedFolder}
+                onChange={(e) => setSelectedFolder(e.target.value)}
+                className="hotkey-display font-mono"
+                style={{ fontSize: "11px" }}
+                title="Filter by vault folder"
+              >
+                {folders.map((f) => (
+                  <option key={f} value={f}>{f}</option>
+                ))}
+              </select>
+              <span className="font-mono" style={{ fontSize: "11px", color: "var(--text-muted)" }}>
+                {notes.length} notes · {graphEdges.length} links
+              </span>
+            </div>
+          </div>
+
+          {errorMsg && (
+            <div className="onboarding-alert error" style={{ marginBottom: "12px" }}>
+              <span>{errorMsg}</span>
+            </div>
+          )}
+
+          {/* Split View: Interactive Graph (left) + Selected Note Preview & Backlinks (right) */}
+          {viewTab === "graph" ? (
+            <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1.35fr) minmax(260px, 0.95fr)", gap: "14px", height: "calc(100vh - 235px)", minHeight: "340px" }}>
+              <div
+                style={{
+                  position: "relative",
+                  background: "var(--bg-canvas)",
+                  border: "1px solid var(--border-subtle)",
+                  borderRadius: "14px",
+                  overflow: "hidden",
+                }}
+              >
+                <canvas
+                  ref={canvasRef}
+                  style={{ display: "block", width: "100%", height: "100%", cursor: hoveredNodeId ? "pointer" : "grab" }}
+                  onMouseDown={(e) => {
+                    const hit = hitTestNode(e.clientX, e.clientY);
+                    if (hit) {
+                      const found = notes.find((n) => n.rel_path === hit.rel_path);
+                      if (found) setSelectedNote(found);
+                      return;
+                    }
+                    dragRef.current = {
+                      active: true,
+                      startX: e.clientX,
+                      startY: e.clientY,
+                      origX: panRef.current.x,
+                      origY: panRef.current.y,
+                    };
+                  }}
+                  onMouseMove={(e) => {
+                    if (dragRef.current.active) {
+                      panRef.current = {
+                        x: dragRef.current.origX + (e.clientX - dragRef.current.startX),
+                        y: dragRef.current.origY + (e.clientY - dragRef.current.startY),
+                      };
+                      return;
+                    }
+                    const hit = hitTestNode(e.clientX, e.clientY);
+                    setHoveredNodeId(hit ? hit.id : null);
+                  }}
+                  onMouseUp={() => {
+                    dragRef.current.active = false;
+                  }}
+                  onMouseLeave={() => {
+                    dragRef.current.active = false;
+                    setHoveredNodeId(null);
+                  }}
+                />
+                <div style={{ position: "absolute", bottom: "10px", left: "12px", fontSize: "11px", color: "var(--text-muted)", pointerEvents: "none" }}>
+                  Click a node to read · Drag to pan · Scroll to zoom
+                </div>
+              </div>
+
+              {/* Right Panel: Selected Note Preview & Backlinks */}
+              <div
+                style={{
+                  background: "var(--bg-card)",
+                  border: "1px solid var(--border-subtle)",
+                  borderRadius: "14px",
+                  padding: "18px",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: "12px",
+                  overflowY: "auto",
+                }}
+              >
+                {selectedNote ? (
+                  <>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "10px" }}>
+                      <div>
+                        <div className="font-mono" style={{ fontSize: "10.5px", color: "var(--text-muted)" }}>
+                          {selectedNote.folder} · {selectedNote.rel_path}
+                        </div>
+                        <h3 style={{ margin: "4px 0 0", fontFamily: "var(--font-serif)", fontSize: "24px", fontWeight: 400 }}>
+                          {selectedNote.title}
+                        </h3>
+                      </div>
+                      {onAskAboutNote && (
+                        <button
+                          type="button"
+                          className="noir-btn-primary"
+                          style={{ padding: "6px 12px", fontSize: "11.5px", flexShrink: 0 }}
+                          onClick={() =>
+                            onAskAboutNote(
+                              `Read and summarize my Obsidian note "${selectedNote.rel_path}" in vault "${vaultPath}".`
+                            )
+                          }
+                        >
+                          Ask in Chat
+                        </button>
+                      )}
+                    </div>
+
+                    {selectedNote.tags.length > 0 && (
+                      <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+                        {selectedNote.tags.map((t) => (
+                          <span key={t} className="noir-chip" style={{ fontSize: "11px", padding: "3px 9px" }}>
+                            #{t}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+
+                    <div
+                      style={{
+                        flex: 1,
+                        padding: "12px",
+                        borderRadius: "10px",
+                        background: "var(--bg-canvas)",
+                        border: "1px solid var(--border-subtle)",
+                        fontSize: "13px",
+                        lineHeight: 1.6,
+                        color: "var(--text-secondary)",
+                        whiteSpace: "pre-wrap",
+                        overflowY: "auto",
+                        minHeight: "140px",
+                      }}
+                    >
+                      {noteLoading ? "Loading note..." : noteContent || "(Empty note)"}
+                    </div>
+
+                    <div>
+                      <div className="noir-micro-label font-mono" style={{ marginBottom: "6px" }}>
+                        BACKLINKS ({selectedBacklinks.length}) · OUTGOING ({selectedNote.links.length})
+                      </div>
+                      <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+                        {selectedBacklinks.map((b) => (
+                          <button
+                            key={b.rel_path}
+                            type="button"
+                            className="noir-chip"
+                            onClick={() => setSelectedNote(b)}
+                          >
+                            ← {b.title}
+                          </button>
+                        ))}
+                        {selectedNote.links.map((lnk) => {
+                          const target = notes.find((n) => n.id.toLowerCase() === lnk.toLowerCase());
+                          return (
+                            <button
+                              key={lnk}
+                              type="button"
+                              className="noir-chip"
+                              disabled={!target}
+                              onClick={() => target && setSelectedNote(target)}
+                            >
+                              → {lnk}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </>
+                ) : (
+                  <p className="noir-card-desc">Select any node in the Knowledge Graph to preview its content and links.</p>
+                )}
+              </div>
+            </div>
+          ) : (
+            /* Browse Notes List + Preview */
+            <div style={{ display: "grid", gridTemplateColumns: "minmax(240px, 0.85fr) minmax(0, 1.4fr)", gap: "14px", height: "calc(100vh - 235px)", minHeight: "420px" }}>
+              <div style={{ background: "var(--bg-card)", border: "1px solid var(--border-subtle)", borderRadius: "14px", padding: "10px", overflowY: "auto", display: "flex", flexDirection: "column", gap: "4px" }}>
+                {filteredNotes.map((n) => {
+                  const active = selectedNote?.rel_path === n.rel_path;
+                  return (
+                    <button
+                      key={n.rel_path}
+                      type="button"
+                      onClick={() => setSelectedNote(n)}
+                      style={{
+                        textAlign: "left",
+                        padding: "9px 12px",
+                        borderRadius: "8px",
+                        border: "1px solid " + (active ? "var(--border-active)" : "transparent"),
+                        background: active ? "var(--bg-card-hover)" : "transparent",
+                        color: active ? "var(--text-primary)" : "var(--text-secondary)",
+                        cursor: "pointer",
+                      }}
+                    >
+                      <div style={{ fontSize: "13px", fontWeight: active ? 600 : 500 }}>{n.title}</div>
+                      <div className="font-mono" style={{ fontSize: "10.5px", color: "var(--text-muted)" }}>
+                        {n.folder} · {n.links.length} links
+                      </div>
+                    </button>
+                  );
+                })}
+                {filteredNotes.length === 0 && (
+                  <p className="noir-card-desc" style={{ padding: "12px" }}>No matching notes found.</p>
+                )}
+              </div>
+
+              <div style={{ background: "var(--bg-card)", border: "1px solid var(--border-subtle)", borderRadius: "14px", padding: "18px", overflowY: "auto" }}>
+                {selectedNote ? (
+                  <>
+                    <div className="font-mono" style={{ fontSize: "11px", color: "var(--text-muted)" }}>{selectedNote.rel_path}</div>
+                    <h3 style={{ margin: "4px 0 12px", fontFamily: "var(--font-serif)", fontSize: "26px", fontWeight: 400 }}>{selectedNote.title}</h3>
+                    <div style={{ whiteSpace: "pre-wrap", fontSize: "13.5px", lineHeight: 1.65, color: "var(--text-secondary)" }}>
+                      {noteLoading ? "Loading note..." : noteContent || "(Empty note)"}
+                    </div>
+                  </>
+                ) : (
+                  <p className="noir-card-desc">Choose a note on the left to read it here.</p>
+                )}
+              </div>
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+};

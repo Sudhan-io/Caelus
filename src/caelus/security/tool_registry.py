@@ -142,7 +142,92 @@ class ToolRegistry:
             },
         ))
 
+        self.register(ToolCapability(
+            name="grep_search",
+            tier=PermissionTier.TIER_1_READ_ONLY,
+            description="Searches workspace files using ripgrep with secret exclusion globs",
+            parameters_schema={
+                "type": "object",
+                "required": ["pattern"],
+                "properties": {
+                    "pattern": {"type": "string"},
+                    "path": {"type": "string"},
+                    "glob_filter": {"type": "string"},
+                    "glob": {"type": "string"},
+                    "case_insensitive": {"type": "boolean"},
+                    "fixed_strings": {"type": "boolean"},
+                    "max_results": {"type": "integer"},
+                },
+                "additionalProperties": False,
+            },
+            path_arg_names=["path"],
+        ))
+
+        self.register(ToolCapability(
+            name="glob_files",
+            tier=PermissionTier.TIER_1_READ_ONLY,
+            description="Lists workspace files matching a glob pattern",
+            parameters_schema={
+                "type": "object",
+                "properties": {
+                    "pattern": {"type": "string"},
+                    "path": {"type": "string"},
+                },
+                "additionalProperties": False,
+            },
+            path_arg_names=["path"],
+        ))
+
+        self.register(ToolCapability(
+            name="tool_search",
+            tier=PermissionTier.TIER_1_READ_ONLY,
+            description="Searches available deferred tools and parameter schemas by keyword",
+            parameters_schema={
+                "type": "object",
+                "required": ["query"],
+                "properties": {
+                    "query": {"type": "string"},
+                    "limit": {"type": "integer"},
+                },
+                "additionalProperties": False,
+            },
+        ))
+
+        self.register(ToolCapability(
+            name="call_deferred_tool",
+            tier=PermissionTier.TIER_1_READ_ONLY,
+            description="Invokes a discovered deferred tool by name with explicit arguments",
+            parameters_schema={
+                "type": "object",
+                "required": ["tool_name", "arguments"],
+                "properties": {
+                    "tool_name": {"type": "string"},
+                    "arguments": {"type": "object"},
+                },
+                "additionalProperties": False,
+            },
+        ))
+
         # Tier 2: Safe Workspace Mutations (Requires Interactive Approval)
+        self.register(ToolCapability(
+            name="edit_file",
+            tier=PermissionTier.TIER_2_MUTATION,
+            description="Performs handle-first exact string replacement in a workspace file",
+            parameters_schema={
+                "type": "object",
+                "required": ["path", "old_string", "new_string"],
+                "properties": {
+                    "path": {"type": "string"},
+                    "old_string": {"type": "string"},
+                    "new_string": {"type": "string"},
+                    "expected_mtime": {"type": "number"},
+                    "expected_sha256": {"type": "string"},
+                    "replace_all": {"type": "boolean"},
+                },
+                "additionalProperties": False,
+            },
+            path_arg_names=["path"],
+        ))
         self.register(ToolCapability(
             name="write_obsidian_note",
             tier=PermissionTier.TIER_2_MUTATION,
@@ -244,6 +329,157 @@ class ToolRegistry:
             requires_double_confirmation=True,
         ))
 
+        self.register(ToolCapability(
+            name="uia_inspect_window",
+            tier=PermissionTier.TIER_1_READ_ONLY,
+            description="Inspects the foreground window's UI Automation element tree (read-only)",
+            parameters_schema={
+                "type": "object",
+                "properties": {"max_elements": {"type": "integer"}},
+                "additionalProperties": False,
+            },
+        ))
+
+        self.register(ToolCapability(
+            name="screen_capture",
+            tier=PermissionTier.TIER_2_MUTATION,
+            description="Captures a screenshot of the active monitor (excludes CAELUS windows)",
+            parameters_schema={
+                "type": "object",
+                "properties": {"monitor_index": {"type": "integer"}},
+                "additionalProperties": False,
+            },
+        ))
+
+        self.register(ToolCapability(
+            name="http_fetch",
+            tier=PermissionTier.TIER_2_MUTATION,
+            description="Fetches a public HTTP(S) URL with SSRF and DNS-rebinding protection",
+            parameters_schema={
+                "type": "object",
+                "required": ["url"],
+                "properties": {
+                    "url": {"type": "string"},
+                    "max_bytes": {"type": "integer"},
+                },
+                "additionalProperties": False,
+            },
+        ))
+
+        self.register(ToolCapability(
+            name="uia_click_element",
+            tier=PermissionTier.TIER_3_HIGH_IMPACT,
+            description="Clicks physical screen coordinates (x, y) via Win32 SendInput with anti-clickjacking guard",
+            parameters_schema={
+                "type": "object",
+                "required": ["x", "y"],
+                "properties": {
+                    "x": {"type": "integer"},
+                    "y": {"type": "integer"},
+                    "button": {"type": "string", "enum": ["left", "right"]},
+                },
+                "additionalProperties": False,
+            },
+            requires_double_confirmation=True,
+        ))
+
+        self.register(ToolCapability(
+            name="uia_type_field",
+            tier=PermissionTier.TIER_3_HIGH_IMPACT,
+            description="Focuses (x, y) and types text into a non-password UI control via Win32 SendInput",
+            parameters_schema={
+                "type": "object",
+                "required": ["x", "y", "text"],
+                "properties": {
+                    "x": {"type": "integer"},
+                    "y": {"type": "integer"},
+                    "text": {"type": "string"},
+                },
+                "additionalProperties": False,
+            },
+            requires_double_confirmation=True,
+        ))
+
+        self.register(ToolCapability(
+            name="find_symbols",
+            tier=PermissionTier.TIER_1_READ_ONLY,
+            description="Searches Python AST and TS/JS/Rust symbol definitions across the workspace",
+            parameters_schema={
+                "type": "object",
+                "required": ["query"],
+                "properties": {
+                    "query": {"type": "string"},
+                    "path": {"type": "string"},
+                    "max_results": {"type": "integer"},
+                },
+                "additionalProperties": False,
+            },
+            path_arg_names=["path"],
+        ))
+
+        self.register(ToolCapability(
+            name="get_file_outline",
+            tier=PermissionTier.TIER_1_READ_ONLY,
+            description="Returns a structured AST/symbol outline for a single workspace source file",
+            parameters_schema={
+                "type": "object",
+                "required": ["path"],
+                "properties": {
+                    "path": {"type": "string"},
+                },
+                "additionalProperties": False,
+            },
+            path_arg_names=["path"],
+        ))
+
+        self.register(ToolCapability(
+            name="apply_multi_file_patch",
+            tier=PermissionTier.TIER_2_MUTATION,
+            description="Atomically edits multiple workspace files with pre-flight PathGuard verification and rollback",
+            parameters_schema={
+                "type": "object",
+                "required": ["edits"],
+                "properties": {
+                    "edits": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["path"],
+                            "properties": {
+                                "path": {"type": "string"},
+                                "old_text": {"type": "string"},
+                                "new_text": {"type": "string"},
+                                "old_string": {"type": "string"},
+                                "new_string": {"type": "string"},
+                            },
+                            "additionalProperties": False,
+                        },
+                    },
+                },
+                "additionalProperties": False,
+            },
+        ))
+
+        self.register(ToolCapability(
+            name="run_build_tests",
+            tier=PermissionTier.TIER_3_HIGH_IMPACT,
+            description="Executes a structured build or test runner inside Win32 Job Object Profile B",
+            parameters_schema={
+                "type": "object",
+                "required": ["action"],
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["pytest", "cargo_test", "npm_test", "npm_build", "git_status", "git_diff"],
+                    },
+                    "target": {"type": "string"},
+                    "timeout_seconds": {"type": "number"},
+                },
+                "additionalProperties": False,
+            },
+            requires_double_confirmation=True,
+        ))
+
         # Prohibited Tools (Hard Deny)
         for prohibited_name in ["format_disk", "reg_delete", "disable_firewall", "elevate_uac"]:
             self.register(ToolCapability(
@@ -307,5 +543,9 @@ class ToolRegistry:
             elif expected_type == "object":
                 if not isinstance(val, dict):
                     return False, f"Parameter '{prop_name}' must be of type object, got {type(val).__name__}."
+
+            allowed_enum = prop_spec.get("enum")
+            if isinstance(allowed_enum, list) and val not in allowed_enum:
+                return False, f"Parameter '{prop_name}' must be one of {allowed_enum}, got {val!r}."
 
         return True, None

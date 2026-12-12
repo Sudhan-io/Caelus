@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
+import os
 import shutil
 import json
+import stat
 import sys
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from caelus.protocols import CaelusError
-from caelus.security.path_guard import WindowsPathGuard
+from caelus.security.path_guard import PROTECTED_DIRECTORY_NAMES, WindowsPathGuard
 from caelus.security.process_guard import WindowsProcessGuard, _is_in_trusted_system_dirs
 from caelus.types import JobProfile
 
@@ -197,12 +201,61 @@ async def rg_search(
     return matches
 
 
+_BUILD_CACHE_EXCLUDES: tuple[str, ...] = (
+    "!node_modules/**",
+    "!target/**",
+    "!.venv/**",
+    "!venv/**",
+    "!dist/**",
+    "!build/**",
+    "!__pycache__/**",
+)
+
+_FALLBACK_PRUNE_DIRS: frozenset[str] = frozenset({
+    "node_modules",
+    "target",
+    ".venv",
+    "venv",
+    "dist",
+    "build",
+    "__pycache__",
+}) | PROTECTED_DIRECTORY_NAMES
+
+_FALLBACK_SECRET_SUFFIXES: tuple[str, ...] = (
+    ".env",
+    ".key",
+    ".pem",
+    ".pkcs12",
+    ".pfx",
+    ".p12",
+    ".kdbx",
+    ".keystore",
+    ".jks",
+)
+
+
+def _is_secret_filename(name: str) -> bool:
+    low = name.lower()
+    if low == ".env" or low.startswith(".env."):
+        return True
+    if low.endswith(_FALLBACK_SECRET_SUFFIXES):
+        return True
+    if any(tok in low for tok in ("id_rsa", "id_ed25519", "id_ecdsa", "id_dsa", "credential", "service_account", "service-account")):
+        return True
+    if low in ("master.key", "audit.db", "audit.key", "audit_ledger.db", "audit_secrets", "secrets", "htpasswd"):
+        return True
+    if low.startswith(("audit_secrets.", "secrets.")):
+        return True
+    return False
+
+
 async def rg_glob_files(
     workspace_root: Path,
     pattern: Optional[str] = None,
     path: Optional[str] = None,
     max_results: int = 500,
     timeout_sec: float = 10.0,
+    exclude_build_dirs: bool = False,
 ) -> List[str]:
     """List files via sandboxed `rg --files --no-follow` with secret exclusion and PathGuard filtering."""
     if max_results <= 0:
@@ -220,6 +273,9 @@ async def rg_glob_files(
     # Place user pattern BEFORE _SECRET_EXCLUDES so trailing '!' exclusions cannot be overridden
     if pattern:
         args.extend(["--glob", _validate_glob_arg(pattern)])
+    if exclude_build_dirs:
+        for excl in _BUILD_CACHE_EXCLUDES:
+            args.extend(["--glob", excl])
     for excl in _SECRET_EXCLUDES:
         args.extend(["--glob", excl])
     args.extend(["--", str(target_path)])
@@ -263,11 +319,84 @@ async def rg_glob_files(
         if not path_guard.is_safe_path(str(candidate), mode="read"):
             continue
         try:
-            rel_path = str(candidate.resolve().relative_to(path_guard.workspace_root)).replace("\\", "/")
+            resolved_cand = candidate.resolve()
+            cand_s = str(resolved_cand)
+            root_s = str(path_guard.workspace_root)
+            if cand_s.startswith("\\\\?\\"):
+                cand_s = cand_s[4:]
+            if root_s.startswith("\\\\?\\"):
+                root_s = root_s[4:]
+            rel_path = str(Path(cand_s).relative_to(Path(root_s))).replace("\\", "/")
         except Exception:
-            rel_path = str(candidate).replace("\\", "/")
+            continue
         files.append(rel_path)
         if len(files) >= max_results:
             break
 
     return files
+
+
+def _is_reparse_or_unsafe(path_guard: WindowsPathGuard, dir_path: Path) -> bool:
+    try:
+        st = os.lstat(dir_path)
+        attrs = getattr(st, "st_file_attributes", 0)
+        if attrs & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x0400):
+            return True
+    except OSError:
+        return True
+    return not path_guard.is_safe_path(str(dir_path), mode="read")
+
+
+async def list_workspace_files_safe(
+    workspace_root: Path,
+    max_results: int = 1000,
+    timeout_sec: float = 5.0,
+) -> List[str]:
+    """List workspace files for FileIndex using sandboxed rg with bounded os.walk fallback."""
+    try:
+        return await rg_glob_files(
+            workspace_root=workspace_root,
+            max_results=max_results,
+            timeout_sec=timeout_sec,
+            exclude_build_dirs=True,
+        )
+    except CaelusError as exc:
+        if "timed out" in str(exc).lower():
+            raise
+        path_guard = WindowsPathGuard(workspace_root=workspace_root)
+        root = path_guard.workspace_root
+        if not root.is_dir():
+            return []
+
+        def _walk_sync() -> List[str]:
+            deadline = time.monotonic() + timeout_sec
+            collected: List[str] = []
+            for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+                if time.monotonic() >= deadline:
+                    break
+                safe_dirs: List[str] = []
+                for d in sorted(dirnames):
+                    if d.lower() in _FALLBACK_PRUNE_DIRS or d.startswith("."):
+                        continue
+                    if _is_reparse_or_unsafe(path_guard, Path(dirpath) / d):
+                        continue
+                    safe_dirs.append(d)
+                dirnames[:] = safe_dirs
+                for fname in sorted(filenames):
+                    if time.monotonic() >= deadline:
+                        return collected
+                    if _is_secret_filename(fname):
+                        continue
+                    candidate = Path(dirpath) / fname
+                    if not path_guard.is_safe_path(str(candidate), mode="read"):
+                        continue
+                    try:
+                        rel = str(candidate.resolve().relative_to(root)).replace("\\", "/")
+                    except Exception:
+                        continue
+                    collected.append(rel)
+                    if len(collected) >= max_results:
+                        return collected
+            return collected
+
+        return await asyncio.wait_for(asyncio.to_thread(_walk_sync), timeout=timeout_sec + 0.5)

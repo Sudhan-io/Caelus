@@ -2,8 +2,30 @@
  * CAELUS — Job Object & Invariant Observatory Viewport
  */
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { IconRefresh, IconTerminal } from "../../ui/Icons";
+
+export interface ShadowRuleItem {
+  rule_id: string;
+  tool_pattern: string;
+  action: string;
+  shadowed_by_id: string;
+  shadowed_by_action: string;
+  reason: string;
+}
+
+interface SecurityTelemetryPayload {
+  audit_valid?: boolean;
+  audit_locked?: boolean;
+  audit_records?: number;
+  audit_error?: string | null;
+  tombstone_count?: number;
+  tombstone_locked?: boolean;
+  quarantine_mode?: boolean;
+  quarantine_reason?: string;
+  shadow_rules?: ShadowRuleItem[];
+  recent_events?: Array<Record<string, unknown>>;
+}
 
 interface ObservatoryPageProps {
   daemonConnected: boolean;
@@ -11,6 +33,7 @@ interface ObservatoryPageProps {
   gatewayPolicy: string;
   mutexHeld: boolean;
   auditLocked: boolean;
+  shadowRules?: ShadowRuleItem[];
   onRecheckHealth?: () => Promise<void>;
 }
 
@@ -29,19 +52,50 @@ export const ObservatoryPage: React.FC<ObservatoryPageProps> = ({
   gatewayPolicy,
   mutexHeld,
   auditLocked,
+  shadowRules = [],
   onRecheckHealth,
 }) => {
+  const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
   const [isVerifying, setIsVerifying] = useState(false);
+  const [showTechnicalDetails, setShowTechnicalDetails] = useState(false);
   const [lastVerified, setLastVerified] = useState<string>("Active baseline");
-  const [verificationSuccess, setVerificationSuccess] = useState<boolean>(true);
+  const [verificationSuccess, setVerificationSuccess] = useState<boolean>(!auditLocked);
+  const [telemetry, setTelemetry] = useState<SecurityTelemetryPayload | null>(null);
   const resolvedSid = userSid || "<resolving-sid>";
   const mutexName = `Global\\CaelusCoreInstanceMutex-${resolvedSid}`;
   const isLocalOnly = (gatewayPolicy || "local_only").toLowerCase() === "local_only";
-  const [auditLogs, setAuditLogs] = useState<string[]>([
-    `[${new Date().toLocaleTimeString()}] INVARIANT_BOOTSTRAP: Win32 Job Object Profile A anchored`,
-    `[${new Date().toLocaleTimeString()}] MUTEX_LOCK: ${mutexName}`,
-    `[${new Date().toLocaleTimeString()}] HMAC_CHAIN: SHA-256 ledger ring integrity confirmed`,
-  ]);
+
+  const formatAuditEvent = (ev: Record<string, unknown>): string => {
+    const seq = ev.sequence_id !== undefined ? `#${ev.sequence_id}` : "#?";
+    const tool = String(ev.tool_name || ev.event_type || ev.action || "AUDIT");
+    const status = String(ev.decision || ev.status || "recorded");
+    const tsRaw = typeof ev.timestamp === "number" ? new Date(ev.timestamp * 1000).toLocaleTimeString() : String(ev.timestamp || "");
+    return `[${tsRaw || "ledger"}] ${seq} ${tool} → ${status}`;
+  };
+
+  const fetchSecurityTelemetry = async () => {
+    if (!isTauri) return;
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      const data = await invoke<SecurityTelemetryPayload>("get_security_telemetry", { limit: 30 });
+      setTelemetry(data);
+      const ok = Boolean(data.audit_valid) && !data.audit_locked && !data.tombstone_locked;
+      setVerificationSuccess(ok);
+      setLastVerified(new Date().toLocaleTimeString());
+    } catch {}
+  };
+
+  useEffect(() => {
+    void fetchSecurityTelemetry();
+  }, [daemonConnected]);
+
+  const effectiveShadowRules = telemetry?.shadow_rules ?? shadowRules;
+  const effectiveAuditLocked = telemetry?.audit_locked ?? auditLocked;
+  const auditLogs: string[] = telemetry?.recent_events?.length
+    ? telemetry.recent_events.map(formatAuditEvent)
+    : daemonConnected
+    ? ["No audit ledger entries recorded in current session yet."]
+    : ["Daemon quiescent — connect daemon to inspect live HMAC audit stream."];
 
   const auditMatrix: InvariantAuditEntry[] = [
     {
@@ -79,10 +133,12 @@ export const ObservatoryPage: React.FC<ObservatoryPageProps> = ({
     {
       id: "inv_hmac",
       name: "HMAC audit ledger",
-      target: "Cryptographic tamper seal",
+      target: telemetry ? `${telemetry.audit_records ?? 0} verified records · ${telemetry.tombstone_count ?? 0} tombstones` : "Cryptographic tamper seal",
       enforcement: "HMAC-SHA256 append-only chain",
-      status: !auditLocked ? "Verified" : "Violated",
-      details: !auditLocked ? "Ledger chain unbroken; zero signature violations" : "Tamper lock triggered",
+      status: !effectiveAuditLocked && (telemetry ? telemetry.audit_valid !== false : true) ? "Verified" : "Violated",
+      details:
+        telemetry?.audit_error ||
+        (!effectiveAuditLocked ? "Ledger chain unbroken; zero signature violations" : "Tamper lock triggered"),
     },
     {
       id: "inv_egress",
@@ -101,26 +157,12 @@ export const ObservatoryPage: React.FC<ObservatoryPageProps> = ({
     try {
       if (onRecheckHealth) {
         await onRecheckHealth();
-      } else if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
-        const { invoke } = await import("@tauri-apps/api/core");
-        await invoke("get_daemon_health");
-      } else {
-        await new Promise((r) => setTimeout(r, 500));
       }
-
+      await fetchSecurityTelemetry();
       setLastVerified(now);
-      setVerificationSuccess(!auditLocked && mutexHeld);
-      setAuditLogs((prev) => [
-        `[${now}] REVERIFY_CYCLE: All 6 kernel invariants probed — validated`,
-        ...prev.slice(0, 9),
-      ]);
-    } catch (err) {
+    } catch {
       setLastVerified(now);
       setVerificationSuccess(false);
-      setAuditLogs((prev) => [
-        `[${now}] REVERIFY_CYCLE_ERROR: ${err}`,
-        ...prev.slice(0, 9),
-      ]);
     } finally {
       setIsVerifying(false);
     }
@@ -130,26 +172,35 @@ export const ObservatoryPage: React.FC<ObservatoryPageProps> = ({
     <div className="page-container observatory-page">
       <div className="page-header-block flex-between">
         <div>
-          <h2 className="page-title">Job object and invariant observatory</h2>
+          <h2 className="page-title">Security &amp; Safety Monitor</h2>
           <p className="page-subtitle">
-            Real-time verification of Win32 isolation profiles, quotas, and cryptographic audit ledgers
+            Live verification of sandbox isolation, privacy rules, and tamper-proof activity logs
           </p>
         </div>
 
         <div className="observatory-action-bar">
           <div className="last-verified-label">
-            <span className="lbl-title">Last audit</span>
+            <span className="lbl-title">Last check</span>
             <span className="lbl-val font-mono tabular-nums">{lastVerified}</span>
           </div>
+          <button
+            type="button"
+            className="provider-action-btn"
+            onClick={() => setShowTechnicalDetails((v) => !v)}
+            title="Show or hide low-level Windows sandbox and audit logs"
+          >
+            {showTechnicalDetails ? "Hide Technical Details" : "Show Technical Details"}
+          </button>
           <button
             className={`reverify-btn ${isVerifying ? "verifying" : ""}`}
             onClick={handleReverify}
             disabled={isVerifying}
+            title="Verify that CAELUS safety boundaries and logs are healthy"
           >
             <span className={`reverify-icon ${isVerifying ? "spin" : ""}`}>
               <IconRefresh size={14} />
             </span>
-            <span>{isVerifying ? "Verifying invariants" : "Re-verify invariants"}</span>
+            <span>{isVerifying ? "Checking safety..." : "Run Safety Check"}</span>
           </button>
         </div>
       </div>
@@ -157,45 +208,36 @@ export const ObservatoryPage: React.FC<ObservatoryPageProps> = ({
       <div className="observatory-grid">
         <div className="card-cockpit profile-a-card">
           <div className="card-header">
-            <span className="card-badge">Job object profile A</span>
-            <span className="status-pill online">Active</span>
+            <span className="card-badge">File &amp; App Protection</span>
+            <span className="status-pill online">{verificationSuccess ? "Protected" : "Check Needed"}</span>
           </div>
           <div className="profile-spec">
-            <div className="quota-pill tabular-nums">512 MB hard commit cap</div>
+            <div className="quota-pill tabular-nums">Permission required for edits</div>
             <p className="profile-p">
-              Dedicated single-process Job Object container for lightweight local tool executions and read-only diagnostics.
+              CAELUS stays inside your approved folders and always asks before changing files or running commands.
             </p>
-            <ul className="spec-bullets">
-              <li>Limit: <code>JOB_OBJECT_LIMIT_JOB_MEMORY</code> (512 MB)</li>
-              <li>Process tree: Single process maximum</li>
-              <li>Lifecycle: Terminated upon handle close</li>
-            </ul>
           </div>
         </div>
 
         <div className="card-cockpit profile-b-card">
           <div className="card-header">
-            <span className="card-badge">Job object profile B</span>
-            <span className="status-pill online">Build sandbox</span>
+            <span className="card-badge">Safe Build &amp; Test Runner</span>
+            <span className="status-pill online">Isolated</span>
           </div>
           <div className="profile-spec">
-            <div className="quota-pill accent tabular-nums">2048 MB hard commit cap</div>
+            <div className="quota-pill accent tabular-nums">Memory-capped sandbox</div>
             <p className="profile-p">
-              Multi-process build and test execution sandbox for compiler workloads (<code>cargo</code>, <code>npm</code>, <code>pytest</code>).
+              Project checks like build or test runs execute inside an isolated Windows sandbox so they cannot hang your PC.
             </p>
-            <ul className="spec-bullets">
-              <li>Limit: <code>JOB_OBJECT_LIMIT_JOB_MEMORY</code> (2048 MB)</li>
-              <li>Process tree: Multi-process with <code>KILL_ON_JOB_CLOSE</code></li>
-              <li>Assignment: Process created suspended before job assignment</li>
-            </ul>
           </div>
         </div>
 
+        {showTechnicalDetails && (
         <div className="card-cockpit invariants-status-card">
           <div className="card-header">
-            <span className="card-badge">Invariant integrity matrix</span>
+            <span className="card-badge">System Safety Checks</span>
             <span className={`card-subtitle ${verificationSuccess ? "text-emerald" : "text-rose"}`}>
-              {verificationSuccess ? "All invariants satisfied" : "Invariant alert"}
+              {verificationSuccess ? "All safety checks passed" : "Safety alert"}
             </span>
           </div>
 
@@ -240,6 +282,28 @@ export const ObservatoryPage: React.FC<ObservatoryPageProps> = ({
           <div className="audit-terminal-section">
             <div className="terminal-header">
               <span className="font-mono text-secondary flex-center-gap">
+                <IconTerminal size={13} /> Shadowed security rules
+              </span>
+              <span className="text-muted text-xs">{effectiveShadowRules.length} detected</span>
+            </div>
+            <div className="audit-log-terminal">
+              {effectiveShadowRules.length === 0 ? (
+                <div className="log-line font-mono text-muted">
+                  No shadowed rules detected. Precedence: PROHIBITED / PathGuard &gt; Deny &gt; Ask &gt; Allow.
+                </div>
+              ) : (
+                effectiveShadowRules.map((sr, idx) => (
+                  <div key={`${sr.rule_id}_${idx}`} className="log-line font-mono">
+                    [{sr.tool_pattern}] {sr.rule_id} ({sr.action}) shadowed by {sr.shadowed_by_id} ({sr.shadowed_by_action}) — {sr.reason}
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+
+          <div className="audit-terminal-section">
+            <div className="terminal-header">
+              <span className="font-mono text-secondary flex-center-gap">
                 <IconTerminal size={13} /> Kernel audit ledger stream
               </span>
               <span className="text-muted text-xs">Append-only HMAC verifier</span>
@@ -253,6 +317,7 @@ export const ObservatoryPage: React.FC<ObservatoryPageProps> = ({
             </div>
           </div>
         </div>
+        )}
       </div>
     </div>
   );

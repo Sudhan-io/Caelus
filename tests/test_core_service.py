@@ -9,6 +9,7 @@ import pytest
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
+from caelus.config import CaelusConfig
 from caelus.core import CaelusCoreService, SingleInstanceError
 from caelus.gateway.router import ModelGateway, RoutingPolicy
 from caelus.security.audit_ledger import AuditIntegrityError, AuditLedger, AuditVerificationResult
@@ -34,11 +35,12 @@ def test_zero_qt_imports_in_core_package():
 
 
 @pytest.mark.asyncio
-async def test_core_service_lifecycle_headless():
+async def test_core_service_lifecycle_headless(tmp_path: Path):
     """CaelusCoreService starts, health checks, and stops cleanly without Qt."""
-    # Use unique test SID to prevent collision with other tests
+    # Use unique test SID and isolated config/data_dir to prevent host state leakage
     test_sid = "S-1-5-21-test-lifecycle-001"
-    service = CaelusCoreService(user_sid=test_sid)
+    cfg = CaelusConfig(workspace_root=tmp_path, data_dir=tmp_path / "data")
+    service = CaelusCoreService(cfg=cfg, user_sid=test_sid)
 
     assert service.is_running is False
     hc_before = service.health_check()
@@ -57,14 +59,15 @@ async def test_core_service_lifecycle_headless():
 
 
 @pytest.mark.asyncio
-async def test_duplicate_instance_mutex_rejected():
+async def test_duplicate_instance_mutex_rejected(tmp_path: Path):
     """Attempting to start a second service instance with the same SID raises SingleInstanceError."""
     if sys.platform != "win32":
         pytest.skip("Win32 mutex enforcement test requires Windows")
 
     test_sid = "S-1-5-21-test-mutex-collision-002"
-    service1 = CaelusCoreService(user_sid=test_sid)
-    service2 = CaelusCoreService(user_sid=test_sid)
+    cfg = CaelusConfig(workspace_root=tmp_path, data_dir=tmp_path / "data")
+    service1 = CaelusCoreService(cfg=cfg, user_sid=test_sid)
+    service2 = CaelusCoreService(cfg=cfg, user_sid=test_sid)
 
     await service1.start()
     try:
@@ -95,7 +98,7 @@ async def test_audit_ledger_fail_closed_on_corruption():
 
 
 @pytest.mark.asyncio
-async def test_dispatch_turn_streaming():
+async def test_dispatch_turn_streaming(tmp_path: Path):
     """dispatch_turn streams tokens and updates history correctly."""
     test_sid = "S-1-5-21-test-dispatch-004"
 
@@ -109,7 +112,9 @@ async def test_dispatch_turn_streaming():
 
     mock_gateway.stream_chat = fake_stream_chat
 
+    cfg = CaelusConfig(workspace_root=tmp_path, data_dir=tmp_path / "data")
     service = CaelusCoreService(
+        cfg=cfg,
         gateway=mock_gateway,
         user_sid=test_sid,
         enforce_mutex=False,

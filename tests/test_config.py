@@ -10,7 +10,7 @@ def test_default_config():
     assert cfg.local_model == "llama3.2:3b"
     assert cfg.fallback_model == "google/gemini-2.5-flash"
     assert cfg.ollama_url == "http://localhost:11434"
-    assert cfg.timeout_seconds == 30
+    assert cfg.timeout_seconds == 120
     assert cfg.workspace_root.exists()
 
 def test_save_and_load_config(tmp_path: Path):
@@ -58,7 +58,7 @@ def test_keyring_secret_management(monkeypatch):
 def test_speech_config_defaults():
     cfg = CaelusConfig()
     assert hasattr(cfg, "speech")
-    assert cfg.speech.stt_model_size == "large-v3-turbo"
+    assert cfg.speech.stt_model_size == "base.en"
     assert cfg.speech.stt_cpu_threads == 4
     assert cfg.speech.stt_p_cores == [0, 1, 2, 3]
     assert cfg.speech.pre_speech_buffer_ms == 200
@@ -202,7 +202,7 @@ def test_load_from_file_validation_error_fallback(tmp_path: Path):
     cfg_file.write_text(json.dumps({"timeout_seconds": "not-an-integer"}), encoding="utf-8")
 
     loaded = CaelusConfig.load_from_file(cfg_file)
-    assert loaded.timeout_seconds == 30
+    assert loaded.timeout_seconds == 120
 
     backup_file = tmp_path / "config.json.corrupted"
     assert backup_file.exists()

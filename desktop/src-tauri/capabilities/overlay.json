@@ -1,0 +1,10 @@
+{
+  "$schema": "https://raw.githubusercontent.com/tauri-apps/tauri/dev/crates/tauri-config-schema/schema.json",
+  "identifier": "overlay",
+  "description": "Minimal read/event-only capability for the non-focusing WDA_EXCLUDEFROMCAPTURE annotation overlay",
+  "windows": ["overlay"],
+  "permissions": [
+    "core:default",
+    "core:event:default"
+  ]
+}

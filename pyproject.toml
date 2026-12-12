@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "caelus"
-version = "0.1.0"
+version = "1.0.0"
 description = "CAELUS — Personal AI Desktop Assistant for Windows 11"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -34,6 +34,7 @@ speech = [
     "numpy>=1.26.0",
     "onnxruntime>=1.17.0",
     "faster-whisper>=1.0.0",
+    "kokoro-onnx>=0.4.0",
 ]
 desktop = [
     "uiautomation>=2.0.19",

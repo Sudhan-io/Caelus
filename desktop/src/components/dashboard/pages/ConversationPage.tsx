@@ -1,5 +1,6 @@
 import React, { useState, useRef, useEffect } from "react";
 import { IconCheck } from "../../ui/Icons";
+import { searchFilesTimeSliced } from "../../../utils/fileIndex";
 import {
   CharacterFamily,
   SaturaCharacter,
@@ -8,12 +9,33 @@ import {
   ThenaCharacter,
 } from "../../characters/CelestialCharacters";
 
+export interface CitationEntry {
+  id?: string;
+  category?: string;
+  trust_tier: string;
+  source_url?: string | null;
+}
+
+export interface ToolTraceEntry {
+  toolName: string;
+  callId?: string;
+  status: "completed" | "failed" | "running";
+  summary: string;
+  durationMs?: number | null;
+  isCached?: boolean;
+  trustTier?: string;
+  sourceUrl?: string | null;
+}
+
 export interface ChatMessage {
   id: string;
   role: "user" | "assistant";
   content: string;
   timestamp: string;
   isInterrupted?: boolean;
+  failoverProvider?: string | null;
+  traces?: ToolTraceEntry[];
+  citations?: CitationEntry[];
 }
 
 export interface ChatThread {
@@ -29,6 +51,10 @@ interface ConversationPageProps {
   messages: ChatMessage[];
   onSendMessage: (text: string) => Promise<void>;
   isGenerating: boolean;
+  streamingText?: string;
+  streamingStatus?: string;
+  streamingTraces?: ToolTraceEntry[];
+  streamingFailoverProvider?: string | null;
   onInterruptStream: () => void;
   userSid?: string;
   threads: ChatThread[];
@@ -38,6 +64,9 @@ interface ConversationPageProps {
   onDeleteThread: (threadId: string) => void;
   selectedFamily: CharacterFamily;
   onSelectFamily: (family: CharacterFamily) => void;
+  workspaceFiles?: string[];
+  pendingFileInsert?: string | null;
+  onConsumePendingFileInsert?: () => void;
 }
 
 const COMPANION_OPTIONS: { id: CharacterFamily; label: string; tagline: string }[] = [
@@ -57,6 +86,10 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
   messages,
   onSendMessage,
   isGenerating,
+  streamingText = "",
+  streamingStatus = "",
+  streamingTraces = [],
+  streamingFailoverProvider = null,
   onInterruptStream,
   threads,
   activeThreadId,
@@ -65,11 +98,59 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
   onDeleteThread,
   selectedFamily,
   onSelectFamily,
+  workspaceFiles = [],
+  pendingFileInsert = null,
+  onConsumePendingFileInsert,
 }) => {
   const [inputText, setInputText] = useState("");
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [expandedTraces, setExpandedTraces] = useState<Record<string, boolean>>({});
+  const [mentionFiles, setMentionFiles] = useState<string[]>([]);
+  const [mentionIndex, setMentionIndex] = useState(0);
+  const [cursorPos, setCursorPos] = useState<number>(0);
   const endRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  const textBeforeCursor = inputText.slice(0, Math.min(cursorPos, inputText.length));
+  const mentionMatch = /(?:^|\s)@([^\s@]*)$/.exec(textBeforeCursor);
+  const mentionQuery = mentionMatch ? mentionMatch[1] : null;
+
+  useEffect(() => {
+    if (pendingFileInsert) {
+      setInputText((prev) => {
+        const sep = prev.length > 0 && !prev.endsWith(" ") && !prev.endsWith("\n") ? " " : "";
+        return `${prev}${sep}@${pendingFileInsert} `;
+      });
+      onConsumePendingFileInsert?.();
+      setTimeout(() => textareaRef.current?.focus(), 20);
+    }
+  }, [pendingFileInsert, onConsumePendingFileInsert]);
+
+  useEffect(() => {
+    setMentionFiles([]);
+    if (mentionQuery === null || workspaceFiles.length === 0) {
+      return;
+    }
+    const ctrl = new AbortController();
+    searchFilesTimeSliced(workspaceFiles, mentionQuery, 8, ctrl.signal).then((res) => {
+      if (!ctrl.signal.aborted) {
+        setMentionFiles(res.map((r) => r.path));
+        setMentionIndex(0);
+      }
+    });
+    return () => ctrl.abort();
+  }, [mentionQuery, workspaceFiles]);
+
+  const applyMention = (filePath: string) => {
+    if (!mentionMatch) return;
+    const caret = Math.min(cursorPos, inputText.length);
+    const replaceStart = caret - mentionMatch[1].length - 1;
+    const next = `${inputText.slice(0, replaceStart)}@${filePath} ${inputText.slice(caret)}`;
+    setInputText(next);
+    setCursorPos(replaceStart + filePath.length + 2);
+    setMentionFiles([]);
+    setTimeout(() => textareaRef.current?.focus(), 0);
+  };
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -91,11 +172,37 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (mentionFiles.length > 0 && mentionQuery !== null) {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        setMentionIndex((prev) => (prev + 1) % mentionFiles.length);
+        return;
+      }
+      if (e.key === "ArrowUp") {
+        e.preventDefault();
+        setMentionIndex((prev) => (prev - 1 + mentionFiles.length) % mentionFiles.length);
+        return;
+      }
+      if ((e.key === "Enter" && !e.shiftKey) || e.key === "Tab") {
+        e.preventDefault();
+        if (mentionFiles[mentionIndex]) {
+          applyMention(mentionFiles[mentionIndex]);
+        }
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setMentionFiles([]);
+        return;
+      }
+    }
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       handleSubmit();
     } else if (e.key === "Escape" && isGenerating) {
       e.preventDefault();
+      e.stopPropagation();
       onInterruptStream();
     }
   };
@@ -132,10 +239,10 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
       {/* Left Chat History Sidebar */}
       <aside
         style={{
-          width: "248px",
-          minWidth: "220px",
-          borderRight: "1px solid rgba(255,255,255,0.08)",
-          background: "rgba(9, 13, 21, 0.65)",
+          width: "220px",
+          minWidth: "200px",
+          borderRight: "1px solid var(--border-subtle)",
+          background: "var(--bg-sidebar)",
           display: "flex",
           flexDirection: "column",
           padding: "14px 12px",
@@ -146,11 +253,11 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
           onClick={onNewThread}
           style={{
             width: "100%",
-            padding: "10px 12px",
-            borderRadius: "10px",
-            border: "1px solid rgba(34, 211, 238, 0.35)",
-            background: "rgba(34, 211, 238, 0.12)",
-            color: "#e0f2fe",
+            padding: "9px 12px",
+            borderRadius: "999px",
+            border: "none",
+            background: "var(--text-primary)",
+            color: "var(--bg-deep)",
             fontSize: "13px",
             fontWeight: 600,
             cursor: "pointer",
@@ -233,19 +340,19 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
             alignItems: "center",
             justifyContent: "space-between",
             padding: "10px 22px",
-            borderBottom: "1px solid rgba(255,255,255,0.07)",
-            background: "rgba(10, 14, 22, 0.35)",
+            borderBottom: "1px solid var(--border-subtle)",
+            background: "var(--bg-canvas)",
           }}
         >
           <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
             {renderAvatar(34, isGenerating)}
             <div>
-              <div style={{ fontSize: "14px", fontWeight: 600 }}>{activeMeta.label}</div>
-              <div style={{ fontSize: "11.5px", opacity: 0.6 }}>{activeMeta.tagline}</div>
+              <div style={{ fontFamily: "var(--font-serif)", fontSize: "20px", fontWeight: 400, lineHeight: 1.1 }}>{activeMeta.label}</div>
+              <div style={{ fontSize: "11.5px", color: "var(--text-muted)" }}>{activeMeta.tagline}</div>
             </div>
           </div>
 
-          <div style={{ display: "flex", gap: "6px", background: "rgba(255,255,255,0.03)", padding: "4px", borderRadius: "10px", border: "1px solid rgba(255,255,255,0.07)" }}>
+          <div style={{ display: "flex", gap: "4px", background: "var(--bg-card)", padding: "4px", borderRadius: "999px", border: "1px solid var(--border-subtle)" }}>
             {COMPANION_OPTIONS.map((c) => {
               const sel = selectedFamily === c.id;
               return (
@@ -254,13 +361,13 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
                   onClick={() => onSelectFamily(c.id)}
                   style={{
                     padding: "5px 12px",
-                    borderRadius: "7px",
+                    borderRadius: "999px",
                     border: "none",
                     cursor: "pointer",
                     fontSize: "12px",
                     fontWeight: sel ? 600 : 400,
-                    background: sel ? "rgba(34, 211, 238, 0.16)" : "transparent",
-                    color: sel ? "#e0f2fe" : "rgba(255,255,255,0.65)",
+                    background: sel ? "var(--text-primary)" : "transparent",
+                    color: sel ? "var(--bg-deep)" : "var(--text-secondary)",
                   }}
                 >
                   {c.label}
@@ -318,13 +425,14 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
                 >
                   <div
                     style={{
-                      maxWidth: isUser ? "78%" : "88%",
-                      padding: "12px 16px",
-                      borderRadius: isUser ? "16px 16px 4px 16px" : "16px 16px 16px 4px",
-                      background: isUser ? "rgba(34, 211, 238, 0.14)" : "rgba(255, 255, 255, 0.04)",
-                      border: isUser ? "1px solid rgba(34, 211, 238, 0.28)" : "1px solid rgba(255, 255, 255, 0.08)",
-                      fontSize: "14px",
-                      lineHeight: 1.6,
+                      maxWidth: isUser ? "78%" : "92%",
+                      padding: isUser ? "11px 16px" : "4px 0",
+                      borderRadius: isUser ? "16px 16px 4px 16px" : "0",
+                      background: isUser ? "var(--bg-card-hover)" : "transparent",
+                      border: isUser ? "1px solid var(--border-subtle)" : "none",
+                      color: "var(--text-primary)",
+                      fontSize: "14.5px",
+                      lineHeight: 1.65,
                       whiteSpace: "pre-wrap",
                     }}
                   >
@@ -347,6 +455,126 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
                       </div>
                     )}
                     <div>{msg.content}</div>
+                    {msg.citations && msg.citations.length > 0 && (
+                      <div style={{ marginTop: "8px", display: "flex", flexWrap: "wrap", gap: "6px" }}>
+                        {msg.citations.map((cite, cIdx) => {
+                          const tier = cite.trust_tier || "local_verified";
+                          const tierColor =
+                            tier === "local_verified"
+                              ? "#2dd4bf"
+                              : tier === "web_cited"
+                                ? "#60a5fa"
+                                : "#f59e0b";
+                          return (
+                            <span
+                              key={`${msg.id}_cite_${cIdx}`}
+                              className="font-mono"
+                              style={{
+                                display: "inline-block",
+                                maxWidth: "340px",
+                                overflow: "hidden",
+                                textOverflow: "ellipsis",
+                                whiteSpace: "nowrap",
+                                verticalAlign: "bottom",
+                                fontSize: "10px",
+                                padding: "2px 7px",
+                                borderRadius: "4px",
+                                border: `1px solid ${tierColor}55`,
+                                background: "rgba(15, 23, 42, 0.55)",
+                                color: tierColor,
+                              }}
+                              title={cite.source_url || cite.category || tier}
+                            >
+                              {tier}
+                              {cite.source_url ? ` · ${cite.source_url}` : cite.category ? ` · ${cite.category}` : ""}
+                            </span>
+                          );
+                        })}
+                      </div>
+                    )}
+                    {msg.traces && msg.traces.length > 0 && (
+                      <div style={{ marginTop: "10px", display: "flex", flexDirection: "column", gap: "6px" }}>
+                        {msg.traces.map((tr, tIdx) => {
+                          const traceKey = `${msg.id}_tr_${tIdx}`;
+                          const isOpen = !!expandedTraces[traceKey];
+                          const isFailed = tr.status === "failed";
+                          return (
+                            <div
+                              key={traceKey}
+                              style={{
+                                border: `1px solid ${isFailed ? "rgba(244, 63, 94, 0.35)" : "rgba(45, 212, 191, 0.25)"}`,
+                                borderRadius: "8px",
+                                background: "rgba(3, 14, 20, 0.45)",
+                                fontSize: "12px",
+                              }}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => setExpandedTraces((prev) => ({ ...prev, [traceKey]: !isOpen }))}
+                                style={{
+                                  width: "100%",
+                                  display: "flex",
+                                  alignItems: "center",
+                                  justifyContent: "space-between",
+                                  gap: "8px",
+                                  padding: "6px 10px",
+                                  background: "transparent",
+                                  border: "none",
+                                  color: "inherit",
+                                  cursor: "pointer",
+                                  fontFamily: "var(--font-mono)",
+                                  fontSize: "11px",
+                                }}
+                              >
+                                <span>
+                                  {isOpen ? "▾" : "▸"} {tr.toolName}
+                                </span>
+                                <span style={{ opacity: 0.75 }}>
+                                  {tr.isCached ? "cached · " : ""}
+                                  {tr.durationMs != null ? `${Math.round(tr.durationMs)}ms · ` : ""}
+                                  <span style={{ color: isFailed ? "#fb7185" : "#2dd4bf" }}>{tr.status}</span>
+                                </span>
+                              </button>
+                              {isOpen && tr.summary && (
+                                <pre
+                                  style={{
+                                    margin: 0,
+                                    padding: "6px 10px 8px",
+                                    borderTop: "1px solid rgba(255,255,255,0.06)",
+                                    fontFamily: "var(--font-mono)",
+                                    fontSize: "11px",
+                                    whiteSpace: "pre-wrap",
+                                    wordBreak: "break-word",
+                                    maxHeight: "160px",
+                                    overflowY: "auto",
+                                    opacity: 0.85,
+                                  }}
+                                >
+                                  {tr.summary}
+                                </pre>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                    {msg.failoverProvider && (
+                      <div style={{ marginTop: "6px" }}>
+                        <span
+                          className="font-mono"
+                          style={{
+                            fontSize: "10px",
+                            padding: "2px 7px",
+                            borderRadius: "4px",
+                            background: "rgba(245, 158, 11, 0.16)",
+                            border: "1px solid rgba(245, 158, 11, 0.45)",
+                            color: "#fbbf24",
+                          }}
+                        >
+                          CLOUD ({msg.failoverProvider})
+                        </span>
+                      </div>
+                    )}
                     {msg.isInterrupted && (
                       <div style={{ fontSize: "11px", opacity: 0.55, marginTop: "6px" }}>Stopped</div>
                     )}
@@ -358,16 +586,59 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
             {isGenerating && (
               <div
                 style={{
+                  display: "flex",
+                  gap: "12px",
                   alignSelf: "flex-start",
-                  padding: "12px 16px",
-                  borderRadius: "16px 16px 16px 4px",
-                  background: "rgba(255, 255, 255, 0.04)",
-                  border: "1px solid rgba(255, 255, 255, 0.08)",
-                  fontSize: "13px",
-                  opacity: 0.75,
+                  maxWidth: "85%",
                 }}
               >
-                {activeMeta.label} is thinking...
+                <div style={{ marginTop: "4px", flexShrink: 0 }}>{renderAvatar(28, true)}</div>
+                <div
+                  style={{
+                    padding: "12px 16px",
+                    borderRadius: "16px 16px 16px 4px",
+                    background: "rgba(255, 255, 255, 0.04)",
+                    border: "1px solid rgba(34, 211, 238, 0.22)",
+                    fontSize: "14px",
+                    lineHeight: 1.55,
+                    whiteSpace: "pre-wrap",
+                    wordBreak: "break-word",
+                  }}
+                >
+                  {streamingFailoverProvider && (
+                    <div style={{ marginBottom: "6px" }}>
+                      <span
+                        className="font-mono"
+                        style={{
+                          fontSize: "10px",
+                          padding: "2px 7px",
+                          borderRadius: "4px",
+                          background: "rgba(245, 158, 11, 0.16)",
+                          border: "1px solid rgba(245, 158, 11, 0.45)",
+                          color: "#fbbf24",
+                        }}
+                      >
+                        CLOUD ({streamingFailoverProvider})
+                      </span>
+                    </div>
+                  )}
+                  {streamingText ? (
+                    <span>{streamingText}</span>
+                  ) : (
+                    <span style={{ opacity: 0.75, fontSize: "13px" }}>
+                      {streamingStatus || `${activeMeta.label} is thinking...`}
+                    </span>
+                  )}
+                  {streamingTraces.length > 0 && (
+                    <div className="font-mono" style={{ marginTop: "8px", fontSize: "11px", opacity: 0.7 }}>
+                      {streamingTraces.map((tr, i) => (
+                        <div key={`st_tr_${i}`}>
+                          • {tr.toolName}: {tr.status}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
               </div>
             )}
 
@@ -376,14 +647,50 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
         </div>
 
         {/* Modern Floating Composer */}
-        <div style={{ padding: "12px 24px 18px" }}>
+        <div style={{ padding: "12px 24px 18px", position: "relative" }}>
+          {mentionFiles.length > 0 && mentionQuery !== null && (
+            <div
+              style={{
+                maxWidth: "740px",
+                margin: "0 auto 6px",
+                background: "rgba(9, 18, 28, 0.96)",
+                border: "1px solid rgba(34, 211, 238, 0.3)",
+                borderRadius: "10px",
+                padding: "4px",
+                display: "flex",
+                flexDirection: "column",
+                gap: "2px",
+              }}
+            >
+              {mentionFiles.map((fp, idx) => (
+                <button
+                  key={fp}
+                  type="button"
+                  onClick={() => applyMention(fp)}
+                  style={{
+                    textAlign: "left",
+                    padding: "6px 10px",
+                    borderRadius: "6px",
+                    border: "none",
+                    cursor: "pointer",
+                    fontFamily: "var(--font-mono)",
+                    fontSize: "12px",
+                    color: idx === mentionIndex ? "#22d3ee" : "inherit",
+                    background: idx === mentionIndex ? "rgba(34, 211, 238, 0.14)" : "transparent",
+                  }}
+                >
+                  @{fp}
+                </button>
+              ))}
+            </div>
+          )}
           <div
             style={{
               maxWidth: "740px",
               margin: "0 auto",
-              background: "rgba(255, 255, 255, 0.04)",
-              border: "1px solid rgba(255, 255, 255, 0.12)",
-              borderRadius: "14px",
+              background: "var(--bg-card)",
+              border: "1px solid var(--border-medium)",
+              borderRadius: "16px",
               padding: "10px 12px",
               display: "flex",
               alignItems: "flex-end",
@@ -395,7 +702,12 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
               placeholder={`Message ${activeMeta.label}...`}
               rows={1}
               value={inputText}
-              onChange={(e) => setInputText(e.target.value)}
+              onChange={(e) => {
+                setInputText(e.target.value);
+                setCursorPos(e.target.selectionStart ?? e.target.value.length);
+              }}
+              onClick={(e) => setCursorPos((e.target as HTMLTextAreaElement).selectionStart ?? inputText.length)}
+              onKeyUp={(e) => setCursorPos((e.target as HTMLTextAreaElement).selectionStart ?? inputText.length)}
               onKeyDown={handleKeyDown}
               style={{
                 flex: 1,
@@ -431,11 +743,11 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
                 disabled={!inputText.trim()}
                 onClick={() => handleSubmit()}
                 style={{
-                  padding: "8px 16px",
-                  borderRadius: "9px",
+                  padding: "8px 18px",
+                  borderRadius: "999px",
                   border: "none",
-                  background: inputText.trim() ? "#22d3ee" : "rgba(255,255,255,0.08)",
-                  color: inputText.trim() ? "#06121e" : "rgba(255,255,255,0.35)",
+                  background: inputText.trim() ? "var(--text-primary)" : "var(--bg-card-hover)",
+                  color: inputText.trim() ? "var(--bg-deep)" : "var(--text-muted)",
                   fontSize: "12.5px",
                   fontWeight: 600,
                   cursor: inputText.trim() ? "pointer" : "default",

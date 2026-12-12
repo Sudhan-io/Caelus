@@ -1,11 +1,16 @@
 """Speech-to-Text abstraction and engine implementations (Faster-Whisper & Sherpa-ONNX Parakeet TDT)."""
 
+from __future__ import annotations
+
 from abc import ABC, abstractmethod
 import asyncio
 import logging
 from pathlib import Path
 from typing import Any, Dict, List, Optional
-import numpy as np
+try:
+    import numpy as np
+except ImportError:
+    np = None  # type: ignore[assignment]
 from caelus.protocols import SpeechToTextEngine, SpeechProcessingError
 
 try:

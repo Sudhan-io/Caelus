@@ -1,10 +1,15 @@
 """Voice Activity Detection state machine with ONNX Silero VAD and energy fallback."""
 
+from __future__ import annotations
+
 import math
 from enum import Enum
 from pathlib import Path
 from typing import Optional, Tuple, Any
-import numpy as np
+try:
+    import numpy as np
+except ImportError:
+    np = None  # type: ignore[assignment]
 
 
 class VADState(str, Enum):

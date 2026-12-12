@@ -8,6 +8,7 @@ Enforces DACL isolation to the current user SID and rejects remote clients.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import json
 import logging
 import msvcrt
@@ -15,7 +16,11 @@ import os
 import sys
 import threading
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
+
+_CURRENT_TURN_CTX: contextvars.ContextVar[Optional[Tuple[Any, str]]] = contextvars.ContextVar(
+    "_CURRENT_TURN_CTX", default=None
+)
 
 import ctypes
 from ctypes import wintypes
@@ -25,6 +30,7 @@ from caelus.agent.orchestrator import (
     TokenChunk,
     ToolExecuted,
     ToolRequested,
+    TurnCancelled,
     TurnCompleted,
     TurnError,
     TurnReset,
@@ -33,6 +39,9 @@ from caelus.core.service import CaelusCoreService, get_user_sid
 from caelus.gateway.router import RoutingPolicy
 from caelus.ipc.protocol import Frame, FrameType, ProtocolError
 from caelus.protocols import CaelusError
+from caelus.security.approval_manager import ApprovalRequest, ApprovalResponse
+from caelus.security.audit_ledger import sanitize_audit_arguments
+from caelus.security.log_scrubber import scrub_secrets_from_string
 
 logger = logging.getLogger(__name__)
 
@@ -46,8 +55,11 @@ PIPE_REJECT_REMOTE_CLIENTS = 0x00000008
 PIPE_UNLIMITED_INSTANCES = 255
 INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
 ERROR_PIPE_CONNECTED = 535
+ERROR_IO_PENDING = 997
 ERROR_BROKEN_PIPE = 109
 ERROR_NO_DATA = 232
+WAIT_OBJECT_0 = 0
+INFINITE = 0xFFFFFFFF
 
 
 class SECURITY_ATTRIBUTES(ctypes.Structure):
@@ -55,6 +67,16 @@ class SECURITY_ATTRIBUTES(ctypes.Structure):
         ("nLength", wintypes.DWORD),
         ("lpSecurityDescriptor", ctypes.c_void_p),
         ("bInheritHandle", wintypes.BOOL),
+    ]
+
+
+class OVERLAPPED(ctypes.Structure):
+    _fields_ = [
+        ("Internal", ctypes.c_size_t),
+        ("InternalHigh", ctypes.c_size_t),
+        ("Offset", wintypes.DWORD),
+        ("OffsetHigh", wintypes.DWORD),
+        ("hEvent", wintypes.HANDLE),
     ]
 
 
@@ -83,6 +105,52 @@ if sys.platform == "win32":
     kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
     kernel32.CloseHandle.restype = wintypes.BOOL
 
+    kernel32.CreateEventW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.BOOL, wintypes.LPCWSTR]
+    kernel32.CreateEventW.restype = wintypes.HANDLE
+
+    kernel32.SetEvent.argtypes = [wintypes.HANDLE]
+    kernel32.SetEvent.restype = wintypes.BOOL
+
+    kernel32.ResetEvent.argtypes = [wintypes.HANDLE]
+    kernel32.ResetEvent.restype = wintypes.BOOL
+
+    kernel32.ReadFile.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+        ctypes.POINTER(OVERLAPPED),
+    ]
+    kernel32.ReadFile.restype = wintypes.BOOL
+
+    kernel32.WriteFile.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+        ctypes.POINTER(OVERLAPPED),
+    ]
+    kernel32.WriteFile.restype = wintypes.BOOL
+
+    kernel32.GetOverlappedResult.argtypes = [
+        wintypes.HANDLE,
+        ctypes.POINTER(OVERLAPPED),
+        ctypes.POINTER(wintypes.DWORD),
+        wintypes.BOOL,
+    ]
+    kernel32.GetOverlappedResult.restype = wintypes.BOOL
+
+    kernel32.WaitForMultipleObjects.argtypes = [
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.HANDLE),
+        wintypes.BOOL,
+        wintypes.DWORD,
+    ]
+    kernel32.WaitForMultipleObjects.restype = wintypes.DWORD
+
+    kernel32.CancelIoEx.argtypes = [wintypes.HANDLE, ctypes.POINTER(OVERLAPPED)]
+    kernel32.CancelIoEx.restype = wintypes.BOOL
+
     advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [
         wintypes.LPCWSTR,
         wintypes.DWORD,
@@ -93,6 +161,115 @@ if sys.platform == "win32":
 else:
     kernel32 = None
     advapi32 = None
+
+
+class _OverlappedPipeStream:
+    """Binary stream wrapper over a FILE_FLAG_OVERLAPPED Win32 Named Pipe handle."""
+
+    def __init__(self, h_pipe: Any) -> None:
+        self._h_pipe = h_pipe
+        self._read_event = kernel32.CreateEventW(None, True, False, None)
+        self._write_event = kernel32.CreateEventW(None, True, False, None)
+        self._shutdown_event = kernel32.CreateEventW(None, True, False, None)
+        self._write_lock = threading.Lock()
+        self._closed = False
+        self._close_lock = threading.Lock()
+
+    def read(self, n: int) -> bytes:
+        if n <= 0 or self._closed:
+            return b""
+        buf = (ctypes.c_ubyte * n)()
+        ov = OVERLAPPED()
+        ov.hEvent = self._read_event
+        kernel32.ResetEvent(self._read_event)
+        bytes_read = wintypes.DWORD(0)
+        ok = kernel32.ReadFile(self._h_pipe, buf, n, ctypes.byref(bytes_read), ctypes.byref(ov))
+        if not ok:
+            err = ctypes.get_last_error()
+            if err != ERROR_IO_PENDING:
+                return b""
+            handles = (wintypes.HANDLE * 2)(self._read_event, self._shutdown_event)
+            wait = kernel32.WaitForMultipleObjects(2, handles, False, INFINITE)
+            if wait == WAIT_OBJECT_0:
+                transferred = wintypes.DWORD(0)
+                if not kernel32.GetOverlappedResult(self._h_pipe, ctypes.byref(ov), ctypes.byref(transferred), True):
+                    return b""
+                return bytes(buf[: transferred.value])
+            kernel32.CancelIoEx(self._h_pipe, ctypes.byref(ov))
+            dummy = wintypes.DWORD(0)
+            kernel32.GetOverlappedResult(self._h_pipe, ctypes.byref(ov), ctypes.byref(dummy), True)
+            return b""
+        transferred = wintypes.DWORD(0)
+        if not kernel32.GetOverlappedResult(self._h_pipe, ctypes.byref(ov), ctypes.byref(transferred), True):
+            return bytes(buf[: bytes_read.value])
+        return bytes(buf[: transferred.value])
+
+    def write(self, data: bytes) -> int:
+        if not data:
+            return 0
+        with self._write_lock:
+            if self._closed:
+                raise OSError("Pipe stream closed")
+            view = memoryview(data)
+            total = 0
+            while total < len(data):
+                if self._closed:
+                    raise OSError("Pipe stream closed")
+                chunk = bytes(view[total:])
+                c_buf = (ctypes.c_ubyte * len(chunk)).from_buffer_copy(chunk)
+                ov = OVERLAPPED()
+                ov.hEvent = self._write_event
+                kernel32.ResetEvent(self._write_event)
+                written = wintypes.DWORD(0)
+                ok = kernel32.WriteFile(
+                    self._h_pipe, c_buf, len(chunk), ctypes.byref(written), ctypes.byref(ov)
+                )
+                if not ok:
+                    err = ctypes.get_last_error()
+                    if err != ERROR_IO_PENDING:
+                        raise OSError(f"WriteFile failed with error {err}")
+                    handles = (wintypes.HANDLE * 2)(self._write_event, self._shutdown_event)
+                    wait = kernel32.WaitForMultipleObjects(2, handles, False, 5000)
+                    if wait == WAIT_OBJECT_0:
+                        transferred = wintypes.DWORD(0)
+                        if not kernel32.GetOverlappedResult(
+                            self._h_pipe, ctypes.byref(ov), ctypes.byref(transferred), True
+                        ):
+                            raise OSError(f"GetOverlappedResult(write) failed: {ctypes.get_last_error()}")
+                        total += transferred.value
+                    else:
+                        kernel32.CancelIoEx(self._h_pipe, ctypes.byref(ov))
+                        dummy = wintypes.DWORD(0)
+                        kernel32.GetOverlappedResult(self._h_pipe, ctypes.byref(ov), ctypes.byref(dummy), True)
+                        raise OSError("Pipe write aborted or timed out")
+                else:
+                    transferred = wintypes.DWORD(0)
+                    if kernel32.GetOverlappedResult(self._h_pipe, ctypes.byref(ov), ctypes.byref(transferred), True):
+                        total += transferred.value
+                    else:
+                        total += written.value
+            return total
+
+    def flush(self) -> None:
+        return None
+
+    def close(self) -> None:
+        with self._close_lock:
+            if self._closed:
+                return
+            self._closed = True
+            if self._shutdown_event:
+                kernel32.SetEvent(self._shutdown_event)
+            if self._h_pipe:
+                kernel32.CancelIoEx(self._h_pipe, None)
+                kernel32.DisconnectNamedPipe(self._h_pipe)
+                kernel32.CloseHandle(self._h_pipe)
+                self._h_pipe = None
+            for ev_attr in ("_read_event", "_write_event", "_shutdown_event"):
+                ev = getattr(self, ev_attr, None)
+                if ev:
+                    kernel32.CloseHandle(ev)
+                    setattr(self, ev_attr, None)
 
 
 class NamedPipeServer:
@@ -109,11 +286,221 @@ class NamedPipeServer:
         self.pipe_name = pipe_name or f"\\\\.\\pipe\\caelus-ipc-{self.user_sid}"
         self._running = False
         self._listener_thread: Optional[threading.Thread] = None
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
+        self._loop_thread: Optional[threading.Thread] = None
         self._active_clients: List[threading.Thread] = []
+        self._client_streams: Dict[int, tuple[Any, threading.Lock]] = {}
+        self._pending_approvals: Dict[str, Tuple[asyncio.Future[Dict[str, Any]], Optional[Any], str]] = {}
+        self._active_turns: Dict[str, Any] = {}
         self._lock = threading.Lock()
         self._p_sd: Optional[ctypes.c_void_p] = None
         self._sa: Optional[SECURITY_ATTRIBUTES] = None
         self._init_security_descriptor()
+        self._register_approval_handler()
+        if hasattr(self.core_service, "register_event_sink"):
+            self.core_service.register_event_sink(self.push_event)
+
+    def _register_approval_handler(self) -> None:
+        """Registers the duplex pipe approval handler on CaelusCoreService's ApprovalManager."""
+        fw = getattr(self.core_service, "firewall", None)
+        am = getattr(fw, "approval_manager", None) if fw is not None else None
+        if am is not None and hasattr(am, "register_handler"):
+            am.register_handler(self._ipc_approval_handler)
+
+    def _ensure_loop(self) -> asyncio.AbstractEventLoop:
+        """Ensures the persistent background asyncio loop is running."""
+        with self._lock:
+            if self._loop is not None and not self._loop.is_closed():
+                return self._loop
+            loop = asyncio.new_event_loop()
+            ready = threading.Event()
+
+            def _run_loop() -> None:
+                asyncio.set_event_loop(loop)
+                ready.set()
+                loop.run_forever()
+
+            t = threading.Thread(target=_run_loop, daemon=True, name="CaelusIpcLoop")
+            t.start()
+            ready.wait(timeout=2.0)
+            self._loop = loop
+            self._loop_thread = t
+            return loop
+
+    @staticmethod
+    def _write_all(stream: Any, data: bytes) -> None:
+        view = memoryview(data)
+        total = 0
+        while total < len(data):
+            written = stream.write(view[total:])
+            if written is None:
+                # BytesIO / buffered mocks may return None or full int
+                break
+            if written <= 0:
+                raise OSError("Short write on IPC pipe stream")
+            total += written
+
+    def _write_frame(self, stream: Any, frame: Frame) -> bool:
+        """Thread-safe full-frame write to a client stream."""
+        with self._lock:
+            entry = self._client_streams.get(id(stream))
+            write_lock = entry[1] if entry is not None else None
+        try:
+            data = frame.serialize()
+            if write_lock is not None:
+                with write_lock:
+                    self._write_all(stream, data)
+            else:
+                self._write_all(stream, data)
+            return True
+        except Exception as exc:
+            logger.debug("Pipe frame write failed: %s", exc)
+            return False
+
+    def push_event(self, event: str, data: Dict[str, Any]) -> int:
+        """Broadcasts an EVENT_PUSH frame to all connected clients."""
+        frame = Frame(
+            frame_type=FrameType.EVENT_PUSH,
+            request_id=0,
+            payload={"event": event, "data": data},
+        )
+        with self._lock:
+            streams = [entry[0] for entry in self._client_streams.values()]
+        sent = 0
+        for st in streams:
+            if self._write_frame(st, frame):
+                sent += 1
+        return sent
+
+    async def _ipc_approval_handler(self, request: ApprovalRequest) -> ApprovalResponse:
+        """Forwards Tier 2/3 ApprovalRequest to the originating client and awaits decision."""
+        loop = asyncio.get_running_loop()
+        fut: asyncio.Future[Dict[str, Any]] = loop.create_future()
+        ctx = _CURRENT_TURN_CTX.get()
+        origin_stream = ctx[0] if ctx is not None else None
+        origin_session = ctx[1] if ctx is not None else "default"
+
+        with self._lock:
+            self._pending_approvals[request.request_id] = (fut, origin_stream, origin_session)
+
+        risk_level = "medium"
+        tier_val = getattr(request.tier, "value", str(request.tier)).lower()
+        if "prohibited" in tier_val:
+            risk_level = "critical"
+        elif "3" in tier_val or "high" in tier_val or "confirm" in tier_val:
+            risk_level = "high"
+        elif "1" in tier_val:
+            risk_level = "low"
+
+        timeout_sec = max(1, int(round((request.expires_at - time.time()) if request.expires_at else 30)))
+        from caelus.security.log_scrubber import scrub_secrets_from_string
+        explanation = scrub_secrets_from_string(
+            request.reason or f"Tool '{request.tool_name}' requires interactive approval."
+        )
+        safe_args = sanitize_audit_arguments(request.arguments, tool_name=request.tool_name)
+
+        frame = Frame(
+            frame_type=FrameType.APPROVAL_REQUEST,
+            request_id=0,
+            payload={
+                "approval_id": request.request_id,
+                "tool_name": request.tool_name,
+                "arguments": safe_args,
+                "risk_level": risk_level,
+                "explanation": explanation,
+                "timeout_sec": timeout_sec,
+                "requires_double_confirmation": bool(request.requires_double_confirmation),
+            },
+        )
+
+        if origin_stream is not None:
+            delivered = self._write_frame(origin_stream, frame)
+        else:
+            with self._lock:
+                streams = [entry[0] for entry in self._client_streams.values()]
+            delivered = False
+            for st in streams:
+                if self._write_frame(st, frame):
+                    delivered = True
+
+        if not delivered:
+            with self._lock:
+                self._pending_approvals.pop(request.request_id, None)
+            return ApprovalResponse(
+                request_id=request.request_id,
+                approved=False,
+                reason="No connected IPC client to resolve approval.",
+            )
+
+        try:
+            payload = await asyncio.wait_for(fut, timeout=float(timeout_sec) + 2.0)
+            decision = str(payload.get("decision", "")).strip().lower()
+            if not decision:
+                approved = bool(payload.get("approved", False))
+                decision = "allow_once" if approved else "deny"
+            else:
+                approved = decision in ("allow_once", "allow_session", "allow", "true")
+            if decision == "deny":
+                approved = False
+            double_confirmed = bool(payload.get("double_confirmed", False))
+            if approved and decision == "allow_session" and not request.requires_double_confirmation:
+                fw = getattr(self.core_service, "firewall", None)
+                if fw is not None and hasattr(fw, "grant_session_allow"):
+                    fw.grant_session_allow(
+                        request.tool_name,
+                        session_id=origin_session,
+                        arguments=request.arguments,
+                    )
+            return ApprovalResponse(
+                request_id=request.request_id,
+                approved=approved,
+                double_confirmed=double_confirmed,
+                reason=decision,
+            )
+        except asyncio.TimeoutError:
+            return ApprovalResponse(
+                request_id=request.request_id,
+                approved=False,
+                reason="Approval request timed out over IPC.",
+            )
+        finally:
+            with self._lock:
+                self._pending_approvals.pop(request.request_id, None)
+
+    def resolve_approval_payload(self, payload: Dict[str, Any], source_stream: Optional[Any] = None) -> bool:
+        """Resolves a pending approval future from an incoming APPROVAL_RESPONSE frame."""
+        approval_id = str(payload.get("approval_id") or payload.get("id") or "")
+        with self._lock:
+            entry = self._pending_approvals.get(approval_id)
+        if entry is None:
+            return False
+        fut, origin_stream, _origin_session = entry
+        if origin_stream is not None and source_stream is not None and origin_stream is not source_stream:
+            return False
+        if fut.done():
+            return False
+        fut_loop = fut.get_loop()
+        if fut_loop.is_running():
+            fut_loop.call_soon_threadsafe(lambda: not fut.done() and fut.set_result(payload))
+            return True
+        return False
+
+    def cancel_active_turn(self, session_id: str, turn_id: Optional[int] = None) -> bool:
+        """Cancels active streaming turn(s) matching session_id (and optional turn_id)."""
+        with self._lock:
+            targets = [
+                fut
+                for (sid, tid), fut in self._active_turns.items()
+                if sid == session_id and (turn_id is None or tid == turn_id)
+            ]
+        if not targets:
+            return False
+        for turn_fut in targets:
+            if self._loop is not None and self._loop.is_running():
+                self._loop.call_soon_threadsafe(turn_fut.cancel)
+            else:
+                turn_fut.cancel()
+        return True
 
     def _init_security_descriptor(self) -> None:
         """Constructs a SECURITY_ATTRIBUTES descriptor granting GRGW to current user SID."""
@@ -121,7 +508,7 @@ class NamedPipeServer:
             return
 
         p_sd = ctypes.c_void_p()
-        sddl = f"D:(A;;GRGW;;;{self.user_sid})"
+        sddl = f"D:(D;;GA;;;AN)(A;;GRGW;;;{self.user_sid})"
         # SDDL_REVISION_1 = 1
         res = advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, 1, ctypes.byref(p_sd), None)
         if res and p_sd.value:
@@ -135,21 +522,46 @@ class NamedPipeServer:
             logger.warning("Could not compile security descriptor for SID %s; using default", self.user_sid)
 
     def start(self) -> None:
-        """Starts the background pipe listener thread."""
+        """Starts the persistent IPC event loop and background pipe listener thread."""
         if self._running:
             return
+        self._ensure_loop()
         self._running = True
         self._listener_thread = threading.Thread(target=self._listener_loop, daemon=True, name="CaelusPipeListener")
         self._listener_thread.start()
         logger.info("NamedPipeServer listening on %s (User SID: %s)", self.pipe_name, self.user_sid)
 
     def stop(self) -> None:
-        """Stops the listener and disconnects all clients."""
+        """Stops the listener, cancels active turns/approvals, and disconnects all clients."""
         if not self._running:
             return
         self._running = False
 
-        # Wake listener by attempting to connect or closing descriptor
+        # Cancel any pending approvals and active turns
+        with self._lock:
+            for aid, entry in list(self._pending_approvals.items()):
+                fut = entry[0]
+                if not fut.done() and self._loop and self._loop.is_running():
+                    self._loop.call_soon_threadsafe(fut.cancel)
+            self._pending_approvals.clear()
+
+        with self._lock:
+            active_turns = list(self._active_turns.values())
+        for t_fut in active_turns:
+            try:
+                t_fut.cancel()
+            except Exception:
+                pass
+
+        with self._lock:
+            stream_entries = list(self._client_streams.values())
+        for st, _wlock in stream_entries:
+            try:
+                st.close()
+            except Exception:
+                pass
+
+        # Wake listener by attempting to connect
         try:
             with open(self.pipe_name, "r+b", buffering=0) as f:
                 pass
@@ -165,6 +577,18 @@ class NamedPipeServer:
             if client.is_alive():
                 client.join(timeout=0.5)
 
+        if self._loop is not None and self._loop.is_running():
+            self._loop.call_soon_threadsafe(self._loop.stop)
+        if self._loop_thread is not None and self._loop_thread.is_alive():
+            self._loop_thread.join(timeout=1.0)
+        if self._loop is not None and not self._loop.is_closed():
+            try:
+                self._loop.close()
+            except Exception:
+                pass
+        self._loop = None
+        self._loop_thread = None
+
         if kernel32 and self._p_sd:
             try:
                 kernel32.LocalFree(self._p_sd)
@@ -176,7 +600,7 @@ class NamedPipeServer:
 
     def _listener_loop(self) -> None:
         """Accepts incoming client connections and spawns worker threads."""
-        open_mode = PIPE_ACCESS_DUPLEX
+        open_mode = PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED
         pipe_mode = PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS
 
         while self._running:
@@ -199,11 +623,32 @@ class NamedPipeServer:
                     time.sleep(0.1)
                 continue
 
-            connected = kernel32.ConnectNamedPipe(h_pipe, None)
+            conn_event = kernel32.CreateEventW(None, True, False, None)
+            ov = OVERLAPPED()
+            ov.hEvent = conn_event
+            connected = bool(kernel32.ConnectNamedPipe(h_pipe, ctypes.byref(ov)))
             err = ctypes.get_last_error()
 
-            if not connected and err == ERROR_PIPE_CONNECTED:
-                connected = True
+            if not connected:
+                if err == ERROR_PIPE_CONNECTED:
+                    connected = True
+                elif err == ERROR_IO_PENDING:
+                    handles = (wintypes.HANDLE * 1)(conn_event)
+                    while self._running:
+                        wait = kernel32.WaitForMultipleObjects(1, handles, False, 200)
+                        if wait == WAIT_OBJECT_0:
+                            dummy = wintypes.DWORD(0)
+                            connected = bool(
+                                kernel32.GetOverlappedResult(h_pipe, ctypes.byref(ov), ctypes.byref(dummy), False)
+                            )
+                            break
+                    if not self._running and not connected:
+                        kernel32.CancelIoEx(h_pipe, ctypes.byref(ov))
+                        dummy = wintypes.DWORD(0)
+                        kernel32.GetOverlappedResult(h_pipe, ctypes.byref(ov), ctypes.byref(dummy), True)
+
+            if conn_event:
+                kernel32.CloseHandle(conn_event)
 
             if not self._running:
                 kernel32.CloseHandle(h_pipe)
@@ -225,15 +670,17 @@ class NamedPipeServer:
     def _handle_client(self, h_pipe: Any) -> None:
         """Processes request frames from a single connected client session."""
         try:
-            fd = msvcrt.open_osfhandle(h_pipe, 0)
-            stream = os.fdopen(fd, "r+b", buffering=0)
+            stream = _OverlappedPipeStream(h_pipe)
         except Exception as e:
-            logger.error("Failed opening file descriptor for pipe handle: %s", e)
+            logger.error("Failed opening overlapped pipe stream: %s", e)
             try:
                 kernel32.CloseHandle(h_pipe)
             except Exception:
                 pass
             return
+
+        with self._lock:
+            self._client_streams[id(stream)] = (stream, threading.Lock())
 
         try:
             while self._running:
@@ -246,7 +693,7 @@ class NamedPipeServer:
                         request_id=0,
                         payload={"error": "PROTOCOL_ERROR", "message": str(pe)},
                     )
-                    stream.write(err_frame.serialize())
+                    self._write_frame(stream, err_frame)
                     break
                 except Exception:
                     break
@@ -256,12 +703,29 @@ class NamedPipeServer:
 
                 if frame.frame_type == FrameType.HEARTBEAT:
                     pong = Frame(frame_type=FrameType.HEARTBEAT, request_id=frame.request_id, payload={"status": "pong"})
-                    stream.write(pong.serialize())
+                    self._write_frame(stream, pong)
 
                 elif frame.frame_type == FrameType.REQUEST:
                     self._dispatch_rpc_request(stream, frame)
 
+                elif frame.frame_type == FrameType.APPROVAL_RESPONSE:
+                    try:
+                        payload = frame.payload_json() or {}
+                        self.resolve_approval_payload(payload, source_stream=stream)
+                    except Exception as exc:
+                        logger.warning("Invalid APPROVAL_RESPONSE payload: %s", exc)
+
+                elif frame.frame_type == FrameType.CANCEL_TURN:
+                    try:
+                        payload = frame.payload_json() or {}
+                        sess_id = str(payload.get("session_id") or "default")
+                        self.cancel_active_turn(sess_id)
+                    except Exception as exc:
+                        logger.warning("Invalid CANCEL_TURN payload: %s", exc)
+
         finally:
+            with self._lock:
+                self._client_streams.pop(id(stream), None)
             try:
                 stream.close()
             except Exception:
@@ -282,7 +746,7 @@ class NamedPipeServer:
                 request_id=req_id,
                 payload={"jsonrpc": "2.0", "id": req_id, "error": {"code": -32700, "message": f"Parse error: {e}"}},
             )
-            stream.write(err_frame.serialize())
+            self._write_frame(stream, err_frame)
             return
 
         method = rpc.get("method")
@@ -295,7 +759,7 @@ class NamedPipeServer:
                 request_id=req_id,
                 payload={"jsonrpc": "2.0", "id": req_id, "result": res},
             )
-            stream.write(resp_frame.serialize())
+            self._write_frame(stream, resp_frame)
 
         elif method == "caelus.stop":
             resp_frame = Frame(
@@ -303,7 +767,7 @@ class NamedPipeServer:
                 request_id=req_id,
                 payload={"jsonrpc": "2.0", "id": req_id, "result": {"status": "stopping"}},
             )
-            stream.write(resp_frame.serialize())
+            self._write_frame(stream, resp_frame)
             threading.Thread(target=self._async_stop_core, daemon=True).start()
 
         elif method == "caelus.dispatch_turn":
@@ -321,7 +785,7 @@ class NamedPipeServer:
                     "result": {"companion_id": comp.id, "name": comp.name, "voice_id": comp.voice_id},
                 },
             )
-            stream.write(resp_frame.serialize())
+            self._write_frame(stream, resp_frame)
 
         elif method == "caelus.get_companion":
             comp = self.core_service.get_active_companion()
@@ -334,7 +798,7 @@ class NamedPipeServer:
                     "result": {"companion_id": comp.id, "name": comp.name, "voice_id": comp.voice_id},
                 },
             )
-            stream.write(resp_frame.serialize())
+            self._write_frame(stream, resp_frame)
 
         elif method == "caelus.list_models":
             res = self.core_service.list_local_models()
@@ -343,7 +807,7 @@ class NamedPipeServer:
                 request_id=req_id,
                 payload={"jsonrpc": "2.0", "id": req_id, "result": res},
             )
-            stream.write(resp_frame.serialize())
+            self._write_frame(stream, resp_frame)
 
         elif method == "caelus.set_model":
             model_name = params.get("model", "")
@@ -353,7 +817,394 @@ class NamedPipeServer:
             except ValueError as ve:
                 payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32602, "message": str(ve)}}
             resp_frame = Frame(frame_type=FrameType.RESPONSE, request_id=req_id, payload=payload)
-            stream.write(resp_frame.serialize())
+            self._write_frame(stream, resp_frame)
+
+        elif method == "caelus.list_workspace_files":
+            from pathlib import Path
+            from caelus.tools.ripgrep import list_workspace_files_safe
+
+            raw_max = params.get("max_results", 1000)
+            try:
+                max_results = max(1, min(int(raw_max), 2000))
+            except (TypeError, ValueError):
+                max_results = 1000
+            cfg = getattr(self.core_service, "cfg", None)
+            fw = getattr(self.core_service, "firewall", None)
+            ws_root = getattr(cfg, "workspace_root", None) or getattr(fw, "workspace_root", None) or Path.cwd()
+            ws_path = Path(ws_root)
+            try:
+                loop = self._ensure_loop()
+                fut = asyncio.run_coroutine_threadsafe(
+                    list_workspace_files_safe(ws_path, max_results=max_results, timeout_sec=5.0),
+                    loop,
+                )
+                files = fut.result(timeout=6.0)
+                payload = {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {"files": files, "workspace_root": str(ws_path)},
+                }
+            except Exception as exc:
+                payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": str(exc)}}
+            resp_frame = Frame(frame_type=FrameType.RESPONSE, request_id=req_id, payload=payload)
+            self._write_frame(stream, resp_frame)
+
+        elif method == "caelus.list_backups":
+            try:
+                backups = self.core_service.list_backups()
+                payload = {"jsonrpc": "2.0", "id": req_id, "result": {"backups": backups}}
+            except Exception as exc:
+                payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": str(exc)}}
+            self._write_frame(stream, Frame(frame_type=FrameType.RESPONSE, request_id=req_id, payload=payload))
+
+        elif method in ("caelus.backup_create", "caelus.backup_verify", "caelus.backup_restore"):
+            def _run_backup_rpc() -> None:
+                try:
+                    if not isinstance(params, dict):
+                        raise ValueError("Invalid params: expected JSON object.")
+                    loop = self._ensure_loop()
+                    pp = str(params.get("passphrase") or "")
+                    if method == "caelus.backup_create":
+                        coro = self.core_service.backup_create(
+                            passphrase=pp,
+                            dest_path=params.get("dest_path"),
+                        )
+                    elif method == "caelus.backup_verify":
+                        coro = self.core_service.backup_verify(
+                            backup_path=str(params.get("backup_path") or ""),
+                            passphrase=pp,
+                        )
+                    else:
+                        coro = self.core_service.backup_restore(
+                            backup_path=str(params.get("backup_path") or ""),
+                            passphrase=pp,
+                        )
+                    res = asyncio.run_coroutine_threadsafe(coro, loop).result(timeout=90.0)
+                    resp_payload = {"jsonrpc": "2.0", "id": req_id, "result": res}
+                except Exception as exc:
+                    from caelus.security.log_scrubber import scrub_secrets_from_string
+                    resp_payload = {
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "error": {"code": -32000, "message": scrub_secrets_from_string(str(exc))},
+                    }
+                self._write_frame(stream, Frame(frame_type=FrameType.RESPONSE, request_id=req_id, payload=resp_payload))
+
+            threading.Thread(target=_run_backup_rpc, daemon=True).start()
+
+        elif method == "caelus.set_quarantine_mode":
+            try:
+                enabled = bool(params.get("enabled", True))
+                reason = str(params.get("reason") or "")
+                self.core_service.set_quarantine_mode(enabled, reason=reason)
+                payload = {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {
+                        "quarantine_mode": self.core_service.quarantine_mode,
+                        "quarantine_reason": getattr(self.core_service, "quarantine_reason", ""),
+                    },
+                }
+            except Exception as exc:
+                payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": str(exc)}}
+            self._write_frame(stream, Frame(frame_type=FrameType.RESPONSE, request_id=req_id, payload=payload))
+
+        elif method == "caelus.set_policy":
+            try:
+                pol = self.core_service.set_policy(str(params.get("policy") or "local_only"))
+                payload = {"jsonrpc": "2.0", "id": req_id, "result": {"gateway_policy": pol}}
+            except Exception as exc:
+                payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32602, "message": str(exc)}}
+            self._write_frame(stream, Frame(frame_type=FrameType.RESPONSE, request_id=req_id, payload=payload))
+
+        elif method == "caelus.update_inference_config":
+            try:
+                res = self.core_service.update_inference_config(params if isinstance(params, dict) else {})
+                payload = {"jsonrpc": "2.0", "id": req_id, "result": res}
+            except Exception as exc:
+                payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32602, "message": str(exc)}}
+            self._write_frame(stream, Frame(frame_type=FrameType.RESPONSE, request_id=req_id, payload=payload))
+
+        elif method == "caelus.get_hardware_profile":
+            try:
+                res = self.core_service.get_hardware_profile()
+                payload = {"jsonrpc": "2.0", "id": req_id, "result": res}
+            except Exception as exc:
+                payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": str(exc)}}
+            self._write_frame(stream, Frame(frame_type=FrameType.RESPONSE, request_id=req_id, payload=payload))
+
+        elif method == "caelus.set_cloud_provider":
+            try:
+                res = self.core_service.set_cloud_provider(
+                    provider_id=str(params.get("provider") or "openrouter"),
+                    model=params.get("model"),
+                    base_url=params.get("base_url"),
+                )
+                payload = {"jsonrpc": "2.0", "id": req_id, "result": res}
+            except Exception as exc:
+                payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32602, "message": str(exc)}}
+            self._write_frame(stream, Frame(frame_type=FrameType.RESPONSE, request_id=req_id, payload=payload))
+
+        elif method == "caelus.set_api_key":
+            try:
+                prov = str(params.get("provider") or "openrouter")
+                key_val = str(params.get("api_key") or "")
+                res = self.core_service.set_api_key_secret(prov, key_val)
+                payload = {"jsonrpc": "2.0", "id": req_id, "result": res}
+            except Exception as exc:
+                from caelus.security.log_scrubber import scrub_secrets_from_string
+                payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32602, "message": scrub_secrets_from_string(str(exc))}}
+            self._write_frame(stream, Frame(frame_type=FrameType.RESPONSE, request_id=req_id, payload=payload))
+
+        elif method in ("caelus.test_cloud_provider", "caelus.test_openrouter"):
+            def _run_test_cloud() -> None:
+                try:
+                    loop = self._ensure_loop()
+                    coro = self.core_service.test_cloud_provider(
+                        provider_id=params.get("provider") if isinstance(params, dict) else None,
+                        model=params.get("model") if isinstance(params, dict) else None,
+                        base_url=params.get("base_url") if isinstance(params, dict) else None,
+                    )
+                    res = asyncio.run_coroutine_threadsafe(coro, loop).result(timeout=15.0)
+                    resp_payload = {"jsonrpc": "2.0", "id": req_id, "result": res}
+                except Exception as exc:
+                    from caelus.security.log_scrubber import scrub_secrets_from_string
+                    resp_payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": scrub_secrets_from_string(str(exc))}}
+                self._write_frame(stream, Frame(frame_type=FrameType.RESPONSE, request_id=req_id, payload=resp_payload))
+
+            threading.Thread(target=_run_test_cloud, daemon=True).start()
+
+        elif method == "caelus.pull_model":
+            def _run_pull() -> None:
+                try:
+                    model_name = str(params.get("model") or "") if isinstance(params, dict) else ""
+                    loop = self._ensure_loop()
+
+                    def _emit_prog(prog: Dict[str, Any]) -> None:
+                        self.push_event("model_pull_progress", prog)
+
+                    res = asyncio.run_coroutine_threadsafe(
+                        self.core_service.pull_local_model(model_name, progress_cb=_emit_prog),
+                        loop,
+                    ).result(timeout=600.0)
+                    resp_payload = {"jsonrpc": "2.0", "id": req_id, "result": res}
+                except Exception as exc:
+                    resp_payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": str(exc)}}
+                self._write_frame(stream, Frame(frame_type=FrameType.RESPONSE, request_id=req_id, payload=resp_payload))
+
+            threading.Thread(target=_run_pull, daemon=True).start()
+
+        elif method == "caelus.get_onboarding_state":
+            try:
+                res = self.core_service.get_onboarding_state()
+                payload = {"jsonrpc": "2.0", "id": req_id, "result": res}
+            except Exception as exc:
+                payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": str(exc)}}
+            self._write_frame(stream, Frame(frame_type=FrameType.RESPONSE, request_id=req_id, payload=payload))
+
+        elif method == "caelus.complete_onboarding":
+            def _run_onboarding() -> None:
+                try:
+                    loop = self._ensure_loop()
+                    res = asyncio.run_coroutine_threadsafe(
+                        self.core_service.complete_onboarding(params if isinstance(params, dict) else {}),
+                        loop,
+                    ).result(timeout=30.0)
+                    resp_payload = {"jsonrpc": "2.0", "id": req_id, "result": res}
+                except Exception as exc:
+                    from caelus.security.log_scrubber import scrub_secrets_from_string
+                    resp_payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": scrub_secrets_from_string(str(exc))}}
+                self._write_frame(stream, Frame(frame_type=FrameType.RESPONSE, request_id=req_id, payload=resp_payload))
+
+            threading.Thread(target=_run_onboarding, daemon=True).start()
+
+        elif method == "caelus.list_plans":
+            try:
+                limit = int(params.get("limit", 50)) if isinstance(params, dict) else 50
+                res = self.core_service.list_plans(limit=limit)
+                payload = {"jsonrpc": "2.0", "id": req_id, "result": res}
+            except Exception as exc:
+                payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": str(exc)}}
+            self._write_frame(stream, Frame(frame_type=FrameType.RESPONSE, request_id=req_id, payload=payload))
+
+        elif method == "caelus.plan_task":
+            def _run_plan_task() -> None:
+                try:
+                    objective = str(params.get("objective") or "") if isinstance(params, dict) else ""
+                    loop = self._ensure_loop()
+                    res = asyncio.run_coroutine_threadsafe(
+                        self.core_service.plan_task(objective),
+                        loop,
+                    ).result(timeout=120.0)
+                    resp_payload = {"jsonrpc": "2.0", "id": req_id, "result": res}
+                except Exception as exc:
+                    resp_payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": str(exc)}}
+                self._write_frame(stream, Frame(frame_type=FrameType.RESPONSE, request_id=req_id, payload=resp_payload))
+
+            threading.Thread(target=_run_plan_task, daemon=True).start()
+
+        elif method == "caelus.execute_plan":
+            plan_id = str(params.get("plan_id") or "") if isinstance(params, dict) else ""
+            session_id = str(params.get("session_id") or f"task:{plan_id}") if isinstance(params, dict) else f"task:{plan_id}"
+            approve = bool(params.get("approve", True)) if isinstance(params, dict) else True
+
+            async def _run_exec() -> None:
+                tok = _CURRENT_TURN_CTX.set((stream, session_id))
+
+                async def _hb_loop() -> None:
+                    while True:
+                        await asyncio.sleep(15.0)
+                        self._write_frame(
+                            stream,
+                            Frame(
+                                frame_type=FrameType.HEARTBEAT,
+                                request_id=req_id,
+                                payload={"ts": time.time()},
+                            ),
+                        )
+
+                hb_task = asyncio.create_task(_hb_loop())
+                try:
+                    res = await self.core_service.execute_plan(
+                        plan_id=plan_id,
+                        session_id=session_id,
+                        approve=approve,
+                    )
+                    resp_payload = {"jsonrpc": "2.0", "id": req_id, "result": res}
+                except asyncio.CancelledError:
+                    resp_payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": "Task plan execution cancelled."}}
+                except Exception as exc:
+                    resp_payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": str(exc)}}
+                finally:
+                    hb_task.cancel()
+                    try:
+                        await hb_task
+                    except asyncio.CancelledError:
+                        pass
+                    _CURRENT_TURN_CTX.reset(tok)
+                self._write_frame(stream, Frame(frame_type=FrameType.RESPONSE, request_id=req_id, payload=resp_payload))
+
+            loop = self._ensure_loop()
+            asyncio.run_coroutine_threadsafe(_run_exec(), loop)
+
+        elif method == "caelus.cancel_plan":
+            def _run_cancel_plan() -> None:
+                try:
+                    plan_id = str(params.get("plan_id") or "") if isinstance(params, dict) else ""
+                    loop = self._ensure_loop()
+                    res = asyncio.run_coroutine_threadsafe(
+                        self.core_service.cancel_plan(plan_id),
+                        loop,
+                    ).result(timeout=15.0)
+                    resp_payload = {"jsonrpc": "2.0", "id": req_id, "result": res}
+                except Exception as exc:
+                    resp_payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": str(exc)}}
+                self._write_frame(stream, Frame(frame_type=FrameType.RESPONSE, request_id=req_id, payload=resp_payload))
+
+            threading.Thread(target=_run_cancel_plan, daemon=True).start()
+
+        elif method == "caelus.get_security_telemetry":
+            try:
+                limit = int(params.get("limit", 30)) if isinstance(params, dict) else 30
+                res = self.core_service.get_security_telemetry(limit=limit)
+                payload = {"jsonrpc": "2.0", "id": req_id, "result": res}
+            except Exception as exc:
+                payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": str(exc)}}
+            self._write_frame(stream, Frame(frame_type=FrameType.RESPONSE, request_id=req_id, payload=payload))
+
+        elif method == "caelus.query_memory":
+            def _run_qmem() -> None:
+                try:
+                    query = str(params.get("query") or "") if isinstance(params, dict) else ""
+                    category = params.get("category") if isinstance(params, dict) else None
+                    limit = int(params.get("limit", 20)) if isinstance(params, dict) else 20
+                    loop = self._ensure_loop()
+                    res = asyncio.run_coroutine_threadsafe(
+                        self.core_service.query_memory(query=query, category=category, limit=limit),
+                        loop,
+                    ).result(timeout=15.0)
+                    resp_payload = {"jsonrpc": "2.0", "id": req_id, "result": res}
+                except Exception as exc:
+                    resp_payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": str(exc)}}
+                self._write_frame(stream, Frame(frame_type=FrameType.RESPONSE, request_id=req_id, payload=resp_payload))
+
+            threading.Thread(target=_run_qmem, daemon=True).start()
+
+        elif method == "caelus.delete_memory":
+            def _run_dmem() -> None:
+                try:
+                    record_id = str(params.get("record_id") or "") if isinstance(params, dict) else ""
+                    loop = self._ensure_loop()
+                    res = asyncio.run_coroutine_threadsafe(
+                        self.core_service.delete_memory(record_id),
+                        loop,
+                    ).result(timeout=15.0)
+                    resp_payload = {"jsonrpc": "2.0", "id": req_id, "result": res}
+                except Exception as exc:
+                    resp_payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": str(exc)}}
+                self._write_frame(stream, Frame(frame_type=FrameType.RESPONSE, request_id=req_id, payload=resp_payload))
+
+            threading.Thread(target=_run_dmem, daemon=True).start()
+
+        elif method == "caelus.export_memories":
+            def _run_emem() -> None:
+                try:
+                    loop = self._ensure_loop()
+                    res = asyncio.run_coroutine_threadsafe(
+                        self.core_service.export_memories(),
+                        loop,
+                    ).result(timeout=30.0)
+                    resp_payload = {"jsonrpc": "2.0", "id": req_id, "result": res}
+                except Exception as exc:
+                    resp_payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": str(exc)}}
+                self._write_frame(stream, Frame(frame_type=FrameType.RESPONSE, request_id=req_id, payload=resp_payload))
+
+            threading.Thread(target=_run_emem, daemon=True).start()
+
+        elif method == "caelus.voice_status":
+            try:
+                res = self.core_service.get_voice_status()
+                payload = {"jsonrpc": "2.0", "id": req_id, "result": res}
+            except Exception as exc:
+                payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": str(exc)}}
+            self._write_frame(stream, Frame(frame_type=FrameType.RESPONSE, request_id=req_id, payload=payload))
+
+        elif method in ("caelus.voice_ptt_start", "caelus.voice_ptt_stop", "caelus.voice_stop", "caelus.voice_speak", "caelus.voice_listen_once"):
+            def _run_voice_ctl() -> None:
+                try:
+                    loop = self._ensure_loop()
+                    tmo = 10.0
+                    if method == "caelus.voice_ptt_start":
+                        sid = str(params.get("session_id") or "voice-ptt") if isinstance(params, dict) else "voice-ptt"
+                        coro = self.core_service.voice_ptt_start(session_id=sid)
+                    elif method == "caelus.voice_ptt_stop":
+                        coro = self.core_service.voice_ptt_stop()
+                    elif method == "caelus.voice_speak":
+                        txt = str(params.get("text") or "") if isinstance(params, dict) else ""
+                        coro = self.core_service.voice_speak(txt)
+                        tmo = 45.0
+                    elif method == "caelus.voice_listen_once":
+                        sid = str(params.get("session_id") or "voice-ptt") if isinstance(params, dict) else "voice-ptt"
+                        coro = self.core_service.voice_listen_once(session_id=sid)
+                        tmo = 45.0
+                    else:
+                        coro = self.core_service.voice_stop()
+                    res = asyncio.run_coroutine_threadsafe(coro, loop).result(timeout=tmo)
+                    resp_payload = {"jsonrpc": "2.0", "id": req_id, "result": res}
+                except Exception as exc:
+                    resp_payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": str(exc)}}
+                self._write_frame(stream, Frame(frame_type=FrameType.RESPONSE, request_id=req_id, payload=resp_payload))
+
+            threading.Thread(target=_run_voice_ctl, daemon=True).start()
+
+        elif method == "caelus.export_diagnostics":
+            try:
+                out_p = params.get("output_path") if isinstance(params, dict) else None
+                res = self.core_service.export_diagnostics(output_path=out_p)
+                payload = {"jsonrpc": "2.0", "id": req_id, "result": res}
+            except Exception as exc:
+                payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": str(exc)}}
+            self._write_frame(stream, Frame(frame_type=FrameType.RESPONSE, request_id=req_id, payload=payload))
 
         else:
             err_frame = Frame(
@@ -361,18 +1212,27 @@ class NamedPipeServer:
                 request_id=req_id,
                 payload={"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": f"Method '{method}' not found"}},
             )
-            stream.write(err_frame.serialize())
+            self._write_frame(stream, err_frame)
 
     def _async_stop_core(self) -> None:
-        asyncio.run(self.core_service.stop())
+        loop = self._ensure_loop()
+        fut = asyncio.run_coroutine_threadsafe(self.core_service.stop(), loop)
+        try:
+            fut.result(timeout=5.0)
+        except Exception as exc:
+            logger.debug("Async core stop error: %s", exc)
 
     def _handle_dispatch_turn(self, stream: Any, req_id: int, params: Dict[str, Any]) -> None:
-        """Streams a conversation turn to the client frame-by-frame."""
+        """Schedules a streaming conversation turn on the persistent loop so pipe reads remain non-blocking."""
         prompt = params.get("prompt", "")
         session_id = params.get("session_id", "default")
         companion_id = params.get("companion_id")
         routing_policy_str = params.get("routing_policy")
         allow_cloud_fallback = bool(params.get("allow_cloud_fallback", False))
+        ephemeral = bool(params.get("ephemeral", False))
+        model_override = params.get("model")
+        fallback_override = params.get("fallback_model")
+        cloud_provider_override = params.get("cloud_provider")
 
         policy = None
         if routing_policy_str:
@@ -382,6 +1242,25 @@ class NamedPipeServer:
                 pass
 
         async def _run():
+            tok = _CURRENT_TURN_CTX.set((stream, session_id))
+            had_turn_error = False
+
+            async def _heartbeat_loop():
+                try:
+                    while True:
+                        await asyncio.sleep(15.0)
+                        hb_frame = Frame(
+                            frame_type=FrameType.HEARTBEAT,
+                            request_id=req_id,
+                            payload={"status": "busy", "session_id": session_id},
+                        )
+                        self._write_frame(stream, hb_frame)
+                except asyncio.CancelledError:
+                    pass
+                except Exception:
+                    pass
+
+            hb_task = asyncio.create_task(_heartbeat_loop())
             try:
                 async for event in self.core_service.dispatch_turn(
                     prompt=prompt,
@@ -389,6 +1268,10 @@ class NamedPipeServer:
                     routing_policy=policy,
                     allow_cloud_fallback=allow_cloud_fallback,
                     companion_id=companion_id,
+                    ephemeral=ephemeral,
+                    model=model_override,
+                    fallback_model=fallback_override,
+                    cloud_provider=cloud_provider_override,
                 ):
                     if isinstance(event, TokenChunk):
                         chunk_frame = Frame(
@@ -396,7 +1279,7 @@ class NamedPipeServer:
                             request_id=req_id,
                             payload={"event": "token", "text": event.text},
                         )
-                        stream.write(chunk_frame.serialize())
+                        self._write_frame(stream, chunk_frame)
 
                     elif isinstance(event, StatusUpdate):
                         status_frame = Frame(
@@ -404,39 +1287,103 @@ class NamedPipeServer:
                             request_id=req_id,
                             payload={"event": "status", "status": event.status},
                         )
-                        stream.write(status_frame.serialize())
+                        self._write_frame(stream, status_frame)
 
                     elif isinstance(event, ToolRequested):
                         tr_frame = Frame(
                             frame_type=FrameType.STREAM_DELTA,
                             request_id=req_id,
-                            payload={"event": "tool_requested", "tool": event.tool_call.name},
+                            payload={
+                                "event": "tool_requested",
+                                "tool": event.tool_call.name,
+                                "call_id": event.tool_call.id,
+                            },
                         )
-                        stream.write(tr_frame.serialize())
+                        self._write_frame(stream, tr_frame)
 
                     elif isinstance(event, ToolExecuted):
+                        env = getattr(event, "envelope", None)
+                        raw_summary = env.summary if env is not None else (event.result or "")[:2048]
+                        safe_summary = scrub_secrets_from_string(raw_summary[:2048])
+                        te_payload: Dict[str, Any] = {
+                            "event": "tool_executed",
+                            "tool": event.tool_call.name,
+                            "call_id": event.tool_call.id,
+                            "status": env.status if env is not None else ("failed" if event.is_error else "completed"),
+                            "summary": safe_summary,
+                            "duration_ms": event.duration_ms,
+                            "is_cached": event.is_cached,
+                            "is_error": event.is_error,
+                            "result": safe_summary,
+                            "metrics": env.metrics if env is not None else {},
+                        }
                         te_frame = Frame(
                             frame_type=FrameType.STREAM_DELTA,
                             request_id=req_id,
-                            payload={"event": "tool_executed", "result": event.result},
+                            payload=te_payload,
                         )
-                        stream.write(te_frame.serialize())
+                        self._write_frame(stream, te_frame)
+
+                    elif type(event).__name__ == "ProvenanceAttached":
+                        prov_frame = Frame(
+                            frame_type=FrameType.STREAM_DELTA,
+                            request_id=req_id,
+                            payload={
+                                "event": "provenance",
+                                "citations": getattr(event, "citations", []),
+                            },
+                        )
+                        self._write_frame(stream, prov_frame)
+
+                    elif isinstance(event, TurnReset):
+                        reset_frame = Frame(
+                            frame_type=FrameType.STREAM_DELTA,
+                            request_id=req_id,
+                            payload={
+                                "event": "reset",
+                                "failover_provider": getattr(event, "failover_provider", None),
+                            },
+                        )
+                        self._write_frame(stream, reset_frame)
+
+                    elif isinstance(event, TurnCancelled):
+                        cancel_frame = Frame(
+                            frame_type=FrameType.STREAM_DELTA,
+                            request_id=req_id,
+                            payload={"event": "cancelled", "reason": event.reason},
+                        )
+                        self._write_frame(stream, cancel_frame)
 
                     elif isinstance(event, TurnError):
+                        had_turn_error = True
                         err_frame = Frame(
                             frame_type=FrameType.ERROR,
                             request_id=req_id,
                             payload={"error": event.error_type, "message": event.error},
                         )
-                        stream.write(err_frame.serialize())
+                        self._write_frame(stream, err_frame)
 
-                # End of stream marker
-                end_frame = Frame(
+                if not had_turn_error:
+                    end_frame = Frame(
+                        frame_type=FrameType.STREAM_END,
+                        request_id=req_id,
+                        payload={"status": "completed"},
+                    )
+                    self._write_frame(stream, end_frame)
+
+            except asyncio.CancelledError:
+                cancel_delta = Frame(
+                    frame_type=FrameType.STREAM_DELTA,
+                    request_id=req_id,
+                    payload={"event": "cancelled", "reason": "Turn cancelled"},
+                )
+                self._write_frame(stream, cancel_delta)
+                cancel_end = Frame(
                     frame_type=FrameType.STREAM_END,
                     request_id=req_id,
-                    payload={"status": "completed"},
+                    payload={"status": "cancelled"},
                 )
-                stream.write(end_frame.serialize())
+                self._write_frame(stream, cancel_end)
 
             except Exception as e:
                 logger.error("Exception during turn dispatch over IPC: %s", e)
@@ -445,6 +1392,18 @@ class NamedPipeServer:
                     request_id=req_id,
                     payload={"error": "TURN_ERROR", "message": str(e)},
                 )
-                stream.write(err_frame.serialize())
+                self._write_frame(stream, err_frame)
+            finally:
+                hb_task.cancel()
+                try:
+                    await hb_task
+                except Exception:
+                    pass
+                _CURRENT_TURN_CTX.reset(tok)
+                with self._lock:
+                    self._active_turns.pop((session_id, req_id), None)
 
-        asyncio.run(_run())
+        loop = self._ensure_loop()
+        turn_fut = asyncio.run_coroutine_threadsafe(_run(), loop)
+        with self._lock:
+            self._active_turns[(session_id, req_id)] = turn_fut

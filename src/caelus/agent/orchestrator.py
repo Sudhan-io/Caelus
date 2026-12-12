@@ -25,6 +25,7 @@ from caelus.memory.context_compactor import (
 )
 from caelus.protocols import PermissionDeniedError
 from caelus.security.firewall import ExecutionFirewall
+from caelus.security.log_scrubber import scrub_secrets_from_string
 from caelus.types import ChatChunk, ChatMessage, Role, ToolCall
 
 logger = logging.getLogger(__name__)
@@ -50,6 +51,7 @@ def sanitize_error_message(err: Any) -> str:
     text = str(err)
     for pat in _SECRET_PATTERNS:
         text = pat.sub("[REDACTED_SECRET]", text)
+    text = scrub_secrets_from_string(text)
     for pat in _PATH_PATTERNS:
         text = pat.sub("[REDACTED_PATH]", text)
     return text
@@ -149,16 +151,111 @@ class TurnStateChanged(TurnEvent):
     detail: Optional[str] = None
 
 
+_TOOL_CALL_TAG_RE = re.compile(r"(?is)<\s*tool_call\s*>(.*?)<\s*/\s*tool_call\s*>")
+
+
+def _sanitize_tool_output_tags(text: str) -> str:
+    """Escapes </?tool_call> tags inside untrusted tool results before re-entering model context."""
+    if not text:
+        return ""
+    return re.sub(
+        r"(?i)<\s*(/?\s*tool_call\b[^>]*)>",
+        lambda m: f"&lt;{m.group(1)}&gt;",
+        text,
+    )
+
+
+def _split_tool_call_stream_buffer(buf: str) -> Tuple[str, str]:
+    """Splits a streaming buffer into (safe_to_emit_now, holdback_for_next_chunk).
+
+    Zero-overhead passthrough when '<' is absent; holds potential '<tool_call>...</tool_call>'
+    prefixes/blocks until closed or proven not to be a <tool_call> tag.
+    """
+    if "<" not in buf:
+        return buf, ""
+    lower = buf.lower()
+    open_idx = lower.find("<tool_call")
+    if open_idx != -1:
+        close_idx = lower.find("</tool_call>", open_idx)
+        if close_idx == -1:
+            return buf[:open_idx], buf[open_idx:]
+        end_idx = close_idx + len("</tool_call>")
+        # Both <tool_call> and </tool_call> exist; if caller didn't extract any valid
+        # tool calls, flush through end_idx so subsequent tokens never stall behind it.
+        return buf[:end_idx], buf[end_idx:]
+
+    last_lt = buf.rfind("<")
+    tail = lower[last_lt:]
+    if "<tool_call".startswith(tail):
+        return buf[:last_lt], buf[last_lt:]
+    return buf, ""
+
+
+def _extract_allowed_tool_names(active_tools: Optional[List[Any]]) -> set[str]:
+    """Extracts permitted tool names from ToolDefinition objects or dict schemas."""
+    names: set[str] = set()
+    if not active_tools:
+        return names
+    for t in active_tools:
+        if isinstance(t, dict):
+            fn = t.get("function") if isinstance(t.get("function"), dict) else {}
+            name = t.get("name") or fn.get("name")
+        else:
+            name = getattr(t, "name", None)
+        if name:
+            names.add(str(name))
+    return names
+
+
+def _extract_text_tool_calls(text: str, allowed_names: set[str]) -> Tuple[str, List[ToolCall]]:
+    """Extracts XML <tool_call>{...}</tool_call> blocks strictly matching allowed tool names."""
+    if not text or not allowed_names:
+        return text, []
+
+    extracted: List[ToolCall] = []
+
+    def _replace(match: re.Match[str]) -> str:
+        raw_body = (match.group(1) or "").strip()
+        try:
+            data = json.loads(raw_body)
+        except Exception:
+            return match.group(0)
+        if not isinstance(data, dict):
+            return match.group(0)
+        name = str(data.get("name") or "").strip()
+        if not name or name not in allowed_names:
+            return match.group(0)
+        raw_args = data.get("arguments", {})
+        if isinstance(raw_args, dict):
+            args_str = json.dumps(raw_args)
+        elif isinstance(raw_args, str):
+            args_str = raw_args
+        else:
+            args_str = "{}"
+        call_id = str(data.get("id") or f"fallback_tc_{len(extracted) + 1}")
+        extracted.append(ToolCall(id=call_id, name=name, arguments=args_str))
+        return ""
+
+    cleaned = _TOOL_CALL_TAG_RE.sub(_replace, text)
+    return cleaned, extracted
+
+
 @dataclass
 class TurnReset(TurnEvent):
     """Emitted when the model gateway signals a turn reset (e.g. failover retry)."""
-    pass
+    failover_provider: Optional[str] = None
 
 
 @dataclass
 class TokenChunk(TurnEvent):
     """Emitted when a streaming token or text chunk is received."""
     text: str
+
+
+@dataclass
+class ProvenanceAttached(TurnEvent):
+    """Emitted when retrieved memories or external citations are attached to a turn."""
+    citations: List[Dict[str, Any]]
 
 
 @dataclass
@@ -176,6 +273,8 @@ class ToolExecuted(TurnEvent):
     result: str
     is_cached: bool = False
     is_error: bool = False
+    envelope: Optional["ToolResultEnvelope"] = None
+    duration_ms: Optional[float] = None
 
 
 @dataclass
@@ -200,11 +299,31 @@ class TurnError(TurnEvent):
 
 
 @dataclass
+class ToolResultEnvelope:
+    """Typed envelope summarizing a tool execution without altering normal string outputs."""
+    tool_name: str
+    status: str  # "completed" | "failed" | "async_launched"
+    summary: str
+    diff: Optional[str] = None
+    metrics: Dict[str, Any] = field(default_factory=dict)
+
+    def to_model_text(self, max_chars: int = 32768) -> str:
+        if len(self.summary) <= max_chars:
+            return self.summary
+        if max_chars <= 48:
+            return self.summary[:max(0, max_chars)]
+        return self.summary[: max_chars - 36] + "\n...[truncated by ToolResultEnvelope]"
+
+
+@dataclass
 class TurnCompleted(TurnEvent):
     """Emitted when the multi-turn loop completes for this turn."""
     final_text: str
     tool_calls_executed: int
     turn_counter: int
+    usage: Dict[str, Any] = field(default_factory=dict)
+    model: Optional[str] = None
+    gen_duration_ms: Optional[float] = None
 
 
 class AgentOrchestrator:
@@ -218,14 +337,45 @@ class AgentOrchestrator:
         firewall: Optional[ExecutionFirewall] = None,
         compactor: Optional[ContextCompactor] = None,
         max_tool_turns: int = 5,
+        stop_hook: Optional[Callable[[str, int], Union[Optional[str], Awaitable[Optional[str]]]]] = None,
+        max_stop_hook_retries: int = 2,
+        temperature: Optional[float] = None,
+        max_tokens: Optional[int] = None,
     ) -> None:
         self.gateway = gateway
         self.firewall = firewall
         self.compactor = compactor
         self.max_tool_turns = max_tool_turns
+        self.stop_hook = stop_hook
+        self.max_stop_hook_retries = max(0, int(max_stop_hook_retries))
+        self.temperature = temperature
+        self.max_tokens = max_tokens
         self.last_compaction_error: Optional[str] = None
         self.current_state: TurnState = TurnState.IDLE
         self.current_turn_report: Optional[TurnStateReport] = None
+
+    def _stream_kwargs(self, tools_arg: Any) -> Dict[str, Any]:
+        import inspect
+
+        kw: Dict[str, Any] = {"tools": tools_arg}
+        target_gw = getattr(self.gateway, "_gateway", self.gateway)
+        target_fn = getattr(target_gw, "stream_chat", None)
+        if hasattr(target_gw, "_stream_chat_with_policy") and target_gw is not self.gateway:
+            # _ScopedGatewayProxy routes ModelGateway instances to _stream_chat_with_policy
+            target_fn = getattr(target_gw, "_stream_chat_with_policy", target_fn) if callable(getattr(target_gw, "_stream_chat_with_policy", None)) and type(target_gw).__name__ == "ModelGateway" else target_fn
+        try:
+            sig = inspect.signature(target_fn)
+            params = sig.parameters
+            accepts_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+        except (TypeError, ValueError):
+            params = {}
+            accepts_varkw = False
+
+        if self.temperature is not None and (accepts_varkw or "temperature" in params):
+            kw["temperature"] = self.temperature
+        if self.max_tokens is not None and (accepts_varkw or "max_tokens" in params):
+            kw["max_tokens"] = self.max_tokens
+        return kw
 
     def get_turn_report(self) -> Optional[TurnStateReport]:
         """Returns the structured telemetry snapshot of the latest or active turn."""
@@ -246,6 +396,7 @@ class AgentOrchestrator:
         total_tokens_streamed = 0
         total_tool_calls_executed = 0
         turn_counter = 0
+        stop_hook_retries = 0
 
         self.current_state = TurnState.IDLE
         self.current_turn_report = TurnStateReport(
@@ -342,6 +493,43 @@ class AgentOrchestrator:
                 logger.warning("Context compaction failed during turn: %s", e)
 
         executed_id_cache: Dict[str, str] = {}
+        usage_totals: Dict[str, int] = {
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "total_tokens": 0,
+            "cached_tokens": 0,
+            "cache_creation_tokens": 0,
+        }
+        has_usage_data = False
+        last_model: Optional[str] = None
+        total_gen_ms: float = 0.0
+
+        def _fold_subturn_usage(subturn_usage: Optional[Dict[str, Any]], subturn_model: Optional[str]) -> None:
+            nonlocal has_usage_data, last_model
+            if isinstance(subturn_model, str) and subturn_model:
+                last_model = subturn_model
+            if not isinstance(subturn_usage, dict) or not subturn_usage:
+                return
+            has_usage_data = True
+            p_tok = int(subturn_usage.get("prompt_tokens") or subturn_usage.get("input_tokens") or 0)
+            c_tok = int(subturn_usage.get("completion_tokens") or subturn_usage.get("output_tokens") or 0)
+            t_tok = int(subturn_usage.get("total_tokens") or (p_tok + c_tok))
+            details = subturn_usage.get("prompt_tokens_details") or {}
+            cached_tok = int(
+                subturn_usage.get("cached_tokens")
+                or (details.get("cached_tokens") if isinstance(details, dict) else 0)
+                or 0
+            )
+            cache_create = int(
+                subturn_usage.get("cache_creation_input_tokens")
+                or subturn_usage.get("cache_creation_tokens")
+                or 0
+            )
+            usage_totals["prompt_tokens"] += p_tok
+            usage_totals["completion_tokens"] += c_tok
+            usage_totals["total_tokens"] += t_tok
+            usage_totals["cached_tokens"] += cached_tok
+            usage_totals["cache_creation_tokens"] += cache_create
 
         try:
             while turn_counter < self.max_tool_turns:
@@ -359,16 +547,23 @@ class AgentOrchestrator:
                     self.current_turn_report.turn_counter = turn_counter
 
                 active_tools = tools if tools is not None else (self.firewall.get_tool_definitions() if self.firewall else None)
+                allowed_tool_names: set[str] = _extract_allowed_tool_names(active_tools)
+                fallback_parsing_active = bool(allowed_tool_names)
 
                 full_reply: List[str] = []
+                tc_stream_buf: str = ""
                 completed_tool_calls: List[ToolCall] = []
                 current_streaming_call: Optional[ToolCall] = None
                 response_call_cache: Dict[str, str] = {}
 
                 _transition_state(TurnState.STREAMING_LLM, f"Streaming LLM iteration {turn_counter}")
 
+                llm_t0 = time.perf_counter()
+                subturn_usage: Optional[Dict[str, Any]] = None
+                subturn_model: Optional[str] = None
+                emitted_cold_failover = False
                 try:
-                    async for chunk in self.gateway.stream_chat(working_history, tools=active_tools):
+                    async for chunk in self.gateway.stream_chat(working_history, **self._stream_kwargs(active_tools)):
                         if _is_cancelled():
                             _transition_state(TurnState.CANCELLED, _get_cancel_reason())
                             evt_cancel = TurnCancelled(reason=_get_cancel_reason(), turn_counter=turn_counter)
@@ -378,20 +573,72 @@ class AgentOrchestrator:
 
                         if isinstance(chunk, TurnReset) or getattr(chunk, "reset_turn", False):
                             full_reply.clear()
+                            tc_stream_buf = ""
                             completed_tool_calls.clear()
                             current_streaming_call = None
-                            evt_reset = TurnReset()
+                            subturn_usage = None
+                            subturn_model = None
+                            emitted_cold_failover = True
+                            llm_t0 = time.perf_counter()
+                            evt_reset = TurnReset(
+                                failover_provider=getattr(chunk, "failover_provider", None),
+                            )
                             await _emit_and_yield(evt_reset)
                             yield evt_reset
                             if isinstance(chunk, TurnReset):
                                 continue
+                        elif not emitted_cold_failover and getattr(chunk, "failover_provider", None):
+                            emitted_cold_failover = True
+                            evt_reset = TurnReset(
+                                failover_provider=getattr(chunk, "failover_provider", None),
+                            )
+                            await _emit_and_yield(evt_reset)
+                            yield evt_reset
+
+                        c_model = getattr(chunk, "model", None)
+                        if isinstance(c_model, str) and c_model:
+                            subturn_model = c_model
+                        c_usage = getattr(chunk, "usage", None)
+                        if isinstance(c_usage, dict) and c_usage:
+                            subturn_usage = c_usage
 
                         if getattr(chunk, "text_delta", None):
-                            full_reply.append(chunk.text_delta)
-                            total_tokens_streamed += 1
-                            evt_chunk = TokenChunk(text=chunk.text_delta)
-                            await _emit_and_yield(evt_chunk)
-                            yield evt_chunk
+                            delta_txt = chunk.text_delta
+                            if fallback_parsing_active and not completed_tool_calls and current_streaming_call is None:
+                                tc_stream_buf += delta_txt
+                                if "</tool_call>" in tc_stream_buf.lower():
+                                    cleaned_seg, parsed_tcs = _extract_text_tool_calls(tc_stream_buf, allowed_tool_names)
+                                    if parsed_tcs:
+                                        completed_tool_calls.extend(parsed_tcs)
+                                        tc_stream_buf = ""
+                                        if cleaned_seg:
+                                            full_reply.append(cleaned_seg)
+                                            total_tokens_streamed += 1
+                                            evt_chunk = TokenChunk(text=cleaned_seg)
+                                            await _emit_and_yield(evt_chunk)
+                                            yield evt_chunk
+                                    else:
+                                        emit_now, tc_stream_buf = _split_tool_call_stream_buffer(tc_stream_buf)
+                                        if emit_now:
+                                            full_reply.append(emit_now)
+                                            total_tokens_streamed += 1
+                                            evt_chunk = TokenChunk(text=emit_now)
+                                            await _emit_and_yield(evt_chunk)
+                                            yield evt_chunk
+                                else:
+                                    emit_now, tc_stream_buf = _split_tool_call_stream_buffer(tc_stream_buf)
+                                    if emit_now:
+                                        full_reply.append(emit_now)
+                                        total_tokens_streamed += 1
+                                        evt_chunk = TokenChunk(text=emit_now)
+                                        await _emit_and_yield(evt_chunk)
+                                        yield evt_chunk
+                            else:
+                                full_reply.append(delta_txt)
+                                total_tokens_streamed += 1
+                                evt_chunk = TokenChunk(text=delta_txt)
+                                await _emit_and_yield(evt_chunk)
+                                yield evt_chunk
 
                         if getattr(chunk, "is_tool_call", False) and getattr(chunk, "tool_call_delta", None):
                             tc = chunk.tool_call_delta
@@ -413,6 +660,8 @@ class AgentOrchestrator:
                             else:
                                 current_streaming_call = tc.model_copy()
 
+                    total_gen_ms += max(0.0, (time.perf_counter() - llm_t0) * 1000.0)
+                    _fold_subturn_usage(subturn_usage, subturn_model)
                 except asyncio.CancelledError:
                     _transition_state(TurnState.CANCELLED, "Asyncio task cancelled")
                     evt_cancel = TurnCancelled(reason="Task cancelled", turn_counter=turn_counter)
@@ -445,6 +694,22 @@ class AgentOrchestrator:
                     completed_tool_calls.append(current_streaming_call)
                     current_streaming_call = None
 
+                if tc_stream_buf:
+                    if fallback_parsing_active and not completed_tool_calls:
+                        cleaned_tail, tail_tcs = _extract_text_tool_calls(tc_stream_buf, allowed_tool_names)
+                        if tail_tcs:
+                            completed_tool_calls.extend(tail_tcs)
+                        leftover = cleaned_tail
+                    else:
+                        leftover = tc_stream_buf
+                    tc_stream_buf = ""
+                    if leftover:
+                        full_reply.append(leftover)
+                        total_tokens_streamed += 1
+                        evt_tail = TokenChunk(text=leftover)
+                        await _emit_and_yield(evt_tail)
+                        yield evt_tail
+
                 reply_text = "".join(full_reply)
 
                 if not completed_tool_calls:
@@ -452,11 +717,34 @@ class AgentOrchestrator:
                         final_asst = ChatMessage(role=Role.ASSISTANT, content=reply_text)
                         history.append(final_asst)
                         working_history.append(final_asst.model_copy(deep=True))
+
+                    if (
+                        self.stop_hook is not None
+                        and stop_hook_retries < self.max_stop_hook_retries
+                        and turn_counter < self.max_tool_turns
+                    ):
+                        hook_res = self.stop_hook(reply_text, total_tool_calls_executed)
+                        if inspect.isawaitable(hook_res):
+                            hook_res = await hook_res
+                        if isinstance(hook_res, str) and hook_res.strip():
+                            stop_hook_retries += 1
+                            if not reply_text:
+                                empty_asst = ChatMessage(role=Role.ASSISTANT, content="(no output)")
+                                history.append(empty_asst)
+                                working_history.append(empty_asst.model_copy(deep=True))
+                            fb_msg = ChatMessage(role=Role.USER, content=hook_res.strip())
+                            history.append(fb_msg)
+                            working_history.append(fb_msg.model_copy(deep=True))
+                            continue
+
                     _transition_state(TurnState.COMPLETED, "Response completed without tool calls")
                     evt_done = TurnCompleted(
                         final_text=reply_text,
                         tool_calls_executed=total_tool_calls_executed,
                         turn_counter=turn_counter,
+                        usage=dict(usage_totals) if has_usage_data else {},
+                        model=last_model,
+                        gen_duration_ms=round(total_gen_ms, 2),
                     )
                     await _emit_and_yield(evt_done)
                     yield evt_done
@@ -473,8 +761,10 @@ class AgentOrchestrator:
 
                 # Process all completed tool calls strictly via ExecutionFirewall
                 _transition_state(TurnState.EXECUTING_TOOL, f"Executing {len(completed_tool_calls)} tool calls")
+                pending_image_blocks: List[Dict[str, Any]] = []
 
                 for idx, tc in enumerate(completed_tool_calls):
+                    tool_result: Any = None
                     if _is_cancelled():
                         _transition_state(TurnState.CANCELLED, _get_cancel_reason())
                         evt_cancel = TurnCancelled(reason=_get_cancel_reason(), turn_counter=turn_counter)
@@ -513,9 +803,14 @@ class AgentOrchestrator:
                     yield req_evt
 
                     if cached_result is not None:
+                        safe_cached_for_llm = (
+                            _sanitize_tool_output_tags(cached_result)
+                            if fallback_parsing_active
+                            else cached_result
+                        )
                         tool_msg_cached = ChatMessage(
                             role=Role.TOOL,
-                            content=cached_result,
+                            content=safe_cached_for_llm,
                             name=tc.name,
                             tool_call_id=tc.id or None,
                         )
@@ -533,7 +828,20 @@ class AgentOrchestrator:
                                     budget_override=dynamic_budget,
                                     session_id=session_id,
                                 )
-                        exec_evt = ToolExecuted(tool_call=tc, result=cached_result, is_cached=True, is_error=False)
+                        cached_env = ToolResultEnvelope(
+                            tool_name=tc.name,
+                            status="completed",
+                            summary=cached_result[:2048],
+                            metrics={"duration_ms": 0.0, "cached": True},
+                        )
+                        exec_evt = ToolExecuted(
+                            tool_call=tc,
+                            result=cached_result,
+                            is_cached=True,
+                            is_error=False,
+                            envelope=cached_env,
+                            duration_ms=0.0,
+                        )
                         await _emit_and_yield(exec_evt)
                         yield exec_evt
                         continue
@@ -544,6 +852,7 @@ class AgentOrchestrator:
 
                     res_str = ""
                     is_error = False
+                    t_tool_start = time.perf_counter()
                     try:
                         if not active_tools:
                             denial_msg = f"Tool execution is disabled: no tools were authorized for this turn (tool '{tc.name}' rejected)"
@@ -578,7 +887,9 @@ class AgentOrchestrator:
                                 exec_kwargs["turn_id"] = current_turn_id
                             tool_result = await self.firewall.execute_tool(**exec_kwargs)
 
-                            if hasattr(tool_result, "stdout") and hasattr(tool_result, "stderr"):
+                            if isinstance(tool_result, dict) and "_multimodal_image_url" in tool_result:
+                                res_str = str(tool_result.get("summary") or "Captured screen image.")
+                            elif hasattr(tool_result, "stdout") and hasattr(tool_result, "stderr"):
                                 res_str = tool_result.stdout
                                 if tool_result.stderr:
                                     res_str += f"\n[stderr]: {tool_result.stderr}"
@@ -601,14 +912,25 @@ class AgentOrchestrator:
                     if tc.id:
                         executed_id_cache[tc.id] = res_str
 
+                    safe_res_for_llm = (
+                        _sanitize_tool_output_tags(res_str)
+                        if fallback_parsing_active
+                        else res_str
+                    )
                     tool_msg_exec = ChatMessage(
                         role=Role.TOOL,
-                        content=res_str,
+                        content=safe_res_for_llm,
                         name=tc.name,
                         tool_call_id=tc.id or None,
                     )
                     history.append(tool_msg_exec)
                     working_history.append(tool_msg_exec.model_copy(deep=True))
+                    if not is_error and isinstance(tool_result, dict) and "_multimodal_image_url" in tool_result:
+                        pending_image_blocks.append({"type": "text", "text": f"[Screen capture from {tc.name}]"})
+                        pending_image_blocks.append({
+                            "type": "image_url",
+                            "image_url": {"url": tool_result["_multimodal_image_url"]},
+                        })
                     total_tool_calls_executed += 1
 
                     # Mid-loop Stage 1 micro-compaction + Stage 2/3 escalation if tool outputs exceed budget
@@ -625,9 +947,39 @@ class AgentOrchestrator:
                                 session_id=session_id,
                             )
 
-                    exec_evt = ToolExecuted(tool_call=tc, result=res_str, is_cached=False, is_error=is_error)
+                    tool_dur_ms = round(max(0.0, (time.perf_counter() - t_tool_start) * 1000.0), 2)
+                    scrubbed_res = sanitize_error_message(res_str)
+                    env_metrics: Dict[str, Any] = {"duration_ms": tool_dur_ms, "cached": False}
+                    if not is_error and tc.name == "http_fetch":
+                        try:
+                            fetched_meta = json.loads(res_str)
+                            if isinstance(fetched_meta, dict):
+                                env_metrics["trust_tier"] = str(fetched_meta.get("trust_tier") or "web_cited")
+                                if fetched_meta.get("url"):
+                                    env_metrics["source_url"] = str(fetched_meta["url"])
+                                if fetched_meta.get("content_sha256"):
+                                    env_metrics["content_sha256"] = str(fetched_meta["content_sha256"])
+                        except Exception:
+                            pass
+                    env = ToolResultEnvelope(
+                        tool_name=tc.name,
+                        status="failed" if is_error else "completed",
+                        summary=scrubbed_res[:2048],
+                        metrics=env_metrics,
+                    )
+                    exec_evt = ToolExecuted(
+                        tool_call=tc,
+                        result=res_str,
+                        is_cached=False,
+                        is_error=is_error,
+                        envelope=env,
+                        duration_ms=tool_dur_ms,
+                    )
                     await _emit_and_yield(exec_evt)
                     yield exec_evt
+
+                if pending_image_blocks:
+                    working_history.append(ChatMessage(role=Role.USER, content=pending_image_blocks))
 
                 status_thinking = StatusUpdate(status="Thinking...")
                 await _emit_and_yield(status_thinking)
@@ -641,8 +993,11 @@ class AgentOrchestrator:
                     yield finalizing_evt
 
                     final_reply = []
+                    final_t0 = time.perf_counter()
+                    final_sub_usage: Optional[Dict[str, Any]] = None
+                    final_sub_model: Optional[str] = None
                     try:
-                        async for chunk in self.gateway.stream_chat(working_history, tools=None):
+                        async for chunk in self.gateway.stream_chat(working_history, **self._stream_kwargs(None)):
                             if _is_cancelled():
                                 _transition_state(TurnState.CANCELLED, _get_cancel_reason())
                                 evt_cancel = TurnCancelled(reason=_get_cancel_reason(), turn_counter=turn_counter)
@@ -650,12 +1005,21 @@ class AgentOrchestrator:
                                 yield evt_cancel
                                 return
 
+                            c_model = getattr(chunk, "model", None)
+                            if isinstance(c_model, str) and c_model:
+                                final_sub_model = c_model
+                            c_usage = getattr(chunk, "usage", None)
+                            if isinstance(c_usage, dict) and c_usage:
+                                final_sub_usage = c_usage
+
                             if chunk.text_delta:
                                 final_reply.append(chunk.text_delta)
                                 total_tokens_streamed += 1
                                 tok_evt = TokenChunk(text=chunk.text_delta)
                                 await _emit_and_yield(tok_evt)
                                 yield tok_evt
+                        total_gen_ms += max(0.0, (time.perf_counter() - final_t0) * 1000.0)
+                        _fold_subturn_usage(final_sub_usage, final_sub_model)
                         final_text = "".join(final_reply)
                         if final_text:
                             final_end_msg = ChatMessage(role=Role.ASSISTANT, content=final_text)
@@ -666,6 +1030,9 @@ class AgentOrchestrator:
                             final_text=final_text,
                             tool_calls_executed=total_tool_calls_executed,
                             turn_counter=turn_counter,
+                            usage=dict(usage_totals) if has_usage_data else {},
+                            model=last_model,
+                            gen_duration_ms=round(total_gen_ms, 2),
                         )
                         await _emit_and_yield(comp_evt)
                         yield comp_evt

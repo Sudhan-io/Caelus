@@ -128,7 +128,12 @@ def test_synchronized_builtin_tools_match_firewall_tiers():
         "read_file",
         "write_file",
         "append_file",
+        "edit_file",
         "list_directory",
+        "grep_search",
+        "glob_files",
+        "tool_search",
+        "call_deferred_tool",
         "get_system_metrics",
         "search_local_history",
         "search_obsidian_vault",
@@ -138,6 +143,11 @@ def test_synchronized_builtin_tools_match_firewall_tiers():
         "delete_file",
         "kill_process",
         "write_obsidian_note",
+        "uia_inspect_window",
+        "screen_capture",
+        "http_fetch",
+        "uia_click_element",
+        "uia_type_field",
     }
 
     # Verify disjointness

@@ -1,46 +1,156 @@
 /* ==========================================================================
-   CAELUS Celestial Desktop Workspace & Companion UI System
+   CAELUS Celestial Desktop Workspace & Companion UI System (Self-Hosted Fonts)
    ========================================================================== */
 
+@font-face {
+  font-family: "Inter";
+  src: url("/fonts/inter-latin-400.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Inter";
+  src: url("/fonts/inter-latin-600.woff2") format("woff2");
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("/fonts/jetbrains-mono-latin-400.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Cormorant Garamond";
+  src: url("/fonts/cormorant-garamond-latin-600.woff2") format("woff2");
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Instrument Serif";
+  src: url("/fonts/instrument-serif-latin-400.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Instrument Serif";
+  src: url("/fonts/instrument-serif-latin-400-italic.woff2") format("woff2");
+  font-weight: 400;
+  font-style: italic;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Plus Jakarta Sans";
+  src: url("/fonts/plus-jakarta-sans-latin-400.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Plus Jakarta Sans";
+  src: url("/fonts/plus-jakarta-sans-latin-500.woff2") format("woff2");
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Plus Jakarta Sans";
+  src: url("/fonts/plus-jakarta-sans-latin-600.woff2") format("woff2");
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+}
+
 :root {
-  /* Cosmic-Myth Astronomical Manuscript & Swiss Grid Minimalism */
-  --bg-deep: #0B0C10;
-  --bg-canvas: #0B0C10;
-  --bg-sidebar: #12141C;
-  --bg-header: #12141C;
-  --bg-card: #12141C;
-  --bg-card-hover: #1A1D28;
+  /* Pure Pitch-Black Monochrome & Editorial Instrument Surface */
+  --bg-deep: #000000;
+  --bg-canvas: #000000;
+  --bg-sidebar: #000000;
+  --bg-header: #000000;
+  --bg-card: #070708;
+  --bg-card-hover: #0E0E10;
 
-  --border-subtle: rgba(197, 160, 89, 0.16);
-  --border-medium: rgba(197, 160, 89, 0.28);
-  --border-active: rgba(197, 160, 89, 0.55);
+  --border-subtle: rgba(255, 255, 255, 0.09);
+  --border-medium: rgba(255, 255, 255, 0.16);
+  --border-active: rgba(255, 255, 255, 0.42);
 
-  --accent-cyan: #C5A059;
-  --accent-teal: #2DD4BF;
-  --accent-blue: #8C6D3F;
-  --accent-violet: #6366F1;
-  --accent-glow: rgba(197, 160, 89, 0.14);
+  --accent-cyan: #FFFFFF;
+  --accent-teal: #34D399;
+  --accent-blue: #A1A1AA;
+  --accent-violet: #E4E4E7;
+  --accent-glow: rgba(255, 255, 255, 0.07);
 
-  --status-emerald: #2DD4BF;
-  --status-emerald-glow: rgba(45, 212, 191, 0.12);
-  --status-amber: #D97706;
-  --status-amber-glow: rgba(217, 119, 6, 0.14);
-  --status-rose: #E11D48;
-  --status-rose-glow: rgba(225, 29, 72, 0.14);
+  --status-emerald: #34D399;
+  --status-emerald-glow: rgba(52, 211, 153, 0.10);
+  --status-amber: #F59E0B;
+  --status-amber-glow: rgba(245, 158, 11, 0.12);
+  --status-rose: #F43F5E;
+  --status-rose-glow: rgba(244, 63, 94, 0.12);
 
-  --text-primary: #EAE6DF;
-  --text-secondary: #C4BFB6;
-  --text-muted: #7E7D7A;
-  --text-dim: #5A5956;
+  --text-primary: #FFFFFF;
+  --text-secondary: #A1A1AA;
+  --text-muted: #71717A;
+  --text-dim: #52525B;
 
-  --font-serif: "Cormorant Garamond", "Georgia", serif;
-  --font-sans: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-serif: "Instrument Serif", "Cormorant Garamond", "Georgia", serif;
+  --font-sans: "Plus Jakarta Sans", "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
   --font-mono: "JetBrains Mono", "SF Mono", "Cascadia Code", Consolas, monospace;
 
-  --radius-sm: 2px;
-  --radius-md: 4px;
-  --radius-lg: 4px;
-  --radius-xl: 6px;
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-xl: 16px;
+}
+
+:root[data-theme="light"] {
+  --bg-deep: #F6F4EF;
+  --bg-canvas: #FAF8F4;
+  --bg-sidebar: #EFECE5;
+  --bg-header: #EFECE5;
+  --bg-card: #FFFFFF;
+  --bg-card-hover: #F2EFE9;
+
+  --border-subtle: rgba(140, 109, 63, 0.22);
+  --border-medium: rgba(140, 109, 63, 0.36);
+  --border-active: rgba(140, 109, 63, 0.68);
+
+  --accent-cyan: #9A7432;
+  --accent-teal: #0F766E;
+  --accent-blue: #70552B;
+  --accent-glow: rgba(154, 116, 50, 0.14);
+
+  --text-primary: #18181B;
+  --text-secondary: #3F3F46;
+  --text-muted: #52525B;
+  --text-dim: #71717A;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+:root[data-animation-intensity="minimal"] *,
+:root[data-animation-intensity="minimal"] *::before,
+:root[data-animation-intensity="minimal"] *::after {
+  animation-duration: 0.01ms !important;
+  transition-duration: 0.05s !important;
 }
 
 * {

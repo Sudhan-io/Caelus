@@ -63,6 +63,21 @@ export const CompanionWindow: React.FC = () => {
   const [streamingText, setStreamingText] = useState("");
   const [entryKey, setEntryKey] = useState(1);
   const [orbFlash, setOrbFlash] = useState(false);
+  const [companionOpacity, setCompanionOpacity] = useState<number>(() => {
+    try {
+      const v = Number(localStorage.getItem("caelus_companion_opacity"));
+      return Number.isFinite(v) && v >= 30 && v <= 100 ? v : 90;
+    } catch {
+      return 90;
+    }
+  });
+  const [animationIntensity, setAnimationIntensity] = useState<string>(() => {
+    try {
+      return localStorage.getItem("caelus_animation_intensity") || "cinematic";
+    } catch {
+      return "cinematic";
+    }
+  });
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const minimalInputRef = useRef<HTMLInputElement | null>(null);
   const lastActivityRef = useRef<number>(Date.now());
@@ -105,9 +120,16 @@ export const CompanionWindow: React.FC = () => {
     async function setupListeners() {
       if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
         try {
-          await reg<{ delta: string }>("caelus://stream-delta", (event) => {
+          await reg<{ delta: string; sessionId?: string }>("caelus://stream-delta", (event) => {
+            if (event.payload?.sessionId && event.payload.sessionId !== "companion-pill") return;
             setCompanionState("TEXT_STREAMING");
-            setStreamingText((prev) => prev + event.payload.delta);
+            setStreamingText((prev) => prev + (event.payload?.delta || ""));
+          });
+          await reg<{ kind?: string; sessionId?: string }>("caelus://turn-event", (event) => {
+            if (event.payload?.sessionId && event.payload.sessionId !== "companion-pill") return;
+            if (event.payload?.kind === "reset") {
+              setStreamingText("");
+            }
           });
           await reg("caelus://companion-summoned", () => {
             markActivity();
@@ -141,14 +163,66 @@ export const CompanionWindow: React.FC = () => {
           });
           await reg("caelus://ptt-triggered", () => {
             markActivity();
-            setCompanionState((prev) => (prev === "LISTENING" ? "IDLE" : "LISTENING"));
+            setCompanionState("LISTENING");
           });
+          await reg("caelus://ptt-released", () => {
+            markActivity();
+            setCompanionState((prev) => (prev === "LISTENING" ? "IDLE" : prev));
+          });
+          await reg<{ state?: string }>("caelus://voice-state", (event) => {
+            const vs = event.payload?.state;
+            if (vs === "listening") setCompanionState("LISTENING");
+            else if (vs === "speaking") setCompanionState("AUDIO_SPEAKING");
+            else if (vs === "idle") setCompanionState((prev) => (prev === "LISTENING" || prev === "AUDIO_SPEAKING" ? "IDLE" : prev));
+          });
+          await reg<{ tool_name?: string }>("caelus://approval-request", (event) => {
+            markActivity();
+            setCompanionState("APPROVAL");
+            setSpeechBubbleText(`Approval required: ${event.payload?.tool_name || "workspace action"}`);
+          });
+          await reg("caelus://approval-resolved", () => {
+            setCompanionState((prev) => (prev === "APPROVAL" ? "IDLE" : prev));
+          });
+          await reg<{ quarantine_mode?: boolean; quarantine_reason?: string }>("caelus://quarantine", (event) => {
+            if (event.payload?.quarantine_mode) {
+              setCompanionState("ERROR");
+              setSpeechBubbleText(`QUARANTINE: ${event.payload?.quarantine_reason || "Integrity lock active"}`);
+            } else {
+              setCompanionState("IDLE");
+            }
+          });
+          await reg("caelus://emergency-abort", () => {
+            activeRequestIdRef.current += 1;
+            setIsGenerating(false);
+            setCompanionState("IDLE");
+            setSpeechBubbleText("Emergency abort triggered (Ctrl+Alt+Esc).");
+          });
+          await reg<{ companionOpacity?: number; animationIntensity?: string; theme?: string }>(
+            "caelus://preferences-updated",
+            (event) => {
+              const p = event.payload;
+              if (typeof p?.companionOpacity === "number") setCompanionOpacity(p.companionOpacity);
+              if (p?.animationIntensity) setAnimationIntensity(p.animationIntensity);
+              if (p?.theme) document.documentElement.dataset.theme = p.theme;
+            },
+          );
         } catch (e) {
           console.warn("[Companion] Event listener registration notice:", e);
         }
       }
     }
     setupListeners();
+    const handleStorage = (ev: StorageEvent) => {
+      if (ev.key === "caelus_companion_opacity" && ev.newValue) {
+        const n = Number(ev.newValue);
+        if (Number.isFinite(n)) setCompanionOpacity(n);
+      } else if (ev.key === "caelus_animation_intensity" && ev.newValue) {
+        setAnimationIntensity(ev.newValue);
+      } else if (ev.key === "caelus_theme" && ev.newValue) {
+        document.documentElement.dataset.theme = ev.newValue;
+      }
+    };
+    window.addEventListener("storage", handleStorage);
     const handleVisChange = () => {
       if (!document.hidden) {
         markActivity();
@@ -158,10 +232,21 @@ export const CompanionWindow: React.FC = () => {
     document.addEventListener("visibilitychange", handleVisChange);
     return () => {
       cancelled = true;
+      window.removeEventListener("storage", handleStorage);
       document.removeEventListener("visibilitychange", handleVisChange);
       unlisteners.forEach((u) => u());
     };
   }, []);
+
+  useEffect(() => {
+    document.documentElement.dataset.animationIntensity = animationIntensity;
+    try {
+      const savedTheme = localStorage.getItem("caelus_theme");
+      if (savedTheme === "light" || savedTheme === "dark") {
+        document.documentElement.dataset.theme = savedTheme;
+      }
+    } catch {}
+  }, [animationIntensity]);
 
   // Keyboard shortcut listener for prompt pill, chat focus, and listening mode
   useEffect(() => {
@@ -170,10 +255,10 @@ export const CompanionWindow: React.FC = () => {
       if ((e.ctrlKey && e.key === "Tab") || (e.altKey && e.key === "ArrowRight")) {
         e.preventDefault();
         cycleFamily();
-      } else if ((e.ctrlKey && e.altKey) || (e.ctrlKey && (e.key === "l" || e.key === "L"))) {
+      } else if (e.ctrlKey && !e.altKey && !e.getModifierState("AltGraph") && (e.key === "l" || e.key === "L")) {
         e.preventDefault();
         setCompanionState((prev) => (prev === "LISTENING" ? "IDLE" : "LISTENING"));
-      } else if ((e.ctrlKey && e.code === "Space") || (e.ctrlKey && e.key === "Enter") || (e.ctrlKey && e.shiftKey && (e.key === "c" || e.key === "C"))) {
+      } else if (!e.altKey && !e.getModifierState("AltGraph") && ((e.ctrlKey && e.code === "Space") || (e.ctrlKey && e.key === "Enter") || (e.ctrlKey && e.shiftKey && (e.key === "c" || e.key === "C")))) {
         e.preventDefault();
         setEntryKey((k) => k + 1);
         setPromptPillOpen((prev) => {
@@ -185,6 +270,10 @@ export const CompanionWindow: React.FC = () => {
           return next;
         });
       } else if (e.key === "Escape") {
+        if (isGenerating) {
+          handleInterrupt();
+          return;
+        }
         if (pillView === "response") {
           setPillView("input");
         } else {
@@ -194,7 +283,7 @@ export const CompanionWindow: React.FC = () => {
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [promptPillOpen, pillView]);
+  }, [promptPillOpen, pillView, isGenerating]);
 
   // 10-second inactivity auto-hide timer (minimal mode, IDLE, pill closed)
   useEffect(() => {
@@ -318,7 +407,7 @@ export const CompanionWindow: React.FC = () => {
     togglePromptPill();
   };
 
-  const handleOrbDoubleClick = (e?: React.MouseEvent) => {
+  const handleOrbDoubleClick = async (e?: React.MouseEvent) => {
     if (e) {
       e.preventDefault();
       e.stopPropagation();
@@ -327,7 +416,12 @@ export const CompanionWindow: React.FC = () => {
       clearTimeout(clickTimeoutRef.current);
       clickTimeoutRef.current = null;
     }
-    togglePromptPill();
+    if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+      try {
+        const { invoke } = await import("@tauri-apps/api/core");
+        await invoke("open_dashboard");
+      } catch {}
+    }
   };
 
   const handleToggleMode = async (newMode: "expanded" | "minimal") => {
@@ -371,9 +465,15 @@ export const CompanionWindow: React.FC = () => {
     }
   };
 
+  const lastPromptRef = useRef<string>("");
+
   const handleSendMessage = async (textToSend?: string) => {
-    const text = (textToSend || inputValue).trim();
-    if (!text || isGenerating) return;
+    const rawText = (textToSend || inputValue).trim();
+    if (!rawText || isGenerating) return;
+    const isBtw = rawText.toLowerCase().startsWith("/btw ") || rawText.toLowerCase() === "/btw" || mode === "minimal";
+    const text = rawText.toLowerCase().startsWith("/btw ") ? rawText.slice(5).trim() : rawText;
+    if (!text) return;
+    lastPromptRef.current = text;
 
     const userMsg: CompanionMessage = {
       id: `usr_${Date.now()}`,
@@ -399,9 +499,11 @@ export const CompanionWindow: React.FC = () => {
         const reply = await invoke<string>("send_prompt", {
           prompt: text,
           companionId: characterFamily,
+          sessionId: "companion-pill",
+          ephemeral: isBtw,
         });
         if (activeRequestIdRef.current !== reqId) return;
-        setCompanionState("TEXT_STREAMING");
+        setCompanionState("SUCCESS");
         setMessages((prev) => [
           ...prev,
           {
@@ -414,11 +516,8 @@ export const CompanionWindow: React.FC = () => {
         setLastResponse(reply);
         setSpeechBubbleText(reply);
         setTimeout(() => {
-          if (activeRequestIdRef.current === reqId) setCompanionState("SUCCESS");
-        }, 900);
-        setTimeout(() => {
           if (activeRequestIdRef.current === reqId) setCompanionState("IDLE");
-        }, 2800);
+        }, 1800);
       } else {
         // Simulated local dev response
         setTimeout(() => {
@@ -486,6 +585,30 @@ export const CompanionWindow: React.FC = () => {
       return updated;
     });
     setSpeechBubbleText("Stream halted.");
+    if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+      import("@tauri-apps/api/core")
+        .then(({ invoke }) => invoke("cancel_turn", { sessionId: "companion-pill" }))
+        .catch(() => {});
+    }
+  };
+
+  const handlePinBtwToChat = async () => {
+    const promptText = lastPromptRef.current;
+    const replyText = lastResponse;
+    if (!promptText || !replyText) return;
+    const pinPayload = { prompt: promptText, reply: replyText, companion: characterFamily };
+    try {
+      const existing = JSON.parse(localStorage.getItem("caelus_pending_btw_pins") || "[]");
+      existing.push(pinPayload);
+      localStorage.setItem("caelus_pending_btw_pins", JSON.stringify(existing.slice(-10)));
+    } catch {}
+    if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+      try {
+        const { emit } = await import("@tauri-apps/api/event");
+        await emit("caelus://pin-btw-to-chat", pinPayload);
+        setSpeechBubbleText("Pinned /btw exchange to main chat.");
+      } catch {}
+    }
   };
 
   const getStatusLabel = () => {
@@ -499,13 +622,13 @@ export const CompanionWindow: React.FC = () => {
       case "TEXT_STREAMING":
         return "STREAMING";
       case "AUDIO_SPEAKING":
-        return "AUDIO [PROTOTYPE]";
+        return "SPEAKING";
       case "WORKING":
         return "WORKING";
       case "WAITING":
         return "WAITING";
       case "APPROVAL":
-        return "APPROVAL (PROTOTYPE)";
+        return "APPROVAL REQUIRED";
       case "SUCCESS":
         return "SUCCESS";
       case "ERROR":
@@ -593,7 +716,7 @@ export const CompanionWindow: React.FC = () => {
   // Minimal Mode: Standalone Frameless 3D Saturnian Orb with Unified Prompt & Response Box
   if (mode === "minimal") {
     return (
-      <div className="companion-window-root minimal-mode">
+      <div className="companion-window-root minimal-mode" style={{ opacity: companionOpacity / 100 }}>
         <div className="minimal-floating-container">
           {/* Standalone Frameless Orb (No border, No card background, Pure 3D Sphere) */}
           <div
@@ -650,6 +773,18 @@ export const CompanionWindow: React.FC = () => {
                       </button>
                     ) : (
                       <>
+                        {lastResponse && lastPromptRef.current && (
+                          <button
+                            className="pill-action-btn edit"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handlePinBtwToChat();
+                            }}
+                            title="Pin /btw exchange to main chat"
+                          >
+                            📌
+                          </button>
+                        )}
                         <button
                           className="pill-action-btn edit"
                           onClick={(e) => {
@@ -718,7 +853,7 @@ export const CompanionWindow: React.FC = () => {
 
   // Expanded Cockpit Mode: Full 380x520 px Cybernetic HUD Terminal (Images 2, 4, 5, 6, 7 style)
   return (
-    <div className="companion-window-root expanded-cockpit">
+    <div className="companion-window-root expanded-cockpit" style={{ opacity: companionOpacity / 100 }}>
       {/* Tactical Header */}
       <header
         className="cockpit-header"

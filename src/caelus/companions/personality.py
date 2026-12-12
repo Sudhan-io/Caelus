@@ -65,15 +65,35 @@ class CompanionPersonality:
     async def load_learned_traits(self, store: "SQLiteMemoryStore") -> None:
         """Loads persisted learned traits from the memory store (async)."""
         try:
-            results = await store.search(
-                query=f"companion:{self.id}",
-                category="companion_personality",
-                limit=20,
-            )
-            self.learned_traits = [
-                r.content for r in results
-                if r.content and r.metadata.get("companion_id") == self.id
-            ]
+            if hasattr(store, "async_list_recent_memories"):
+                recent = await store.async_list_recent_memories(limit=100)
+                results = [
+                    r for r in recent
+                    if r.category == "companion_personality"
+                    and r.metadata.get("companion_id") == self.id
+                ]
+            elif hasattr(store, "search_lexical"):
+                try:
+                    results = await store.search_lexical(
+                        query=self.id,
+                        limit=50,
+                        category="companion_personality",
+                    )
+                except TypeError:
+                    results = await store.search_lexical(query=self.id, limit=50)
+            else:
+                results = await store.search(
+                    query=f"companion:{self.id}",
+                    category="companion_personality",
+                    limit=50,
+                )
+            seen: set[str] = set()
+            loaded: List[str] = []
+            for r in results:
+                if r.content and r.metadata.get("companion_id") == self.id and r.content not in seen:
+                    seen.add(r.content)
+                    loaded.append(r.content)
+            self.learned_traits = loaded
         except Exception as exc:
             logger.debug("Could not load learned traits for %s: %s", self.id, exc)
 
@@ -84,19 +104,24 @@ class CompanionPersonality:
         source: str = "interaction",
     ) -> None:
         """Persists a newly observed personality trait to memory."""
-        from caelus.memory.store import MemoryRecord
+        import uuid
+        from caelus.types import MemoryRecord
         try:
             record = MemoryRecord(
+                id=f"trait-{self.id}-{uuid.uuid4().hex[:10]}",
                 content=trait,
+                source=source,
                 category="companion_personality",
                 metadata={
                     "companion_id": self.id,
                     "source": source,
                     "trait_key": f"companion:{self.id}:trait",
                 },
-                importance=0.7,
             )
-            await store.add(record)
+            if hasattr(store, "store"):
+                await store.store(record)
+            else:
+                await store.add(record)
         except Exception as exc:
             logger.debug("Could not persist trait for %s: %s", self.id, exc)
 
@@ -217,9 +242,15 @@ COMPANIONS: Dict[str, CompanionPersonality] = {
 
 
 def get_companion(companion_id: Optional[str] = None) -> CompanionPersonality:
-    """Returns the companion by ID, defaulting to Satura."""
+    """Returns a fresh copy of the companion by ID, defaulting to Satura."""
+    from dataclasses import replace
     cid = (companion_id or DEFAULT_COMPANION_ID).lower().strip()
-    return COMPANIONS.get(cid, SATURA)
+    base = COMPANIONS.get(cid, SATURA)
+    return replace(
+        base,
+        base_traits=list(base.base_traits),
+        learned_traits=list(base.learned_traits),
+    )
 
 
 def extract_interaction_trait(user_text: str, companion_id: str = DEFAULT_COMPANION_ID) -> Optional[str]:

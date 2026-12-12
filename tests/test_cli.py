@@ -128,7 +128,7 @@ async def test_explicit_cloud_fallback_when_authorized():
 
 
 @pytest.mark.asyncio
-async def test_warning_displayed_when_fallback_enabled(monkeypatch):
+async def test_warning_displayed_when_fallback_enabled(monkeypatch, tmp_path):
     """Notice must be printed to console when --allow-cloud-fallback is enabled."""
     import argparse
     from unittest.mock import MagicMock, AsyncMock
@@ -144,6 +144,8 @@ async def test_warning_displayed_when_fallback_enabled(monkeypatch):
     monkeypatch.setattr(caelus.cli, "Console", lambda: mock_console)
     mock_cfg = MagicMock()
     mock_cfg.memory = None
+    mock_cfg.workspace_root = tmp_path
+    mock_cfg.data_dir = tmp_path
     mock_cfg.local_model = "llama3.2:3b"
     mock_cfg.fallback_model = "google/gemini-2.5-flash"
     mock_cfg.ollama_url = "http://localhost:11434"
@@ -585,7 +587,7 @@ async def test_cli_streams_prompt_over_ipc(monkeypatch):
     mock_client.stream_turn.assert_called_once_with(
         prompt="Hello",
         session_id="cli-default",
-        routing_policy="local_only",
+        routing_policy=None,
         allow_cloud_fallback=False,
     )
 

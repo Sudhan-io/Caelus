@@ -10,6 +10,7 @@ Tracks:
 
 import json
 import math
+import re
 import threading
 import time
 from collections import deque
@@ -273,3 +274,39 @@ def get_telemetry() -> LatencyTelemetry:
             if _GLOBAL_TELEMETRY is None:
                 _GLOBAL_TELEMETRY = LatencyTelemetry()
     return _GLOBAL_TELEMETRY
+
+
+TELEMETRY_SAFE_KEYS = frozenset({
+    "prompt_tokens",
+    "completion_tokens",
+    "total_tokens",
+    "cached_tokens",
+    "cache_creation_tokens",
+    "cache_hit_ratio",
+    "ttft_ms",
+    "tokens_per_second",
+    "turn_latency_ms",
+    "gen_duration_ms",
+    "model",
+    "provider",
+    "session_id",
+    "ephemeral",
+    "tool_calls_executed",
+})
+
+_SECRET_VALUE_RE = re.compile(
+    r"(?i)(sk-[a-z0-9_-]{12,}|bearer\s+[a-z0-9._-]{10,}|ghp_[a-z0-9]{20,}|xox[baprs]-[a-z0-9-]{10,})"
+)
+
+
+def scrub_telemetry_metadata(metadata: Dict[str, Any]) -> Dict[str, Any]:
+    """Allowlist-scrub telemetry metadata before emitting over IPC EVENT_PUSH."""
+    clean: Dict[str, Any] = {}
+    for k, v in (metadata or {}).items():
+        if k not in TELEMETRY_SAFE_KEYS:
+            continue
+        if isinstance(v, str) and _SECRET_VALUE_RE.search(v):
+            clean[k] = "[REDACTED]"
+        elif isinstance(v, (int, float, bool, str)) or v is None:
+            clean[k] = v
+    return clean

@@ -263,10 +263,15 @@ class ObsidianVault:
             if not stem_id:
                 continue
             node_id = stem_id if stem_counts.get(stem_id, 0) <= 1 else canonical_node_id(rel_posix[:-3])
-            active_node_ids.add(node_id)
-
             rel_hash = hashlib.sha256(rel_posix.encode("utf-8", errors="replace")).hexdigest()[:16]
             mem_id = f"obs-{rel_hash}"
+
+            tomb_ledger = getattr(store, "tombstone_ledger", None)
+            if tomb_ledger is not None and tomb_ledger.is_tombstoned(mem_id, raw_text):
+                skipped += 1
+                continue
+
+            active_node_ids.add(node_id)
             active_mem_ids.add(mem_id)
 
             digest = hashlib.sha256(raw_text.encode("utf-8", errors="replace")).hexdigest()
@@ -295,7 +300,12 @@ class ObsidianVault:
                     "wikilinks": parsed.wikilinks,
                 },
                 created_at=mtime,
+                trust_tier="local_verified",
             )
+            tomb_ledger = getattr(store, "tombstone_ledger", None)
+            if tomb_ledger is not None and tomb_ledger.is_tombstoned(mem_id, record.content):
+                skipped += 1
+                continue
             await store.store(record)
 
             # Replace edges BEFORE persisting content_hash so any edge failure triggers retry on next sync
@@ -409,21 +419,26 @@ class ObsidianVault:
             return None
         if record.category in ("conversation_history", "obsidian_note"):
             return None
+        if getattr(record, "trust_tier", "local_verified") != "local_verified":
+            return None
 
         safe_cat = re.sub(r"[^A-Za-z0-9_-]+", "_", record.category or "general").strip("_") or "general"
         safe_id = re.sub(r"[^A-Za-z0-9_-]+", "_", record.id or "mem").strip("_") or "mem"
         rel_path = f"{self._caelus_dir_name}/memories/{safe_cat}/{safe_id}.md"
 
+        fm_id = re.sub(r"[\r\n]+", " ", str(record.id or "")).strip()
+        fm_cat = re.sub(r"[\r\n]+", " ", str(record.category or "")).strip()
+        fm_src = re.sub(r"[\r\n]+", " ", str(record.source or "")).strip()
         md = (
             "---\n"
-            f"id: {record.id}\n"
-            f"category: {record.category}\n"
-            f"source: {record.source}\n"
+            f"id: {fm_id}\n"
+            f"category: {fm_cat}\n"
+            f"source: {fm_src}\n"
             f"created_at: {record.created_at}\n"
             "tags:\n"
             "  - caelus-memory\n"
             "---\n\n"
-            f"# {record.category}: {record.id}\n\n"
+            f"# {fm_cat}: {fm_id}\n\n"
             f"{record.content.strip()}\n"
         )
         return self.write_note(rel_path, md, append=False, allow_outside_caelus_dir=False)

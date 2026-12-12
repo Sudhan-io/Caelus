@@ -195,94 +195,102 @@ export const OrbitaGimbalCanvas: React.FC<OrbitaGimbalCanvasProps> = ({
       const entryRaw = Math.max(0, Math.min(1, entryElapsed / 1.1));
       const entryEase = 1 - Math.pow(1 - entryRaw, 3);
 
-      // State-reactive multipliers & multi-spectral stellar core palette
-      // Orbita's core always shines like a star (reddish-yellow-blue) fueling the rings!
-      let speedMult = 1.0;
-      const starCenter = "#fffbeb"; // White-hot stellar center
-      let starRedYellow = "#f59e0b"; // Solar amber-gold
-      let starRedFlare = "rgba(239, 68, 68, 0.72)"; // Fiery reddish plasma
-      let starBlueCorona = "rgba(56, 189, 248, 0.55)"; // Electric blue outer plasma
-      let brightCol = "#fef3c7";
-      let midCol = "#f59e0b";
-      let dimCol = "#38bdf8";
-      let ringStroke = "rgba(56, 189, 248, ";
-      let photonCol = "#fbbf24";
+      // State-reactive multipliers & ancient deep-space mechanical obsidian palette
+      // Matte black mechanical cluster sitting in the void for centuries with cold ice-white/silver electric sparks
+      let speedMult = 0.45; // Slow ancient drift in IDLE
+      const coreVoid = "#040406";
+      const coreObsidian = "#0D0E12";
+      const coreSteel = "#1C1E26";
+      let sparkCol = "#E2E8F0"; // Cold ice-white/silver
+      let arcCol = "rgba(226, 232, 240, 0.78)";
+      let coronaCol = "rgba(226, 232, 240, 0.07)";
+      let brightCol = "#FFFFFF";
+      let midCol = "#52525B";
+      let dimCol = "#18181B";
+      let ringStroke = "rgba(212, 212, 216, ";
+      let photonCol = "#F8FAFC";
+      let sparkIntensity = 0.28;
+      let arcCount = 1;
 
       if (curState === "THINKING") {
-        speedMult = 2.5;
-        starRedYellow = "#a78bfa";
-        starRedFlare = "rgba(99, 102, 241, 0.75)";
-        starBlueCorona = "rgba(56, 189, 248, 0.75)";
-        brightCol = "#eef2ff";
-        midCol = "#818cf8";
-        dimCol = "#38bdf8";
-        ringStroke = "rgba(129, 140, 248, ";
-        photonCol = "#a5b4fc";
+        speedMult = 2.45;
+        sparkCol = "#BAE6FD";
+        arcCol = "rgba(224, 242, 254, 0.92)";
+        coronaCol = "rgba(186, 230, 253, 0.16)";
+        brightCol = "#FFFFFF";
+        midCol = "#94A3B8";
+        dimCol = "#27272A";
+        ringStroke = "rgba(226, 232, 240, ";
+        photonCol = "#E0F2FE";
+        sparkIntensity = 0.95;
+        arcCount = 5;
       } else if (curState === "TEXT_STREAMING" || curState === "AUDIO_SPEAKING" || curStreaming) {
-        speedMult = 1.75;
-        starRedYellow = "#fbbf24";
-        starRedFlare = "rgba(249, 115, 22, 0.8)";
-        starBlueCorona = "rgba(34, 211, 238, 0.72)";
-        brightCol = "#ffffff";
-        midCol = "#fbbf24";
-        dimCol = "#38bdf8";
-        ringStroke = "rgba(103, 232, 249, ";
-        photonCol = "#67e8f9";
+        speedMult = 1.65;
+        sparkCol = "#FFFFFF";
+        arcCol = "rgba(255, 255, 255, 0.85)";
+        coronaCol = "rgba(255, 255, 255, 0.14)";
+        brightCol = "#FFFFFF";
+        midCol = "#A1A1AA";
+        dimCol = "#27272A";
+        ringStroke = "rgba(244, 244, 245, ";
+        photonCol = "#FFFFFF";
+        sparkIntensity = 0.72;
+        arcCount = 3;
       } else if (curState === "LISTENING") {
-        speedMult = 0.85;
-        starRedYellow = "#fde047";
-        starBlueCorona = "rgba(56, 189, 248, 0.8)";
-        brightCol = "#e0f2fe";
-        midCol = "#38bdf8";
-        photonCol = "#38bdf8";
+        speedMult = 0.9;
+        sparkCol = "#E0F2FE";
+        arcCol = "rgba(224, 242, 254, 0.75)";
+        coronaCol = "rgba(224, 242, 254, 0.12)";
+        brightCol = "#F8FAFC";
+        midCol = "#71717A";
+        dimCol = "#18181B";
+        ringStroke = "rgba(226, 232, 240, ";
+        photonCol = "#BAE6FD";
+        sparkIntensity = 0.55;
+        arcCount = 2;
       } else if (curState === "WORKING") {
-        speedMult = 2.4;
-        starRedYellow = "#f97316";
-        starRedFlare = "rgba(220, 38, 38, 0.82)";
-        starBlueCorona = "rgba(59, 130, 246, 0.65)";
-        photonCol = "#f97316";
-        ringStroke = "rgba(217, 119, 87, ";
+        speedMult = 2.2;
+        sparkCol = "#F4F4F5";
+        coronaCol = "rgba(244, 244, 245, 0.12)";
+        photonCol = "#E4E4E7";
+        sparkIntensity = 0.75;
+        arcCount = 4;
       } else if (curState === "WAITING") {
-        speedMult = 0.3;
-        starRedYellow = "#d4a574";
-        starBlueCorona = "rgba(148, 163, 184, 0.45)";
-        ringStroke = "rgba(148, 163, 184, ";
-        photonCol = "#94a3b8";
+        speedMult = 0.25;
+        sparkIntensity = 0.15;
+        arcCount = 0;
       } else if (curState === "APPROVAL") {
-        speedMult = 0.7;
-        starRedYellow = "#fbbf24";
-        starRedFlare = "rgba(245, 158, 11, 0.85)";
-        brightCol = "#fef3c7";
-        midCol = "#f59e0b";
-        dimCol = "#78350f";
-        ringStroke = "rgba(245, 158, 11, ";
-        photonCol = "#fbbf24";
+        speedMult = 0.65;
+        sparkCol = "#FDE68A";
+        arcCol = "rgba(253, 230, 138, 0.75)";
+        coronaCol = "rgba(251, 191, 36, 0.12)";
+        photonCol = "#FDE68A";
+        sparkIntensity = 0.55;
+        arcCount = 2;
       } else if (curState === "SUCCESS") {
-        speedMult = 1.3;
-        starRedYellow = "#34d399";
-        starRedFlare = "rgba(250, 204, 21, 0.65)";
-        starBlueCorona = "rgba(45, 212, 191, 0.75)";
-        brightCol = "#d1fae5";
-        midCol = "#34d399";
-        dimCol = "#064e3b";
-        ringStroke = "rgba(52, 211, 153, ";
-        photonCol = "#34d399";
+        speedMult = 1.1;
+        sparkCol = "#A7F3D0";
+        arcCol = "rgba(167, 243, 208, 0.8)";
+        coronaCol = "rgba(52, 211, 153, 0.14)";
+        photonCol = "#A7F3D0";
+        sparkIntensity = 0.6;
+        arcCount = 2;
       } else if (curState === "ERROR") {
-        speedMult = 0.4;
-        starRedYellow = "#ef4444";
-        starRedFlare = "rgba(225, 29, 72, 0.9)";
-        starBlueCorona = "rgba(251, 146, 60, 0.6)";
-        brightCol = "#ffe4e6";
-        midCol = "#f43f5e";
-        dimCol = "#881337";
-        ringStroke = "rgba(244, 63, 94, ";
-        photonCol = "#f87171";
+        speedMult = 0.35;
+        sparkCol = "#FECDD3";
+        arcCol = "rgba(251, 113, 133, 0.85)";
+        coronaCol = "rgba(244, 63, 94, 0.16)";
+        photonCol = "#FDA4AF";
+        sparkIntensity = 0.65;
+        arcCount = 3;
       }
 
-      coreSpin += 0.9 * speedMult * dt;
+      coreSpin += (curState === "THINKING" ? -1.2 : 0.7) * speedMult * dt;
       for (let i = 0; i < gimbals.length; i++) {
         let s = gimbals[i].speed * speedMult;
-        if (curState === "WORKING") {
+        if (curState === "THINKING") {
+          s *= i % 2 === 0 ? 1.4 : -1.55; // Counter-rotating gimbal lock
+        } else if (curState === "WORKING") {
           s *= Math.floor(t * 4) % 2 === 0 ? 1.8 : 0.45;
         }
         ringAngles[i] += s * dt;
@@ -355,30 +363,39 @@ export const OrbitaGimbalCanvas: React.FC<OrbitaGimbalCanvasProps> = ({
       ctx.fill();
       ctx.restore();
 
-      // 2. Radiant Multi-Spectral Stellar Star Core (Red-Yellow-Blue Plasma fueling the rings)
-      const starScale = Math.max(0.05, entryEase) * (1 + 0.06 * Math.sin(t * 4.5));
-      const starGradRadius = Math.max(1, coreRadius * 1.85 * starScale);
+      // 2. Ancient Deep-Space Obsidian Mechanical Cluster Core + Electric Void Corona
+      const starScale = Math.max(0.05, entryEase) * (1 + (isVoiceActive ? 0.055 : 0.025) * Math.sin(t * (curState === "THINKING" ? 7 : 3.2)));
+      const starGradRadius = Math.max(1, coreRadius * 1.95 * starScale);
       const glowGrad = ctx.createRadialGradient(cx, cy, 0, cx, cy, starGradRadius);
-      glowGrad.addColorStop(0, starCenter);
-      glowGrad.addColorStop(0.24, starRedYellow);
-      glowGrad.addColorStop(0.50, starRedFlare);
-      glowGrad.addColorStop(0.76, starBlueCorona);
+      glowGrad.addColorStop(0, coreVoid);
+      glowGrad.addColorStop(0.42, coreObsidian);
+      glowGrad.addColorStop(0.62, coreSteel);
+      glowGrad.addColorStop(0.78, coronaCol);
       glowGrad.addColorStop(1, "transparent");
       ctx.fillStyle = glowGrad;
       ctx.beginPath();
       ctx.arc(cx, cy, starGradRadius, 0, Math.PI * 2);
       ctx.fill();
 
-      // LISTENING state: expanding telemetry sonar rings
+      // Matte obsidian mechanical hull ring seam
+      ctx.save();
+      ctx.strokeStyle = `rgba(255, 255, 255, ${0.12 + sparkIntensity * 0.16})`;
+      ctx.lineWidth = 1.1 * dpr;
+      ctx.beginPath();
+      ctx.arc(cx, cy, coreRadius * 0.96 * starScale, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+
+      // LISTENING state: inward-pulling silver-white intake sonar rings
       if (curState === "LISTENING") {
         for (let rIdx = 0; rIdx < 2; rIdx++) {
           const p = (t * 0.85 + rIdx * 0.5) % 1;
           ctx.save();
-          ctx.strokeStyle = photonCol;
-          ctx.globalAlpha = (1 - p) * 0.42;
+          ctx.strokeStyle = sparkCol;
+          ctx.globalAlpha = p * 0.45;
           ctx.lineWidth = 1.2 * dpr;
           ctx.beginPath();
-          ctx.arc(cx, cy, coreRadius * (1.8 + p * 1.2), 0, Math.PI * 2);
+          ctx.arc(cx, cy, coreRadius * (2.6 - p * 1.4), 0, Math.PI * 2);
           ctx.stroke();
           ctx.restore();
         }
@@ -387,7 +404,7 @@ export const OrbitaGimbalCanvas: React.FC<OrbitaGimbalCanvasProps> = ({
       // 3. Populate Pre-Allocated Pool (Singularity Particles + Gimbal Segments + Joint LEDs)
       let poolIdx = 0;
 
-      // 3a. 3D Singularity Core Particles
+      // 3a. 3D Mechanical Cluster Core Nodes + Flickering Electric Micro-Sparks
       const cosCS = Math.cos(coreSpin), sinCS = Math.sin(coreSpin);
       for (let i = 0; i < corePoints.length; i++) {
         const p = corePoints[i];
@@ -400,26 +417,34 @@ export const OrbitaGimbalCanvas: React.FC<OrbitaGimbalCanvasProps> = ({
 
         const pt = projectGlobal(rx, ry, rz);
         const normZ = pt.z / coreRadius;
-        const alpha = normZ <= 0 ? Math.max(0.18, 0.4 + normZ * 0.2) : Math.min(1, 0.65 + normZ * 0.35);
+        const sparkGate = Math.sin(i * 19.7 + t * (curState === "THINKING" ? 18 : 6.5));
+        const isSparking = normZ > 0.1 && sparkGate > 1.0 - sparkIntensity * 0.55;
+        const alpha = isSparking
+          ? 0.96
+          : normZ <= 0
+            ? Math.max(0.2, 0.38 + normZ * 0.18)
+            : Math.min(0.88, 0.52 + normZ * 0.34);
 
         const slot = itemsPool[poolIdx++];
         slot.kind = "point";
         slot.z = pt.z;
         slot.x = pt.x;
         slot.y = pt.y;
-        slot.size = Math.max(0.8, dpr * (normZ > 0 ? 1.35 * pt.scale : 0.85));
-        slot.color = normZ > 0.4 ? brightCol : normZ > 0 ? midCol : dimCol;
+        slot.size = Math.max(0.8, dpr * (isSparking ? 1.55 * pt.scale : normZ > 0 ? 1.15 * pt.scale : 0.8));
+        slot.color = isSparking ? sparkCol : normZ > 0.45 ? brightCol : normZ > 0 ? midCol : dimCol;
         slot.alpha = alpha;
-        slot.glow = normZ > 0.35;
+        slot.glow = isSparking;
       }
 
       // 3b. 3D Gimbal Rings (Segments + Embedded Joint Nodes)
+      const listenAlign = curState === "LISTENING" ? 0.35 : 1.0;
+      const speakWave = curState === "TEXT_STREAMING" || curState === "AUDIO_SPEAKING" || curStreaming ? 0.28 : 0.14;
       for (let idx = 0; idx < gimbals.length; idx++) {
         const g = gimbals[idx];
         const r = coreRadius * g.radiusMult * (0.45 + 0.55 * entryEase);
         const rot = ringAngles[idx] + (1 - entryEase) * (idx + 1) * 2.5;
-        const tx = (g.tiltX + Math.sin(t * 0.45 + idx) * 0.18) * entryEase;
-        const tz = (g.tiltZ + Math.cos(t * 0.35 + idx) * 0.14) * entryEase;
+        const tx = (g.tiltX * listenAlign + Math.sin(t * 0.65 + idx * 1.3) * speakWave) * entryEase;
+        const tz = (g.tiltZ * listenAlign + Math.cos(t * 0.45 + idx * 1.1) * speakWave) * entryEase;
         const cosX = Math.cos(tx), sinX = Math.sin(tx);
         const cosZ = Math.cos(tz), sinZ = Math.sin(tz);
 
@@ -500,6 +525,30 @@ export const OrbitaGimbalCanvas: React.FC<OrbitaGimbalCanvasProps> = ({
         }
       }
       ctx.globalAlpha = 1;
+
+      // 4. Electric Arc Sparks (ancient mechanical core discharging into rings)
+      if (arcCount > 0) {
+        ctx.save();
+        ctx.strokeStyle = arcCol;
+        ctx.lineWidth = 1.05 * dpr;
+        ctx.lineCap = "round";
+        for (let a = 0; a < arcCount; a++) {
+          const phase = Math.floor(t * (curState === "THINKING" ? 16 : 6)) * 13.7 + a * 41.3;
+          const baseAng = (Math.sin(phase) * 0.5 + 0.5) * Math.PI * 2;
+          const rStart = coreRadius * 0.78;
+          const rEnd = coreRadius * (curState === "THINKING" ? 2.1 : 1.55);
+          ctx.globalAlpha = 0.35 + 0.5 * ((Math.sin(phase * 1.7) + 1) * 0.5);
+          ctx.beginPath();
+          ctx.moveTo(cx + Math.cos(baseAng) * rStart, cy + Math.sin(baseAng) * rStart);
+          const midAng = baseAng + Math.sin(phase * 3.1) * 0.28;
+          const rMid = (rStart + rEnd) * 0.5;
+          ctx.lineTo(cx + Math.cos(midAng) * rMid, cy + Math.sin(midAng) * rMid);
+          const endAng = baseAng + Math.cos(phase * 2.3) * 0.22;
+          ctx.lineTo(cx + Math.cos(endAng) * rEnd, cy + Math.sin(endAng) * rEnd);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
 
       if (curState === "TEXT_STREAMING" || curState === "AUDIO_SPEAKING" || curStreaming) {
         ctx.save();

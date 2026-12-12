@@ -23,13 +23,7 @@ export const StateSelector: React.FC<StateSelectorProps> = ({
   activeState,
   onSelectState,
 }) => {
-  const formatStateLabel = (s: CompanionVisualState) => {
-    const base = s.replace("_", " ");
-    if (s === "LISTENING" || s === "AUDIO_SPEAKING" || s === "APPROVAL") {
-      return `${base} [PROTOTYPE]`;
-    }
-    return base;
-  };
+  const formatStateLabel = (s: CompanionVisualState) => s.replace("_", " ");
 
   return (
     <div className="state-selector-strip" title="Manual Testing State Switcher">

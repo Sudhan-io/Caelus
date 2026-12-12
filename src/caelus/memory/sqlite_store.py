@@ -15,14 +15,17 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional, Set, Tuple
 
 from caelus.config import MemoryConfig
-from caelus.types import MemoryRecord, ChatMessage, Role, ToolCall
+from caelus.security.audit_ledger import sanitize_audit_arguments
+from caelus.security.log_scrubber import scrub_secrets_from_string
+from caelus.types import MemoryRecord, ChatMessage, Role, ToolCall, strip_images_from_content
 
 
 class SQLiteMemoryStore:
     """Thread-safe, zero-daemon SQLite storage engine with FTS5 BM25 and vector search."""
 
-    def __init__(self, config: MemoryConfig) -> None:
+    def __init__(self, config: MemoryConfig, tombstone_ledger: Optional[Any] = None) -> None:
         self.config = config
+        self.tombstone_ledger = tombstone_ledger
         db_p = config.resolved_db_path if hasattr(config, "resolved_db_path") else Path(config.db_path)
         self.db_path = Path(db_p)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -117,9 +120,22 @@ class SQLiteMemoryStore:
                         source TEXT NOT NULL,
                         category TEXT NOT NULL,
                         metadata TEXT NOT NULL,
-                        created_at REAL NOT NULL
+                        created_at REAL NOT NULL,
+                        trust_tier TEXT NOT NULL DEFAULT 'local_verified',
+                        source_url TEXT,
+                        fetched_at REAL,
+                        content_sha256 TEXT
                     );
                 """)
+                existing_cols = {r[1] for r in cur.execute("PRAGMA table_info(memories);").fetchall()}
+                for col_name, col_def in (
+                    ("trust_tier", "TEXT NOT NULL DEFAULT 'local_verified'"),
+                    ("source_url", "TEXT"),
+                    ("fetched_at", "REAL"),
+                    ("content_sha256", "TEXT"),
+                ):
+                    if col_name not in existing_cols:
+                        cur.execute(f"ALTER TABLE memories ADD COLUMN {col_name} {col_def};")
 
                 # Embeddings storage table
                 cur.execute("""
@@ -338,6 +354,9 @@ class SQLiteMemoryStore:
             metadata_dict["update_count"] = metadata_dict.get("update_count", 1) + 1
             metadata_dict["last_merged_at"] = time.time()
 
+        if self.tombstone_ledger is not None and self.tombstone_ledger.is_tombstoned(target_id, record.content):
+            return target_id
+
         metadata_str = json.dumps(metadata_dict, ensure_ascii=False)
         with self._lock:
             if self._conn is None:
@@ -347,16 +366,31 @@ class SQLiteMemoryStore:
                 cur.execute("BEGIN IMMEDIATE;")
                 cur.execute(
                     """
-                    INSERT INTO memories (id, content, source, category, metadata, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?)
+                    INSERT INTO memories (id, content, source, category, metadata, created_at, trust_tier, source_url, fetched_at, content_sha256)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(id) DO UPDATE SET
                         content=excluded.content,
                         source=excluded.source,
                         category=excluded.category,
                         metadata=excluded.metadata,
-                        created_at=excluded.created_at;
+                        created_at=excluded.created_at,
+                        trust_tier=excluded.trust_tier,
+                        source_url=excluded.source_url,
+                        fetched_at=excluded.fetched_at,
+                        content_sha256=excluded.content_sha256;
                     """,
-                    (target_id, record.content, record.source, record.category, metadata_str, record.created_at),
+                    (
+                        target_id,
+                        record.content,
+                        record.source,
+                        record.category,
+                        metadata_str,
+                        record.created_at,
+                        record.trust_tier,
+                        record.source_url,
+                        record.fetched_at,
+                        record.content_sha256,
+                    ),
                 )
 
                 if self._fts_available:
@@ -412,19 +446,37 @@ class SQLiteMemoryStore:
                     else:
                         record, embedding = item, None
 
+                    if self.tombstone_ledger is not None and self.tombstone_ledger.is_tombstoned(record.id, record.content):
+                        continue
+
                     metadata_str = json.dumps(record.metadata or {}, ensure_ascii=False)
                     cur.execute(
                         """
-                        INSERT INTO memories (id, content, source, category, metadata, created_at)
-                        VALUES (?, ?, ?, ?, ?, ?)
+                        INSERT INTO memories (id, content, source, category, metadata, created_at, trust_tier, source_url, fetched_at, content_sha256)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         ON CONFLICT(id) DO UPDATE SET
                             content=excluded.content,
                             source=excluded.source,
                             category=excluded.category,
                             metadata=excluded.metadata,
-                            created_at=excluded.created_at;
+                            created_at=excluded.created_at,
+                            trust_tier=excluded.trust_tier,
+                            source_url=excluded.source_url,
+                            fetched_at=excluded.fetched_at,
+                            content_sha256=excluded.content_sha256;
                         """,
-                        (record.id, record.content, record.source, record.category, metadata_str, record.created_at),
+                        (
+                            record.id,
+                            record.content,
+                            record.source,
+                            record.category,
+                            metadata_str,
+                            record.created_at,
+                            record.trust_tier,
+                            record.source_url,
+                            record.fetched_at,
+                            record.content_sha256,
+                        ),
                     )
 
                     if self._fts_available:
@@ -459,6 +511,27 @@ class SQLiteMemoryStore:
             finally:
                 cur.close()
 
+    @staticmethod
+    def _row_to_memory_record(row: sqlite3.Row, score: Optional[float] = None) -> MemoryRecord:
+        keys = row.keys()
+        raw_tier = row["trust_tier"] if "trust_tier" in keys and row["trust_tier"] else "local_verified"
+        trust_tier = raw_tier if raw_tier in ("local_verified", "web_cited", "untrusted_external") else "untrusted_external"
+        kwargs: Dict[str, Any] = {
+            "id": row["id"],
+            "content": row["content"],
+            "source": row["source"],
+            "category": row["category"],
+            "metadata": json.loads(row["metadata"]),
+            "created_at": row["created_at"],
+            "trust_tier": trust_tier,
+            "source_url": row["source_url"] if "source_url" in keys else None,
+            "fetched_at": row["fetched_at"] if "fetched_at" in keys else None,
+            "content_sha256": row["content_sha256"] if "content_sha256" in keys else None,
+        }
+        if score is not None:
+            kwargs["score"] = score
+        return MemoryRecord(**kwargs)
+
     async def get(self, record_id: str) -> Optional[MemoryRecord]:
         """Retrieves a memory record by ID."""
         return await asyncio.to_thread(self._sync_get, record_id)
@@ -468,20 +541,13 @@ class SQLiteMemoryStore:
             cur = conn.cursor()
             try:
                 cur.execute(
-                    "SELECT id, content, source, category, metadata, created_at FROM memories WHERE id = ?;",
+                    "SELECT id, content, source, category, metadata, created_at, trust_tier, source_url, fetched_at, content_sha256 FROM memories WHERE id = ?;",
                     (record_id,),
                 )
                 row = cur.fetchone()
                 if not row:
                     return None
-                return MemoryRecord(
-                    id=row["id"],
-                    content=row["content"],
-                    source=row["source"],
-                    category=row["category"],
-                    metadata=json.loads(row["metadata"]),
-                    created_at=row["created_at"],
-                )
+                return self._row_to_memory_record(row)
             finally:
                 cur.close()
 
@@ -506,21 +572,14 @@ class SQLiteMemoryStore:
                     chunk = unique_ids[i : i + chunk_size]
                     placeholders = ",".join("?" for _ in chunk)
                     query = f"""
-                        SELECT id, content, source, category, metadata, created_at
+                        SELECT id, content, source, category, metadata, created_at, trust_tier, source_url, fetched_at, content_sha256
                         FROM memories
                         WHERE id IN ({placeholders});
                     """
                     cur.execute(query, chunk)
                     rows = cur.fetchall()
                     for row in rows:
-                        records_by_id[row["id"]] = MemoryRecord(
-                            id=row["id"],
-                            content=row["content"],
-                            source=row["source"],
-                            category=row["category"],
-                            metadata=json.loads(row["metadata"]),
-                            created_at=row["created_at"],
-                        )
+                        records_by_id[row["id"]] = self._row_to_memory_record(row)
             finally:
                 cur.close()
 
@@ -541,11 +600,34 @@ class SQLiteMemoryStore:
             cur = self._conn.cursor()
             try:
                 cur.execute("BEGIN IMMEDIATE;")
+                prev_row = cur.execute(
+                    "SELECT content, metadata, source_url FROM memories WHERE id = ?;",
+                    (record_id,),
+                ).fetchone()
                 cur.execute("DELETE FROM memories WHERE id = ?;", (record_id,))
                 changes = cur.rowcount
                 if self._fts_available:
                     cur.execute("DELETE FROM memories_fts WHERE id = ?;", (record_id,))
                 cur.execute("DELETE FROM embeddings WHERE memory_id = ?;", (record_id,))
+                if changes > 0:
+                    vault_rel = ""
+                    if prev_row and prev_row["metadata"]:
+                        try:
+                            vault_rel = str(json.loads(prev_row["metadata"]).get("vault_rel_path", ""))
+                        except Exception:
+                            pass
+                    if vault_rel:
+                        self._purge_kg_for_vault_rel_paths(cur, {vault_rel})
+                    if self.tombstone_ledger is not None:
+                        prev_content = str(prev_row["content"]) if prev_row else ""
+                        source_uri = str(prev_row["source_url"] or "") if prev_row else ""
+                        if not source_uri:
+                            source_uri = vault_rel
+                        self.tombstone_ledger.record_deletion(
+                            record_id=record_id,
+                            content=prev_content,
+                            source_uri=source_uri,
+                        )
                 cur.execute("COMMIT;")
                 if changes > 0:
                     self._write_count += 1
@@ -595,6 +677,7 @@ class SQLiteMemoryStore:
                 query_sql = """
                     SELECT
                         m.id, m.content, m.source, m.category, m.metadata, m.created_at,
+                        m.trust_tier, m.source_url, m.fetched_at, m.content_sha256,
                         -bm25(memories_fts, 0.0, 1.0) AS score
                     FROM memories_fts f
                     JOIN memories m ON f.id = m.id
@@ -607,6 +690,7 @@ class SQLiteMemoryStore:
                 query_sql = """
                     SELECT
                         m.id, m.content, m.source, m.category, m.metadata, m.created_at,
+                        m.trust_tier, m.source_url, m.fetched_at, m.content_sha256,
                         -bm25(memories_fts, 0.0, 1.0) AS score
                     FROM memories_fts f
                     JOIN memories m ON f.id = m.id
@@ -630,17 +714,7 @@ class SQLiteMemoryStore:
 
         results: List[MemoryRecord] = []
         for row in rows:
-            results.append(
-                MemoryRecord(
-                    id=row["id"],
-                    content=row["content"],
-                    source=row["source"],
-                    category=row["category"],
-                    metadata=json.loads(row["metadata"]),
-                    created_at=row["created_at"],
-                    score=float(row["score"]),
-                )
-            )
+            results.append(self._row_to_memory_record(row, score=float(row["score"])))
         return results
 
     def _sync_fallback_search(
@@ -660,7 +734,7 @@ class SQLiteMemoryStore:
                 if category:
                     cur.execute(
                         """
-                        SELECT id, content, source, category, metadata, created_at
+                        SELECT id, content, source, category, metadata, created_at, trust_tier, source_url, fetched_at, content_sha256
                         FROM memories
                         WHERE content LIKE ? AND LOWER(category) = LOWER(?)
                         ORDER BY created_at DESC
@@ -671,7 +745,7 @@ class SQLiteMemoryStore:
                 else:
                     cur.execute(
                         """
-                        SELECT id, content, source, category, metadata, created_at
+                        SELECT id, content, source, category, metadata, created_at, trust_tier, source_url, fetched_at, content_sha256
                         FROM memories
                         WHERE content LIKE ?
                         ORDER BY created_at DESC
@@ -685,17 +759,7 @@ class SQLiteMemoryStore:
 
             results = []
             for row in rows:
-                results.append(
-                    MemoryRecord(
-                        id=row["id"],
-                        content=row["content"],
-                        source=row["source"],
-                        category=row["category"],
-                        metadata=json.loads(row["metadata"]),
-                        created_at=row["created_at"],
-                        score=1.0,
-                    )
-                )
+                results.append(self._row_to_memory_record(row, score=1.0))
             return results
 
     def list_categories(self) -> List[Dict[str, Any]]:
@@ -738,7 +802,7 @@ class SQLiteMemoryStore:
                 params.extend([limit, max(0, offset)])
                 cur.execute(
                     f"""
-                    SELECT id, content, source, category, metadata, created_at
+                    SELECT id, content, source, category, metadata, created_at, trust_tier, source_url, fetched_at, content_sha256
                     FROM memories
                     {where_sql}ORDER BY created_at DESC
                     LIMIT ? OFFSET ?;
@@ -746,17 +810,7 @@ class SQLiteMemoryStore:
                     tuple(params),
                 )
                 rows = cur.fetchall()
-                return [
-                    MemoryRecord(
-                        id=r["id"],
-                        content=r["content"],
-                        source=r["source"],
-                        category=r["category"],
-                        metadata=json.loads(r["metadata"]),
-                        created_at=r["created_at"],
-                    )
-                    for r in rows
-                ]
+                return [self._row_to_memory_record(r) for r in rows]
             finally:
                 cur.close()
 
@@ -861,21 +915,11 @@ class SQLiteMemoryStore:
         with self._reader_conn() as conn:
             cur = conn.cursor()
             try:
-                cur.execute("SELECT id, content, source, category, metadata, created_at FROM memories ORDER BY created_at ASC;")
+                cur.execute("SELECT id, content, source, category, metadata, created_at, trust_tier, source_url, fetched_at, content_sha256 FROM memories ORDER BY created_at ASC;")
                 rows = cur.fetchall()
             finally:
                 cur.close()
-            return [
-                MemoryRecord(
-                    id=row["id"],
-                    content=row["content"],
-                    source=row["source"],
-                    category=row["category"],
-                    metadata=json.loads(row["metadata"]),
-                    created_at=row["created_at"],
-                )
-                for row in rows
-            ]
+            return [self._row_to_memory_record(row) for row in rows]
 
     async def save_session(self, session_id: str, messages: List[ChatMessage]) -> None:
         """Asynchronously persists active conversation messages for the given session_id."""
@@ -893,13 +937,25 @@ class SQLiteMemoryStore:
                 now = time.time()
                 for seq, msg in enumerate(messages):
                     role_str = msg.role.value if hasattr(msg.role, "value") else str(msg.role)
-                    tool_calls_json = json.dumps([tc.model_dump() for tc in msg.tool_calls]) if msg.tool_calls else None
+                    if msg.tool_calls:
+                        scrubbed_tcs = []
+                        for tc in msg.tool_calls:
+                            tc_dict = tc.model_dump()
+                            try:
+                                parsed_args = json.loads(tc.arguments) if isinstance(tc.arguments, str) and tc.arguments.strip() else {}
+                                tc_dict["arguments"] = json.dumps(sanitize_audit_arguments(parsed_args, tool_name=tc.name))
+                            except Exception:
+                                tc_dict["arguments"] = scrub_secrets_from_string(str(tc.arguments))
+                            scrubbed_tcs.append(tc_dict)
+                        tool_calls_json = json.dumps(scrubbed_tcs)
+                    else:
+                        tool_calls_json = None
                     cur.execute(
                         """
                         INSERT INTO active_sessions (session_id, sequence, role, content, name, tool_calls, tool_call_id, created_at)
                         VALUES (?, ?, ?, ?, ?, ?, ?, ?);
                         """,
-                        (session_id, seq, role_str, msg.content, msg.name, tool_calls_json, msg.tool_call_id, now),
+                        (session_id, seq, role_str, strip_images_from_content(msg.content), msg.name, tool_calls_json, msg.tool_call_id, now),
                     )
                 cur.execute("COMMIT;")
                 self._write_count += 1
@@ -990,11 +1046,114 @@ class SQLiteMemoryStore:
             finally:
                 cur.close()
 
-    def checkpoint(self, mode: str = "PASSIVE") -> None:
-        """Executes a WAL checkpoint (PRAGMA wal_checkpoint(PASSIVE))."""
-        self._sync_checkpoint(mode=mode)
+    async def reconcile_tombstones(self) -> int:
+        """Purges any memory rows matching recorded tombstones (id or normalized content_hash)."""
+        return await self._run_write(self._sync_reconcile_tombstones)
 
-    def _sync_checkpoint(self, mode: str = "PASSIVE") -> None:
+    @staticmethod
+    def _purge_kg_for_vault_rel_paths(cur: sqlite3.Cursor, rel_paths: Set[str]) -> int:
+        """Removes kg_nodes, incoming/outgoing kg_edges, and orphaned entities for vault paths."""
+        if not rel_paths:
+            return 0
+        removed = 0
+        for vpath in rel_paths:
+            node_rows = cur.execute(
+                "SELECT id FROM kg_nodes WHERE vault_rel_path = ?;",
+                (vpath,),
+            ).fetchall()
+            for nr in node_rows:
+                nid = str(nr["id"])
+                cur.execute("DELETE FROM kg_edges WHERE source_id = ? OR target_id = ?;", (nid, nid))
+                cur.execute("DELETE FROM kg_nodes WHERE id = ?;", (nid,))
+                removed += 1
+            cur.execute("DELETE FROM kg_edges WHERE vault_rel_path = ?;", (vpath,))
+        cur.execute(
+            """
+            DELETE FROM kg_nodes
+            WHERE node_type = 'entity'
+              AND id NOT IN (SELECT source_id FROM kg_edges UNION SELECT target_id FROM kg_edges);
+            """
+        )
+        return removed
+
+    def _sync_reconcile_tombstones(self) -> int:
+        if self.tombstone_ledger is None:
+            return 0
+        import hashlib as _hashlib
+        from caelus.memory.tombstones import normalize_content_hash
+
+        tomb_ids, tomb_hashes = self.tombstone_ledger.get_tombstoned_sets()
+        tomb_src_hashes = (
+            self.tombstone_ledger.get_tombstoned_source_hashes()
+            if hasattr(self.tombstone_ledger, "get_tombstoned_source_hashes")
+            else set()
+        )
+        if not tomb_ids and not tomb_hashes and not tomb_src_hashes:
+            return 0
+        with self._lock:
+            if self._conn is None:
+                return 0
+            cur = self._conn.cursor()
+            try:
+                rows = cur.execute("SELECT id, content, metadata FROM memories;").fetchall()
+                to_purge: List[str] = []
+                vault_paths_to_purge: Set[str] = set()
+                for r in rows:
+                    rid = str(r["id"])
+                    is_tomb = (
+                        rid in tomb_ids
+                        or (tomb_hashes and normalize_content_hash(str(r["content"])) in tomb_hashes)
+                    )
+                    if is_tomb:
+                        to_purge.append(rid)
+                        if r["metadata"]:
+                            try:
+                                vp = str(json.loads(r["metadata"]).get("vault_rel_path", ""))
+                                if vp:
+                                    vault_paths_to_purge.add(vp)
+                            except Exception:
+                                pass
+
+                # Independently scan kg_nodes & kg_edges for tombstoned Obsidian notes
+                kg_note_rows = cur.execute(
+                    "SELECT vault_rel_path FROM kg_nodes WHERE vault_rel_path IS NOT NULL;"
+                ).fetchall()
+                kg_edge_rows = cur.execute(
+                    "SELECT DISTINCT vault_rel_path FROM kg_edges WHERE vault_rel_path IS NOT NULL;"
+                ).fetchall()
+                for kr in list(kg_note_rows) + list(kg_edge_rows):
+                    vp = str(kr["vault_rel_path"] or "")
+                    if not vp:
+                        continue
+                    rel_hash = _hashlib.sha256(vp.encode("utf-8", errors="replace")).hexdigest()
+                    if f"obs-{rel_hash[:16]}" in tomb_ids or rel_hash in tomb_src_hashes:
+                        vault_paths_to_purge.add(vp)
+
+                if not to_purge and not vault_paths_to_purge:
+                    return 0
+                cur.execute("BEGIN IMMEDIATE;")
+                for rid in to_purge:
+                    cur.execute("DELETE FROM memories WHERE id = ?;", (rid,))
+                    if self._fts_available:
+                        cur.execute("DELETE FROM memories_fts WHERE id = ?;", (rid,))
+                    cur.execute("DELETE FROM embeddings WHERE memory_id = ?;", (rid,))
+                kg_purged = self._purge_kg_for_vault_rel_paths(cur, vault_paths_to_purge)
+                cur.execute("COMMIT;")
+                return len(to_purge) + kg_purged
+            except Exception:
+                try:
+                    cur.execute("ROLLBACK;")
+                except Exception:
+                    pass
+                raise
+            finally:
+                cur.close()
+
+    def checkpoint(self, mode: str = "PASSIVE", raise_on_error: bool = False) -> Tuple[int, int, int]:
+        """Executes a WAL checkpoint and returns (busy, log, checkpointed)."""
+        return self._sync_checkpoint(mode=mode, raise_on_error=raise_on_error)
+
+    def _sync_checkpoint(self, mode: str = "PASSIVE", raise_on_error: bool = False) -> Tuple[int, int, int]:
         allowed_modes = {"PASSIVE", "FULL", "RESTART", "TRUNCATE"}
         safe_mode = str(mode).strip().upper()
         if safe_mode not in allowed_modes:
@@ -1005,16 +1164,22 @@ class SQLiteMemoryStore:
                 try:
                     cur = self._conn.cursor()
                     cur.execute(f"PRAGMA wal_checkpoint({safe_mode});")
-                    cur.fetchall()
+                    row = cur.fetchone()
+                    res = (int(row[0]), int(row[1]), int(row[2])) if row else (0, 0, 0)
+                    if raise_on_error and res[0] != 0:
+                        raise RuntimeError(f"WAL checkpoint({safe_mode}) busy={res[0]}")
                     self._write_count = 0
+                    return res
                 except Exception:
-                    pass
+                    if raise_on_error:
+                        raise
                 finally:
                     if cur is not None:
                         try:
                             cur.close()
                         except Exception:
                             pass
+        return (0, 0, 0)
 
     async def save_session_summary(self, session_id: str, summary: str, message_count: int) -> None:
         """Persist or update incremental session summary in SQLite."""
@@ -1555,11 +1720,11 @@ class SQLiteMemoryStore:
 
     def close(self) -> None:
         """Closes reader pool connections, shuts down writer queue, checkpoints, and closes writer."""
-        self._closed = True
         try:
             self._writer_executor.shutdown(wait=True, cancel_futures=False)
         except Exception:
             pass
+        self._closed = True
         with self._lock:
             while not self._read_pool.empty():
                 try:

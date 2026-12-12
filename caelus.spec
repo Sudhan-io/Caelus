@@ -41,15 +41,17 @@ try:
 except Exception:
     pass
 
+# Collect Kokoro ONNX + phonemizer assets for offline neural voice
+for _pkg in ("kokoro_onnx", "phonemizer", "espeakng_loader", "segments", "language_tags"):
+    try:
+        datas += collect_data_files(_pkg)
+    except Exception:
+        pass
+
 # Project icons / UI assets if present
 assets_dir = project_dir / "assets"
 if assets_dir.exists():
     datas.append((str(assets_dir), "assets"))
-
-# Bundled Tauri desktop binaries (rg, caelus-sandbox) if present
-tauri_bins_dir = project_dir / "desktop" / "src-tauri" / "binaries"
-if tauri_bins_dir.exists():
-    datas.append((str(tauri_bins_dir), "desktop/src-tauri/binaries"))
 
 # Deduplicate datas
 datas = list({(str(src), dst): (src, dst) for src, dst in datas}.values())
@@ -138,6 +140,9 @@ hiddenimports = [
     "onnxruntime",
     "faster_whisper",
     "ctranslate2",
+    "kokoro_onnx",
+    "phonemizer",
+    "espeakng_loader",
     "rich",
     "httpx",
     "pydantic",
@@ -171,7 +176,7 @@ a_gui = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=['tkinter', 'matplotlib', 'notebook', 'scipy'],
+    excludes=['PySide6', 'PyQt5', 'PyQt6', 'tkinter', 'matplotlib', 'notebook', 'scipy'],
     win_no_prefer_redirects=False,
     win_private_assemblies=False,
     cipher=block_cipher,
@@ -210,7 +215,7 @@ a_cli = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=['tkinter', 'matplotlib', 'notebook', 'scipy'],
+    excludes=['PySide6', 'PyQt5', 'PyQt6', 'tkinter', 'matplotlib', 'notebook', 'scipy'],
     win_no_prefer_redirects=False,
     win_private_assemblies=False,
     cipher=block_cipher,
@@ -235,6 +240,56 @@ exe_cli = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
+)
+
+# ---------------------------------------------------------
+# Daemon Sidecar Target (caelus-daemon.exe, --onedir)
+# ---------------------------------------------------------
+a_daemon = Analysis(
+    ['scripts/daemon_entry.py'],
+    pathex=[src_dir],
+    binaries=binaries,
+    datas=datas,
+    hiddenimports=hiddenimports,
+    hookspath=[],
+    hooksconfig={},
+    runtime_hooks=[],
+    excludes=['PySide6', 'PyQt5', 'PyQt6', 'tkinter', 'matplotlib', 'notebook', 'scipy'],
+    win_no_prefer_redirects=False,
+    win_private_assemblies=False,
+    cipher=block_cipher,
+    noarchive=False,
+)
+
+pyz_daemon = PYZ(a_daemon.pure, a_daemon.zipped_data, cipher=block_cipher)
+
+exe_daemon = EXE(
+    pyz_daemon,
+    a_daemon.scripts,
+    [],
+    exclude_binaries=True,
+    name='caelus-daemon',
+    debug=False,
+    bootloader_ignore_signals=False,
+    strip=False,
+    upx=True,
+    console=False,
+    disable_windowed_traceback=False,
+    argv_emulation=False,
+    target_arch=None,
+    codesign_identity=None,
+    entitlements_file=None,
+)
+
+coll_daemon = COLLECT(
+    exe_daemon,
+    a_daemon.binaries,
+    a_daemon.zipfiles,
+    a_daemon.datas,
+    strip=False,
+    upx=True,
+    upx_exclude=[],
+    name='caelus-daemon',
 )
 
 # ---------------------------------------------------------

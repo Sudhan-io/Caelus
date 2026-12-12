@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import threading
 from typing import AsyncIterator, Awaitable, Callable, Dict, List, Optional, Union, Any
 from caelus.types import ChatMessage, Role
 from caelus.protocols import (
@@ -32,6 +33,7 @@ from caelus.memory.context_compactor import ContextCompactor
 from caelus.security.firewall import ExecutionFirewall
 
 logger = logging.getLogger(__name__)
+_AUDIO_IO_LOCK = threading.RLock()
 
 
 class VoicePipeline:
@@ -54,7 +56,27 @@ class VoicePipeline:
         bridge: Optional[Any] = None,
         on_playback_start: Optional[Callable[[], Any]] = None,
         on_playback_end: Optional[Callable[[], Any]] = None,
+        speech_config: Optional[Any] = None,
     ):
+        if speech_config is not None:
+            if stt is None:
+                stt = FasterWhisperSTT(
+                    model_size=getattr(speech_config, "stt_model_size", "base.en"),
+                    cpu_threads=getattr(speech_config, "stt_cpu_threads", 4),
+                )
+            if tts is None:
+                tts = TextToSpeech(
+                    voice=getattr(speech_config, "tts_voice", "af_heart"),
+                    speed=getattr(speech_config, "tts_speed", 1.0),
+                    sample_rate=getattr(speech_config, "tts_sample_rate", 24000),
+                    model_path=getattr(speech_config, "tts_model_path", None),
+                    voices_path=getattr(speech_config, "tts_voices_path", None),
+                )
+            if vad is None:
+                vad = VoiceActivityDetector(
+                    trailing_silence_ms=getattr(speech_config, "vad_trailing_silence_ms", 400),
+                    model_path=getattr(speech_config, "vad_model_path", None),
+                )
         self.stt = stt or FasterWhisperSTT()
         self.tts = tts or TextToSpeech()
         self.gateway = gateway or ModelGateway()
@@ -164,7 +186,8 @@ class VoicePipeline:
         """Immediately halts hardware playback and drains pending items from the queue."""
         try:
             import sounddevice as sd
-            sd.stop()
+            with _AUDIO_IO_LOCK:
+                sd.stop()
         except Exception:
             pass
 
@@ -215,13 +238,15 @@ class VoicePipeline:
                 data = audio_data
                 if not data:
                     return
-                # Check for RIFF WAV header
+                # Hold _AUDIO_IO_LOCK only for PortAudio start/stop, never across blocking sd.wait()
+                # so stop_playback() on the event loop can interrupt immediately without deadlocking.
                 if data.startswith(b"RIFF") and len(data) > 44:
                     try:
                         import io
                         import soundfile as sf
                         arr, sr = sf.read(io.BytesIO(data), dtype="int16")
-                        sd.play(arr, samplerate=sr)
+                        with _AUDIO_IO_LOCK:
+                            sd.play(arr, samplerate=sr)
                         sd.wait()
                         return
                     except Exception:
@@ -233,7 +258,8 @@ class VoicePipeline:
                     return
                 arr = np.frombuffer(data, dtype=np.int16)
                 sr = getattr(self.tts, "sample_rate", 24000)
-                sd.play(arr, samplerate=sr)
+                with _AUDIO_IO_LOCK:
+                    sd.play(arr, samplerate=sr)
                 sd.wait()
 
             await loop.run_in_executor(None, _play)
@@ -300,6 +326,7 @@ class VoicePipeline:
         session_id: Optional[str] = None,
         tools: Optional[List[Dict[str, Any]]] = None,
         event_callback: Optional[Callable[[TurnEvent], Union[None, Awaitable[None]]]] = None,
+        cancellation_token: Optional[Any] = None,
     ) -> AsyncIterator[str]:
         """Runs a complete conversational voice turn through unified AgentOrchestrator.
         
@@ -355,14 +382,25 @@ class VoicePipeline:
         self._interrupted = False
         splitter = SentenceSplitter(min_clause_words=self.min_clause_words)
 
+        def _is_turn_cancelled() -> bool:
+            if self._interrupted:
+                return True
+            if cancellation_token is None:
+                return False
+            if getattr(cancellation_token, "is_cancelled", False):
+                return True
+            is_set = getattr(cancellation_token, "is_set", None)
+            return bool(callable(is_set) and is_set())
+
         try:
             async for event in self.orchestrator.run_turn(
                 conv_history,
                 session_id=session_id,
                 tools=tools,
                 event_callback=event_callback,
+                cancellation_token=cancellation_token,
             ):
-                if self._interrupted:
+                if _is_turn_cancelled():
                     await self.stop_playback()
                     return
 

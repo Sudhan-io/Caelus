@@ -38,12 +38,16 @@ class FrameTooLargeError(ProtocolError):
 
 class FrameType(IntEnum):
     """IPC Frame Types."""
-    REQUEST = 0x0001       # JSON-RPC 2.0 Request
-    RESPONSE = 0x0002      # JSON-RPC 2.0 Response
-    STREAM_DELTA = 0x0003  # Streaming token or status delta
-    STREAM_END = 0x0004    # Streaming turn completed marker
-    HEARTBEAT = 0x0005     # Health/ping frame
-    ERROR = 0x0006         # Transport or processing error
+    REQUEST = 0x0001           # JSON-RPC 2.0 Request
+    RESPONSE = 0x0002          # JSON-RPC 2.0 Response
+    STREAM_DELTA = 0x0003      # Streaming token or status delta
+    STREAM_END = 0x0004        # Streaming turn completed marker
+    HEARTBEAT = 0x0005         # Health/ping frame
+    ERROR = 0x0006             # Transport or processing error
+    EVENT_PUSH = 0x0007        # Daemon-initiated push event (telemetry, shadow_rules, ambient_notice)
+    APPROVAL_REQUEST = 0x0008  # Daemon -> client Tier 2/3 approval prompt
+    APPROVAL_RESPONSE = 0x0009 # Client -> daemon approval decision
+    CANCEL_TURN = 0x000A       # Client -> daemon active turn cancellation
 
 
 class Frame:
