@@ -124,7 +124,13 @@ class SQLiteMemoryStore:
                         trust_tier TEXT NOT NULL DEFAULT 'local_verified',
                         source_url TEXT,
                         fetched_at REAL,
-                        content_sha256 TEXT
+                        content_sha256 TEXT,
+                        memory_type TEXT NOT NULL DEFAULT 'semantic',
+                        confidence REAL NOT NULL DEFAULT 1.0,
+                        salience REAL NOT NULL DEFAULT 0.5,
+                        valid_from REAL,
+                        valid_until REAL,
+                        superseded_by TEXT
                     );
                 """)
                 existing_cols = {r[1] for r in cur.execute("PRAGMA table_info(memories);").fetchall()}
@@ -133,9 +139,17 @@ class SQLiteMemoryStore:
                     ("source_url", "TEXT"),
                     ("fetched_at", "REAL"),
                     ("content_sha256", "TEXT"),
+                    ("memory_type", "TEXT NOT NULL DEFAULT 'semantic'"),
+                    ("confidence", "REAL NOT NULL DEFAULT 1.0"),
+                    ("salience", "REAL NOT NULL DEFAULT 0.5"),
+                    ("valid_from", "REAL"),
+                    ("valid_until", "REAL"),
+                    ("superseded_by", "TEXT"),
                 ):
                     if col_name not in existing_cols:
                         cur.execute(f"ALTER TABLE memories ADD COLUMN {col_name} {col_def};")
+                cur.execute("CREATE INDEX IF NOT EXISTS idx_memories_superseded ON memories(superseded_by);")
+                cur.execute("CREATE INDEX IF NOT EXISTS idx_memories_type ON memories(memory_type);")
 
                 # Embeddings storage table
                 cur.execute("""
@@ -364,10 +378,15 @@ class SQLiteMemoryStore:
             cur = self._conn.cursor()
             try:
                 cur.execute("BEGIN IMMEDIATE;")
+                valid_from_val = record.valid_from if record.valid_from is not None else record.created_at
                 cur.execute(
                     """
-                    INSERT INTO memories (id, content, source, category, metadata, created_at, trust_tier, source_url, fetched_at, content_sha256)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    INSERT INTO memories (
+                        id, content, source, category, metadata, created_at,
+                        trust_tier, source_url, fetched_at, content_sha256,
+                        memory_type, confidence, salience, valid_from, valid_until, superseded_by
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(id) DO UPDATE SET
                         content=excluded.content,
                         source=excluded.source,
@@ -377,7 +396,13 @@ class SQLiteMemoryStore:
                         trust_tier=excluded.trust_tier,
                         source_url=excluded.source_url,
                         fetched_at=excluded.fetched_at,
-                        content_sha256=excluded.content_sha256;
+                        content_sha256=excluded.content_sha256,
+                        memory_type=excluded.memory_type,
+                        confidence=excluded.confidence,
+                        salience=excluded.salience,
+                        valid_from=excluded.valid_from,
+                        valid_until=excluded.valid_until,
+                        superseded_by=excluded.superseded_by;
                     """,
                     (
                         target_id,
@@ -390,6 +415,12 @@ class SQLiteMemoryStore:
                         record.source_url,
                         record.fetched_at,
                         record.content_sha256,
+                        getattr(record, "memory_type", "semantic") or "semantic",
+                        float(getattr(record, "confidence", 1.0)),
+                        float(getattr(record, "salience", 0.5)),
+                        valid_from_val,
+                        getattr(record, "valid_until", None),
+                        getattr(record, "superseded_by", None),
                     ),
                 )
 
@@ -450,10 +481,15 @@ class SQLiteMemoryStore:
                         continue
 
                     metadata_str = json.dumps(record.metadata or {}, ensure_ascii=False)
+                    valid_from_val = record.valid_from if record.valid_from is not None else record.created_at
                     cur.execute(
                         """
-                        INSERT INTO memories (id, content, source, category, metadata, created_at, trust_tier, source_url, fetched_at, content_sha256)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        INSERT INTO memories (
+                            id, content, source, category, metadata, created_at,
+                            trust_tier, source_url, fetched_at, content_sha256,
+                            memory_type, confidence, salience, valid_from, valid_until, superseded_by
+                        )
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         ON CONFLICT(id) DO UPDATE SET
                             content=excluded.content,
                             source=excluded.source,
@@ -463,7 +499,13 @@ class SQLiteMemoryStore:
                             trust_tier=excluded.trust_tier,
                             source_url=excluded.source_url,
                             fetched_at=excluded.fetched_at,
-                            content_sha256=excluded.content_sha256;
+                            content_sha256=excluded.content_sha256,
+                            memory_type=excluded.memory_type,
+                            confidence=excluded.confidence,
+                            salience=excluded.salience,
+                            valid_from=excluded.valid_from,
+                            valid_until=excluded.valid_until,
+                            superseded_by=excluded.superseded_by;
                         """,
                         (
                             record.id,
@@ -476,6 +518,12 @@ class SQLiteMemoryStore:
                             record.source_url,
                             record.fetched_at,
                             record.content_sha256,
+                            getattr(record, "memory_type", "semantic") or "semantic",
+                            float(getattr(record, "confidence", 1.0)),
+                            float(getattr(record, "salience", 0.5)),
+                            valid_from_val,
+                            getattr(record, "valid_until", None),
+                            getattr(record, "superseded_by", None),
                         ),
                     )
 
@@ -516,6 +564,8 @@ class SQLiteMemoryStore:
         keys = row.keys()
         raw_tier = row["trust_tier"] if "trust_tier" in keys and row["trust_tier"] else "local_verified"
         trust_tier = raw_tier if raw_tier in ("local_verified", "web_cited", "untrusted_external") else "untrusted_external"
+        raw_mtype = row["memory_type"] if "memory_type" in keys and row["memory_type"] else "semantic"
+        mtype = raw_mtype if raw_mtype in ("working", "episodic", "semantic", "procedural") else "semantic"
         kwargs: Dict[str, Any] = {
             "id": row["id"],
             "content": row["content"],
@@ -527,6 +577,12 @@ class SQLiteMemoryStore:
             "source_url": row["source_url"] if "source_url" in keys else None,
             "fetched_at": row["fetched_at"] if "fetched_at" in keys else None,
             "content_sha256": row["content_sha256"] if "content_sha256" in keys else None,
+            "memory_type": mtype,
+            "confidence": float(row["confidence"]) if ("confidence" in keys and row["confidence"] is not None) else 1.0,
+            "salience": float(row["salience"]) if ("salience" in keys and row["salience"] is not None) else 0.5,
+            "valid_from": row["valid_from"] if "valid_from" in keys else None,
+            "valid_until": row["valid_until"] if "valid_until" in keys else None,
+            "superseded_by": row["superseded_by"] if "superseded_by" in keys else None,
         }
         if score is not None:
             kwargs["score"] = score
@@ -541,7 +597,7 @@ class SQLiteMemoryStore:
             cur = conn.cursor()
             try:
                 cur.execute(
-                    "SELECT id, content, source, category, metadata, created_at, trust_tier, source_url, fetched_at, content_sha256 FROM memories WHERE id = ?;",
+                    "SELECT id, content, source, category, metadata, created_at, trust_tier, source_url, fetched_at, content_sha256, memory_type, confidence, salience, valid_from, valid_until, superseded_by FROM memories WHERE id = ?;",
                     (record_id,),
                 )
                 row = cur.fetchone()
@@ -572,7 +628,7 @@ class SQLiteMemoryStore:
                     chunk = unique_ids[i : i + chunk_size]
                     placeholders = ",".join("?" for _ in chunk)
                     query = f"""
-                        SELECT id, content, source, category, metadata, created_at, trust_tier, source_url, fetched_at, content_sha256
+                        SELECT id, content, source, category, metadata, created_at, trust_tier, source_url, fetched_at, content_sha256, memory_type, confidence, salience, valid_from, valid_until, superseded_by
                         FROM memories
                         WHERE id IN ({placeholders});
                     """
@@ -673,32 +729,37 @@ class SQLiteMemoryStore:
             # SQLite bm25() returns negative values where lower is better match.
             # We negate it so higher positive score is better match.
             # Column weights: 0.0 for unindexed id, 1.0 for content.
+            now = time.time()
             if category:
                 query_sql = """
                     SELECT
                         m.id, m.content, m.source, m.category, m.metadata, m.created_at,
                         m.trust_tier, m.source_url, m.fetched_at, m.content_sha256,
+                        m.memory_type, m.confidence, m.salience, m.valid_from, m.valid_until, m.superseded_by,
                         -bm25(memories_fts, 0.0, 1.0) AS score
                     FROM memories_fts f
                     JOIN memories m ON f.id = m.id
                     WHERE memories_fts MATCH ? AND LOWER(m.category) = LOWER(?)
+                      AND m.superseded_by IS NULL AND (m.valid_until IS NULL OR m.valid_until > ?)
                     ORDER BY score DESC
                     LIMIT ?;
                 """
-                params = (sanitized, category, limit)
+                params = (sanitized, category, now, limit)
             else:
                 query_sql = """
                     SELECT
                         m.id, m.content, m.source, m.category, m.metadata, m.created_at,
                         m.trust_tier, m.source_url, m.fetched_at, m.content_sha256,
+                        m.memory_type, m.confidence, m.salience, m.valid_from, m.valid_until, m.superseded_by,
                         -bm25(memories_fts, 0.0, 1.0) AS score
                     FROM memories_fts f
                     JOIN memories m ON f.id = m.id
                     WHERE memories_fts MATCH ?
+                      AND m.superseded_by IS NULL AND (m.valid_until IS NULL OR m.valid_until > ?)
                     ORDER BY score DESC
                     LIMIT ?;
                 """
-                params = (sanitized, limit)
+                params = (sanitized, now, limit)
 
             rows = []
             try:
@@ -731,27 +792,30 @@ class SQLiteMemoryStore:
         with self._reader_conn() as conn:
             cur = conn.cursor()
             try:
+                now = time.time()
                 if category:
                     cur.execute(
                         """
-                        SELECT id, content, source, category, metadata, created_at, trust_tier, source_url, fetched_at, content_sha256
+                        SELECT id, content, source, category, metadata, created_at, trust_tier, source_url, fetched_at, content_sha256, memory_type, confidence, salience, valid_from, valid_until, superseded_by
                         FROM memories
                         WHERE content LIKE ? AND LOWER(category) = LOWER(?)
+                          AND superseded_by IS NULL AND (valid_until IS NULL OR valid_until > ?)
                         ORDER BY created_at DESC
                         LIMIT ?;
                         """,
-                        (pattern, category, limit),
+                        (pattern, category, now, limit),
                     )
                 else:
                     cur.execute(
                         """
-                        SELECT id, content, source, category, metadata, created_at, trust_tier, source_url, fetched_at, content_sha256
+                        SELECT id, content, source, category, metadata, created_at, trust_tier, source_url, fetched_at, content_sha256, memory_type, confidence, salience, valid_from, valid_until, superseded_by
                         FROM memories
                         WHERE content LIKE ?
+                          AND superseded_by IS NULL AND (valid_until IS NULL OR valid_until > ?)
                         ORDER BY created_at DESC
                         LIMIT ?;
                         """,
-                        (pattern, limit),
+                        (pattern, now, limit),
                     )
                 rows = cur.fetchall()
             finally:
@@ -798,11 +862,12 @@ class SQLiteMemoryStore:
                     placeholders = ",".join("LOWER(?)" for _ in exclude_categories)
                     clauses.append(f"LOWER(category) NOT IN ({placeholders})")
                     params.extend(exclude_categories)
+                clauses.append("superseded_by IS NULL")
                 where_sql = f"WHERE {' AND '.join(clauses)} " if clauses else ""
                 params.extend([limit, max(0, offset)])
                 cur.execute(
                     f"""
-                    SELECT id, content, source, category, metadata, created_at, trust_tier, source_url, fetched_at, content_sha256
+                    SELECT id, content, source, category, metadata, created_at, trust_tier, source_url, fetched_at, content_sha256, memory_type, confidence, salience, valid_from, valid_until, superseded_by
                     FROM memories
                     {where_sql}ORDER BY created_at DESC
                     LIMIT ? OFFSET ?;
@@ -843,8 +908,18 @@ class SQLiteMemoryStore:
         with self._reader_conn() as conn:
             cur = conn.cursor()
             try:
-                # Efficient SQLite query filtering by dimension directly via index
-                cur.execute("SELECT memory_id, vector FROM embeddings WHERE dims = ?;", (dim,))
+                # Efficient SQLite query filtering by dimension and active temporal validity
+                cur.execute(
+                    """
+                    SELECT e.memory_id, e.vector
+                    FROM embeddings e
+                    JOIN memories m ON e.memory_id = m.id
+                    WHERE e.dims = ?
+                      AND m.superseded_by IS NULL
+                      AND (m.valid_until IS NULL OR m.valid_until > ?);
+                    """,
+                    (dim, time.time()),
+                )
                 rows = cur.fetchall()
             finally:
                 cur.close()
@@ -915,7 +990,7 @@ class SQLiteMemoryStore:
         with self._reader_conn() as conn:
             cur = conn.cursor()
             try:
-                cur.execute("SELECT id, content, source, category, metadata, created_at, trust_tier, source_url, fetched_at, content_sha256 FROM memories ORDER BY created_at ASC;")
+                cur.execute("SELECT id, content, source, category, metadata, created_at, trust_tier, source_url, fetched_at, content_sha256, memory_type, confidence, salience, valid_from, valid_until, superseded_by FROM memories ORDER BY created_at ASC;")
                 rows = cur.fetchall()
             finally:
                 cur.close()
@@ -1304,6 +1379,56 @@ class SQLiteMemoryStore:
                     }
                     for r in cur.fetchall()
                 ]
+            finally:
+                cur.close()
+
+    async def supersede_memory(
+        self,
+        old_id: str,
+        new_id: str,
+        reason: str = "contradiction_superseded",
+        valid_until: Optional[float] = None,
+    ) -> bool:
+        """Bi-temporally supersedes old_id with new_id and records lineage without deleting history."""
+        return await self._run_write(self._sync_supersede_memory, old_id, new_id, reason, valid_until)
+
+    def _sync_supersede_memory(
+        self,
+        old_id: str,
+        new_id: str,
+        reason: str = "contradiction_superseded",
+        valid_until: Optional[float] = None,
+    ) -> bool:
+        if not old_id or not new_id or old_id == new_id:
+            return False
+        ts = float(valid_until) if valid_until is not None else time.time()
+        with self._lock:
+            if self._conn is None:
+                raise RuntimeError("Database connection is closed.")
+            cur = self._conn.cursor()
+            try:
+                cur.execute("BEGIN IMMEDIATE;")
+                cur.execute(
+                    "UPDATE memories SET valid_until = ?, superseded_by = ? WHERE id = ? AND superseded_by IS NULL;",
+                    (ts, new_id, old_id),
+                )
+                changed = cur.rowcount > 0
+                if changed:
+                    cur.execute(
+                        """
+                        INSERT INTO memory_lineage (source_id, target_id, relation, reason, created_at)
+                        VALUES (?, ?, 'supersedes', ?, ?);
+                        """,
+                        (new_id, old_id, reason, ts),
+                    )
+                cur.execute("COMMIT;")
+                return changed
+            except Exception:
+                try:
+                    cur.execute("ROLLBACK;")
+                except Exception:
+                    pass
+                raise
             finally:
                 cur.close()
 

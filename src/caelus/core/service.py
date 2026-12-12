@@ -290,6 +290,7 @@ class CaelusCoreService:
 
         self.orchestrator: Optional[AgentOrchestrator] = None
         self.consolidator: Optional[AutoDreamConsolidator] = None
+        self.memory_extractor: Optional[Any] = None
         self.task_storage: Optional[Any] = None
         self.recovered_plans: List[Any] = []
         self._active_plan_tasks: Dict[str, asyncio.Task[Any]] = {}
@@ -952,6 +953,13 @@ class CaelusCoreService:
             self.task_storage = None
 
         if self.memory_store is not None:
+            from caelus.memory.extractor import MemoryExtractor
+            self.memory_extractor = MemoryExtractor(
+                store=self.memory_store,
+                embedding_engine=self.embedding_engine,
+                gateway=self.gateway,
+                use_llm_extraction=False,
+            )
             self.consolidator = AutoDreamConsolidator(
                 store=self.memory_store,
                 audit_ledger=self.audit_ledger,
@@ -1267,6 +1275,7 @@ class CaelusCoreService:
             )
 
             had_error = False
+            assistant_final_text = ""
             tt_main = self.telemetry.start_turn(
                 interaction_type="text",
                 metadata={"session_id": session_id, "ephemeral": False},
@@ -1278,6 +1287,7 @@ class CaelusCoreService:
                         tt_main.record_first_token()
                         tt_main.increment_tokens()
                     elif isinstance(event, TurnCompleted):
+                        assistant_final_text = event.final_text or ""
                         self._emit_turn_telemetry(tt_main, event, session_id=session_id, ephemeral=False)
                     elif isinstance(event, TurnError):
                         had_error = True
@@ -1308,6 +1318,19 @@ class CaelusCoreService:
                     if trait and trait not in companion.learned_traits:
                         await companion.record_interaction_trait(self.memory_store, trait)
                         companion.learned_traits.append(trait)
+                if (
+                    not self.quarantine_mode
+                    and self.memory_extractor is not None
+                    and query
+                ):
+                    try:
+                        await self.memory_extractor.extract_and_store(
+                            user_text=query,
+                            assistant_text=assistant_final_text,
+                            session_id=session_id,
+                        )
+                    except Exception as ext_err:
+                        logger.debug("Post-turn semantic extraction skipped: %s", ext_err)
 
     def health_check(self) -> Dict[str, Any]:
         """Returns structured health diagnostics for the running service daemon."""
@@ -1363,6 +1386,8 @@ class CaelusCoreService:
                 self.firewall.executor._retriever = self.retriever
         if self.consolidator is not None:
             self.consolidator.store = new_store
+        if self.memory_extractor is not None:
+            self.memory_extractor.store = new_store
 
     def list_backups(self) -> List[Dict[str, Any]]:
         """Lists .cbak encrypted backups in data_dir/backups sorted newest first."""

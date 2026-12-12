@@ -220,5 +220,14 @@ class MemoryRecord(BaseModel):
     source_url: Optional[str] = Field(default=None, description="Cited source URL when fetched from web")
     fetched_at: Optional[float] = Field(default=None, description="Unix timestamp of web fetch")
     content_sha256: Optional[str] = Field(default=None, description="SHA-256 digest of fetched content")
+    memory_type: Literal["working", "episodic", "semantic", "procedural"] = Field(
+        default="semantic",
+        description="Cognitive memory category",
+    )
+    confidence: float = Field(default=1.0, ge=0.0, le=1.0, description="Epistemic confidence score [0.0..1.0]")
+    salience: float = Field(default=0.5, ge=0.0, le=1.0, description="Salience score [0.0..1.0]")
+    valid_from: Optional[float] = Field(default=None, description="Bi-temporal validity start Unix timestamp")
+    valid_until: Optional[float] = Field(default=None, description="Bi-temporal validity end Unix timestamp (None=currently valid)")
+    superseded_by: Optional[str] = Field(default=None, description="ID of newer record that superseded this fact")
 
 
