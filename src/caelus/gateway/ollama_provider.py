@@ -218,9 +218,19 @@ class OllamaProvider(ModelProvider):
     async def __aexit__(self, exc_type, exc_val, exc_tb):
         await self.aclose()
 
-    def _build_options(self, temperature: float, include_advanced: bool = True) -> dict:
+    def _build_options(
+        self,
+        temperature: float,
+        include_advanced: bool = True,
+        num_ctx_override: Optional[int] = None,
+    ) -> dict:
+        effective_ctx = (
+            min(self.inference_config.num_ctx, int(num_ctx_override))
+            if num_ctx_override is not None and num_ctx_override > 0
+            else self.inference_config.num_ctx
+        )
         opts: dict = {
-            "num_ctx": self.inference_config.num_ctx,
+            "num_ctx": effective_ctx,
             "keep_alive": self.inference_config.keep_alive,
             "temperature": temperature,
         }
@@ -241,13 +251,14 @@ class OllamaProvider(ModelProvider):
         max_tokens: Optional[int],
         stream: bool,
         model_override: Optional[str] = None,
+        num_ctx_override: Optional[int] = None,
     ) -> dict:
         payload: dict = {
             "model": model_override or self.model,
             "messages": [m.to_dict() for m in messages],
             "temperature": temperature,
             "stream": stream,
-            "options": self._build_options(temperature),
+            "options": self._build_options(temperature, num_ctx_override=num_ctx_override),
         }
         if stream:
             payload["stream_options"] = {"include_usage": True}
@@ -261,6 +272,22 @@ class OllamaProvider(ModelProvider):
         if self.auto_start and _is_loopback_url(self.base_url):
             await aensure_ollama_running(self.base_url)
 
+    async def unload_model(self, model_name: Optional[str] = None) -> bool:
+        """Explicitly unloads a resident Ollama model from VRAM (keep_alive=0)."""
+        target = (model_name or self.model or "").strip()
+        if not target:
+            return False
+        client = self._get_client()
+        try:
+            resp = await client.post(
+                f"{self.base_url}/api/generate",
+                json={"model": target, "keep_alive": 0},
+                timeout=5.0,
+            )
+            return resp.status_code == 200
+        except Exception:
+            return False
+
     async def stream_chat(
         self,
         messages: List[ChatMessage],
@@ -269,6 +296,7 @@ class OllamaProvider(ModelProvider):
         max_tokens: Optional[int] = None,
         model_override: Optional[str] = None,
         timeout_override: Optional[float] = None,
+        num_ctx_override: Optional[int] = None,
     ) -> AsyncIterator[ChatChunk]:
         """Streams response tokens and tool call deltas from Ollama."""
         await self._maybe_auto_start()
@@ -281,6 +309,7 @@ class OllamaProvider(ModelProvider):
             max_tokens=max_tokens,
             stream=True,
             model_override=active_model,
+            num_ctx_override=num_ctx_override,
         )
 
         client = self._get_client()
@@ -439,6 +468,7 @@ class OllamaProvider(ModelProvider):
         max_tokens: Optional[int] = None,
         model_override: Optional[str] = None,
         timeout_override: Optional[float] = None,
+        num_ctx_override: Optional[int] = None,
     ) -> ChatResponse:
         """Executes non-streaming completion."""
         await self._maybe_auto_start()
@@ -451,6 +481,7 @@ class OllamaProvider(ModelProvider):
             max_tokens=max_tokens,
             stream=False,
             model_override=active_model,
+            num_ctx_override=num_ctx_override,
         )
 
         client = self._get_client()

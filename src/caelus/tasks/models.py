@@ -16,6 +16,7 @@ class TaskStatus(str, Enum):
     IN_PROGRESS = "in_progress"
     COMPLETED = "completed"
     FAILED = "failed"
+    DEAD_LETTER = "dead_letter"
     CANCELLED = "cancelled"
     SKIPPED = "skipped"
 
@@ -50,6 +51,10 @@ class TaskStep(BaseModel):
     result: Optional[str] = Field(default=None, description="Output from tool execution or step completion")
     error: Optional[str] = Field(default=None, description="Error message if execution failed")
     verification: Optional[StepVerification] = Field(default=None, description="Post-condition verification check")
+    idempotency_key: Optional[str] = Field(default=None, description="Deterministic key preventing duplicate side-effects on crash recovery")
+    retry_count: int = Field(default=0, description="Number of retries attempted for this step")
+    max_retries: int = Field(default=0, description="Maximum transient failure retries before dead-lettering")
+    dead_letter_reason: Optional[str] = Field(default=None, description="Diagnostic reason if step exhausted retries")
     started_at: Optional[float] = Field(default=None)
     completed_at: Optional[float] = Field(default=None)
 
@@ -75,7 +80,10 @@ class TaskPlan(BaseModel):
 
     def is_complete(self) -> bool:
         """Returns True if all steps have reached terminal status."""
-        return all(s.status in (TaskStatus.COMPLETED, TaskStatus.FAILED, TaskStatus.SKIPPED, TaskStatus.CANCELLED) for s in self.steps)
+        return all(
+            s.status in (TaskStatus.COMPLETED, TaskStatus.FAILED, TaskStatus.DEAD_LETTER, TaskStatus.SKIPPED, TaskStatus.CANCELLED)
+            for s in self.steps
+        )
 
     def is_successful(self) -> bool:
         """Returns True if all steps completed successfully."""

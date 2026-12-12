@@ -253,6 +253,7 @@ class CaelusConfig(BaseModel):
     timeout_seconds: int = Field(default=120, description="HTTP request timeout in seconds")
     vision_timeout_seconds: int = Field(default=90, description="HTTP request timeout for vision/VLM turns")
     allow_cloud_vision: bool = Field(default=False, description="Explicit consent to upload screenshots to cloud VLM")
+    allow_cloud_vault: bool = Field(default=False, description="Explicit consent to include private Obsidian vault context in cloud LLM requests")
     user_name: str = Field(default="", description="Preferred display name set during first-run onboarding")
     onboarding_completed: bool = Field(default=False, description="Whether first-run setup wizard has been completed")
     terms_version: Optional[str] = Field(default=None, description="Version string of accepted Terms & Privacy notice")

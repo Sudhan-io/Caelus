@@ -175,6 +175,7 @@ class _ScopedGatewayProxy:
         local_model_override: Optional[str] = None,
         fallback_model_override: Optional[str] = None,
         cloud_provider_override: Optional[str] = None,
+        allow_cloud_vault: bool = False,
     ) -> None:
         self._gateway = gateway
         self.policy = policy
@@ -182,6 +183,7 @@ class _ScopedGatewayProxy:
         self.local_model_override = local_model_override
         self.fallback_model_override = fallback_model_override
         self.cloud_provider_override = cloud_provider_override
+        self.allow_cloud_vault = allow_cloud_vault
 
     @property
     def ollama(self):
@@ -196,7 +198,10 @@ class _ScopedGatewayProxy:
             hasattr(self._gateway, "_stream_chat_with_policy")
             and getattr(type(self._gateway), "stream_chat", None) is ModelGateway.stream_chat
         ):
-            extra: Dict[str, Any] = {"allow_cloud_vision": self.allow_cloud_vision}
+            extra: Dict[str, Any] = {
+                "allow_cloud_vision": self.allow_cloud_vision,
+                "allow_cloud_vault": self.allow_cloud_vault,
+            }
             if self.local_model_override is not None:
                 extra["local_model_override"] = self.local_model_override
             if self.fallback_model_override is not None:
@@ -217,6 +222,7 @@ class _ScopedGatewayProxy:
                 self.policy,
                 *args,
                 allow_cloud_vision=self.allow_cloud_vision,
+                allow_cloud_vault=self.allow_cloud_vault,
                 **kwargs,
             )
         return await self._gateway.complete_chat(*args, **kwargs)
@@ -253,6 +259,19 @@ class CaelusCoreService:
         except Exception:
             init_policy = RoutingPolicy.LOCAL_ONLY
         self.gateway = gateway or ModelGateway(policy=init_policy)
+        self.cost_ledger: Optional[Any] = None
+        if not self.safe_mode and getattr(self.gateway, "cost_ledger", None) is None:
+            try:
+                from caelus.gateway.cost_ledger import CostLedger
+                self.cost_ledger = CostLedger(db_path=Path(self.cfg.data_dir) / "usage.db")
+                if isinstance(self.gateway, ModelGateway):
+                    self.gateway.cost_ledger = self.cost_ledger
+            except Exception as cl_err:
+                logger.debug("CostLedger initialization skipped: %s", cl_err)
+        self.resource_governor = getattr(self.gateway, "resource_governor", None)
+        if self.resource_governor is None:
+            from caelus.gateway.resource_governor import ResourceGovernor
+            self.resource_governor = ResourceGovernor()
         self.audit_ledger = audit_ledger or (getattr(firewall, "audit_ledger", None) if firewall is not None else None) or AuditLedger()
         self.firewall = firewall or ExecutionFirewall(
             workspace_root=self.cfg.workspace_root,
@@ -272,6 +291,7 @@ class CaelusCoreService:
         self.orchestrator: Optional[AgentOrchestrator] = None
         self.consolidator: Optional[AutoDreamConsolidator] = None
         self.task_storage: Optional[Any] = None
+        self.recovered_plans: List[Any] = []
         self._active_plan_tasks: Dict[str, asyncio.Task[Any]] = {}
         self.telemetry = LatencyTelemetry()
         self._event_sink: Optional[Callable[[str, Dict[str, Any]], Any]] = None
@@ -911,6 +931,22 @@ class CaelusCoreService:
             from caelus.tasks.storage import TaskStorage
             tasks_db_path = Path(self.cfg.data_dir) / "tasks.db"
             self.task_storage = TaskStorage(db_path=tasks_db_path)
+            if not self.safe_mode:
+                self.recovered_plans = await asyncio.to_thread(self.task_storage.recover_interrupted_plans)
+                if self.recovered_plans:
+                    logger.info(
+                        "Recovered %d interrupted task plan(s) on daemon startup: %s",
+                        len(self.recovered_plans),
+                        [p.id for p in self.recovered_plans],
+                    )
+                    self._emit_event(
+                        "task_event",
+                        {
+                            "event": "plans_recovered",
+                            "count": len(self.recovered_plans),
+                            "plan_ids": [p.id for p in self.recovered_plans],
+                        },
+                    )
         except Exception as exc:
             logger.warning("TaskStorage initialization failed: %s", exc)
             self.task_storage = None
@@ -921,7 +957,10 @@ class CaelusCoreService:
                 audit_ledger=self.audit_ledger,
                 embedding_engine=self.embedding_engine,
                 gateway=self.gateway,
-                is_busy_fn=lambda: self._active_turns > 0,
+                is_busy_fn=lambda: (
+                    self._active_turns > 0
+                    or (self.resource_governor is not None and self.resource_governor.should_throttle_background())
+                ),
                 is_quarantined_fn=lambda: self.quarantine_mode,
                 obsidian_vault=self.obsidian_vault,
             )
@@ -948,6 +987,12 @@ class CaelusCoreService:
                 await asyncio.to_thread(self.task_storage.close)
             except Exception as exc:
                 logger.debug("TaskStorage close error: %s", exc)
+
+        if self.cost_ledger is not None:
+            try:
+                await asyncio.to_thread(self.cost_ledger.close)
+            except Exception as exc:
+                logger.debug("CostLedger close error: %s", exc)
             self.task_storage = None
 
         if self.memory_store:
@@ -1062,6 +1107,7 @@ class CaelusCoreService:
             local_model_override=model,
             fallback_model_override=fallback_model,
             cloud_provider_override=cloud_provider,
+            allow_cloud_vault=bool(getattr(self.cfg, "allow_cloud_vault", False)),
         )
         try:
             from caelus.tools.uia import reset_abort_event
@@ -1294,6 +1340,7 @@ class CaelusCoreService:
             "cloud_models": dict(getattr(self.cfg, "cloud_models", {}) or {}),
             "user_name": getattr(self.cfg, "user_name", "") or "",
             "onboarding_completed": bool(getattr(self.cfg, "onboarding_completed", False)),
+            "recovered_plans_count": len(self.recovered_plans),
             "kg_stats": kg_stats,
             "version": "1.0.0",
         }
@@ -1491,6 +1538,8 @@ class CaelusCoreService:
             workspace_root=self.cfg.workspace_root,
             memory_store=None if self.quarantine_mode else self.memory_store,
             embedding_engine=None if self.quarantine_mode else self.embedding_engine,
+            storage=storage,
+            default_max_retries=1,
         )
 
         cur_task = asyncio.current_task()

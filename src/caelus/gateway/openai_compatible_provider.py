@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import random
 from dataclasses import dataclass
 from typing import AsyncIterator, Dict, List, Optional
 import httpx
@@ -84,6 +86,8 @@ class OpenAICompatibleProvider(ModelProvider):
         client: Optional[httpx.AsyncClient] = None,
         context_window: int = 128_000,
         extra_headers: Optional[Dict[str, str]] = None,
+        max_retries: int = 2,
+        base_backoff_sec: float = 0.25,
     ) -> None:
         spec = CLOUD_PROVIDER_SPECS.get(provider_id.lower())
         self.provider_id = provider_id.lower()
@@ -96,6 +100,23 @@ class OpenAICompatibleProvider(ModelProvider):
         self._client = client
         self.context_window = context_window
         self.extra_headers = dict(extra_headers or {})
+        self.max_retries = max(0, int(max_retries))
+        self.base_backoff_sec = max(0.0, float(base_backoff_sec))
+
+    @staticmethod
+    def _compute_retry_delay(attempt: int, base_backoff: float, headers: Any = None) -> float:
+        retry_after = None
+        if headers is not None and hasattr(headers, "get"):
+            raw = headers.get("retry-after") or headers.get("Retry-After")
+            if raw is not None:
+                try:
+                    retry_after = min(10.0, max(0.0, float(raw)))
+                except (TypeError, ValueError):
+                    retry_after = None
+        if retry_after is not None:
+            return retry_after
+        jitter = random.uniform(0.0, base_backoff * 0.25)
+        return min(8.0, (base_backoff * (2 ** attempt)) + jitter)
 
     def reload_api_key(self) -> Optional[str]:
         """Refreshes api_key cleanly from environment / Windows Credential Locker."""
@@ -180,106 +201,123 @@ class OpenAICompatibleProvider(ModelProvider):
 
         client = self._get_client()
         try:
-            async with client.stream("POST", url, headers=headers, json=payload) as response:
-                if response.status_code != 200:
-                    error_text = await response.aread()
-                    decoded = error_text.decode("utf-8", errors="replace")
-                    if response.status_code in (401, 403):
-                        raise ProviderAuthError(
-                            f"{self.display_name} authentication failed (HTTP {response.status_code}). Invalid API key.",
-                            provider=self.provider_id,
-                        )
-                    if response.status_code == 429:
-                        raise ProviderUnavailableError(
-                            f"{self.display_name} rate limit reached (HTTP 429).",
-                            provider=self.provider_id,
-                        )
-                    raise CaelusError(
-                        f"{self.display_name} returned HTTP {response.status_code}: {decoded}"
-                    )
-
-                tool_call_builders: Dict[int, Dict[str, str]] = {}
-                async for line in response.aiter_lines():
-                    line = line.strip()
-                    if not line or not line.startswith("data: "):
-                        continue
-                    data_str = line[6:]
-                    if data_str == "[DONE]":
-                        yield ChatChunk(finish_reason="stop")
-                        break
-                    try:
-                        chunk_json = json.loads(data_str)
-                        if "error" in chunk_json:
-                            err = chunk_json["error"]
-                            is_429 = False
-                            if isinstance(err, dict):
-                                code = err.get("code") or err.get("status")
-                                msg = str(err.get("message", ""))
-                                is_429 = code == 429 or str(code) == "429" or "429" in msg or "rate limit" in msg.lower()
-                            elif isinstance(err, str):
-                                is_429 = "429" in err or "rate limit" in err.lower()
-                            elif err == 429:
-                                is_429 = True
-                            if is_429:
-                                raise ProviderUnavailableError(
-                                    f"{self.display_name} rate limit reached mid-stream (HTTP 429): {err}",
-                                    provider=self.provider_id,
-                                )
-                            raise CaelusError(f"{self.display_name} mid-stream error: {err}")
-
-                        chunk_usage = chunk_json.get("usage") if isinstance(chunk_json.get("usage"), dict) else None
-                        chunk_model = chunk_json.get("model") if isinstance(chunk_json.get("model"), str) else None
-                        choices = chunk_json.get("choices") or []
-                        if not choices:
-                            if chunk_usage is not None:
-                                yield ChatChunk(usage=chunk_usage, model=chunk_model)
-                            continue
-                        choice = choices[0]
-                        delta = choice.get("delta", {}) if isinstance(choice, dict) else {}
-                        finish_reason = choice.get("finish_reason") if isinstance(choice, dict) else None
-
-                        text_delta = delta.get("content") or ""
-                        raw_tcs = delta.get("tool_calls") or []
-                        if raw_tcs:
-                            for idx_tc, raw_tc in enumerate(raw_tcs):
-                                idx = raw_tc.get("index", 0)
-                                if idx not in tool_call_builders:
-                                    tool_call_builders[idx] = {
-                                        "id": raw_tc.get("id") or "",
-                                        "name": "",
-                                        "arguments": "",
-                                    }
-                                elif raw_tc.get("id"):
-                                    tool_call_builders[idx]["id"] = raw_tc["id"]
-                                fn = raw_tc.get("function") or {}
-                                if fn.get("name"):
-                                    tool_call_builders[idx]["name"] = fn["name"]
-                                if fn.get("arguments"):
-                                    tool_call_builders[idx]["arguments"] += fn["arguments"]
-
-                                tc_delta = ToolCall(
-                                    id=tool_call_builders[idx]["id"],
-                                    name=tool_call_builders[idx]["name"],
-                                    arguments=tool_call_builders[idx]["arguments"],
-                                )
-                                yield ChatChunk(
-                                    text_delta=text_delta,
-                                    tool_call_delta=tc_delta,
-                                    finish_reason=finish_reason,
-                                    usage=chunk_usage if idx_tc == len(raw_tcs) - 1 else None,
-                                    model=chunk_model,
-                                )
-                                text_delta = ""
-                        else:
-                            yield ChatChunk(
-                                text_delta=text_delta,
-                                tool_call_delta=None,
-                                finish_reason=finish_reason,
-                                usage=chunk_usage,
-                                model=chunk_model,
+            for attempt in range(self.max_retries + 1):
+                should_retry = False
+                retry_delay = 0.0
+                async with client.stream("POST", url, headers=headers, json=payload) as response:
+                    if response.status_code != 200:
+                        error_text = await response.aread()
+                        decoded = error_text.decode("utf-8", errors="replace")
+                        if response.status_code in (401, 403):
+                            raise ProviderAuthError(
+                                f"{self.display_name} authentication failed (HTTP {response.status_code}). Invalid API key.",
+                                provider=self.provider_id,
                             )
-                    except json.JSONDecodeError:
-                        continue
+                        if response.status_code in (429, 502, 503, 504) and attempt < self.max_retries:
+                            should_retry = True
+                            retry_delay = self._compute_retry_delay(
+                                attempt, self.base_backoff_sec, getattr(response, "headers", None)
+                            )
+                        elif response.status_code == 429:
+                            raise ProviderUnavailableError(
+                                f"{self.display_name} rate limit reached (HTTP 429).",
+                                provider=self.provider_id,
+                            )
+                        elif response.status_code in (502, 503, 504):
+                            raise ProviderUnavailableError(
+                                f"{self.display_name} transient HTTP {response.status_code}: {decoded}",
+                                provider=self.provider_id,
+                            )
+                        else:
+                            raise CaelusError(
+                                f"{self.display_name} returned HTTP {response.status_code}: {decoded}"
+                            )
+                    if not should_retry:
+                        tool_call_builders: Dict[int, Dict[str, str]] = {}
+                        async for line in response.aiter_lines():
+                            line = line.strip()
+                            if not line or not line.startswith("data: "):
+                                continue
+                            data_str = line[6:]
+                            if data_str == "[DONE]":
+                                yield ChatChunk(finish_reason="stop")
+                                break
+                            try:
+                                chunk_json = json.loads(data_str)
+                                if "error" in chunk_json:
+                                    err = chunk_json["error"]
+                                    is_429 = False
+                                    if isinstance(err, dict):
+                                        code = err.get("code") or err.get("status")
+                                        msg = str(err.get("message", ""))
+                                        is_429 = code == 429 or str(code) == "429" or "429" in msg or "rate limit" in msg.lower()
+                                    elif isinstance(err, str):
+                                        is_429 = "429" in err or "rate limit" in err.lower()
+                                    elif err == 429:
+                                        is_429 = True
+                                    if is_429:
+                                        raise ProviderUnavailableError(
+                                            f"{self.display_name} rate limit reached mid-stream (HTTP 429): {err}",
+                                            provider=self.provider_id,
+                                        )
+                                    raise CaelusError(f"{self.display_name} mid-stream error: {err}")
+
+                                chunk_usage = chunk_json.get("usage") if isinstance(chunk_json.get("usage"), dict) else None
+                                chunk_model = chunk_json.get("model") if isinstance(chunk_json.get("model"), str) else None
+                                choices = chunk_json.get("choices") or []
+                                if not choices:
+                                    if chunk_usage is not None:
+                                        yield ChatChunk(usage=chunk_usage, model=chunk_model)
+                                    continue
+                                choice = choices[0]
+                                delta = choice.get("delta", {}) if isinstance(choice, dict) else {}
+                                finish_reason = choice.get("finish_reason") if isinstance(choice, dict) else None
+
+                                text_delta = delta.get("content") or ""
+                                raw_tcs = delta.get("tool_calls") or []
+                                if raw_tcs:
+                                    for idx_tc, raw_tc in enumerate(raw_tcs):
+                                        idx = raw_tc.get("index", 0)
+                                        if idx not in tool_call_builders:
+                                            tool_call_builders[idx] = {
+                                                "id": raw_tc.get("id") or "",
+                                                "name": "",
+                                                "arguments": "",
+                                            }
+                                        elif raw_tc.get("id"):
+                                            tool_call_builders[idx]["id"] = raw_tc["id"]
+                                        fn = raw_tc.get("function") or {}
+                                        if fn.get("name"):
+                                            tool_call_builders[idx]["name"] = fn["name"]
+                                        if fn.get("arguments"):
+                                            tool_call_builders[idx]["arguments"] += fn["arguments"]
+
+                                        tc_delta = ToolCall(
+                                            id=tool_call_builders[idx]["id"],
+                                            name=tool_call_builders[idx]["name"],
+                                            arguments=tool_call_builders[idx]["arguments"],
+                                        )
+                                        yield ChatChunk(
+                                            text_delta=text_delta,
+                                            tool_call_delta=tc_delta,
+                                            finish_reason=finish_reason,
+                                            usage=chunk_usage if idx_tc == len(raw_tcs) - 1 else None,
+                                            model=chunk_model,
+                                        )
+                                        text_delta = ""
+                                else:
+                                    yield ChatChunk(
+                                        text_delta=text_delta,
+                                        tool_call_delta=None,
+                                        finish_reason=finish_reason,
+                                        usage=chunk_usage,
+                                        model=chunk_model,
+                                    )
+                            except json.JSONDecodeError:
+                                continue
+                        break
+                if should_retry and retry_delay > 0:
+                    await asyncio.sleep(retry_delay)
         except (httpx.ConnectError, httpx.TransportError, httpx.ProtocolError, httpx.HTTPError) as e:
             if isinstance(e, httpx.ConnectError):
                 raise ProviderUnavailableError(
@@ -318,16 +356,31 @@ class OpenAICompatibleProvider(ModelProvider):
 
         client = self._get_client()
         try:
-            res = await client.post(url, headers=headers, json=payload)
-            if res.status_code != 200:
+            res = None
+            for attempt in range(self.max_retries + 1):
+                res = await client.post(url, headers=headers, json=payload)
+                if res.status_code == 200:
+                    break
                 if res.status_code in (401, 403):
                     raise ProviderAuthError(
                         f"{self.display_name} authentication failed (HTTP {res.status_code}).",
                         provider=self.provider_id,
                     )
+                if res.status_code in (429, 502, 503, 504) and attempt < self.max_retries:
+                    delay = self._compute_retry_delay(
+                        attempt, self.base_backoff_sec, getattr(res, "headers", None)
+                    )
+                    if delay > 0:
+                        await asyncio.sleep(delay)
+                    continue
                 if res.status_code == 429:
                     raise ProviderUnavailableError(
                         f"{self.display_name} rate limit reached (HTTP 429).",
+                        provider=self.provider_id,
+                    )
+                if res.status_code in (502, 503, 504):
+                    raise ProviderUnavailableError(
+                        f"{self.display_name} transient HTTP {res.status_code}: {res.text}",
                         provider=self.provider_id,
                     )
                 raise CaelusError(f"{self.display_name} error {res.status_code}: {res.text}")

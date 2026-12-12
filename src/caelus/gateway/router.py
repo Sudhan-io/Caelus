@@ -12,6 +12,7 @@ from caelus.protocols import (
     ContextWindowExceededError,
     CaelusError,
 )
+from caelus.gateway.cost_ledger import CostLedger
 from caelus.gateway.ollama_provider import (
     OllamaProvider,
     check_ollama_vision_capability,
@@ -22,7 +23,9 @@ from caelus.gateway.openai_compatible_provider import (
     get_cloud_provider_spec,
 )
 from caelus.gateway.openrouter_provider import OpenRouterProvider
+from caelus.gateway.resource_governor import ResourceGovernor
 from caelus.config import get_config
+from caelus.security.egress_dlp import CloudEgressDLP
 
 
 def build_cloud_provider_from_config(
@@ -89,6 +92,9 @@ class ModelGateway(ModelProvider):
         on_fallback: Optional[Callable[[str, Exception], None]] = None,
         ui_bridge: Optional[Any] = None,
         emit_notice: bool = True,
+        resource_governor: Optional[ResourceGovernor] = None,
+        egress_dlp: Optional[CloudEgressDLP] = None,
+        cost_ledger: Optional[CostLedger] = None,
     ):
         cfg = get_config()
         local_model = cfg.local_model
@@ -119,6 +125,9 @@ class ModelGateway(ModelProvider):
         self.on_fallback = on_fallback
         self.ui_bridge = ui_bridge
         self.emit_notice = emit_notice
+        self.resource_governor = resource_governor or ResourceGovernor()
+        self.egress_dlp = egress_dlp or CloudEgressDLP()
+        self.cost_ledger = cost_ledger
 
     def reload_cloud_provider(self, cfg: Any = None) -> OpenAICompatibleProvider:
         """Rebuilds the active cloud provider from updated config/keyring."""
@@ -133,13 +142,15 @@ class ModelGateway(ModelProvider):
         max_tokens: Optional[int] = None,
     ) -> AsyncIterator[ChatChunk]:
         """Streams chat completions adhering to the configured RoutingPolicy."""
+        cfg = get_config()
         async for chunk in self._stream_chat_with_policy(
             self.policy,
             messages,
             tools=tools,
             temperature=temperature,
             max_tokens=max_tokens,
-            allow_cloud_vision=bool(getattr(get_config(), "allow_cloud_vision", False)),
+            allow_cloud_vision=bool(getattr(cfg, "allow_cloud_vision", False)),
+            allow_cloud_vault=bool(getattr(cfg, "allow_cloud_vault", False)),
         ):
             yield chunk
 
@@ -161,6 +172,69 @@ class ModelGateway(ModelProvider):
                 kwargs["model_override"] = vision_model
         return kwargs
 
+    def _apply_cloud_dlp(
+        self,
+        messages: List[ChatMessage],
+        allow_cloud_vault: bool = False,
+    ) -> List[ChatMessage]:
+        dlp = getattr(self, "egress_dlp", None)
+        if dlp is None:
+            return messages
+        res = dlp.filter_messages(messages, allow_cloud_vault=allow_cloud_vault, strict_block=False)
+        if res.redacted_count > 0:
+            logger.info("CloudEgressDLP redacted %d private vault/memory segment(s).", res.redacted_count)
+        return res.sanitized_messages
+
+    def _record_usage(
+        self,
+        provider_id: str,
+        model: str,
+        usage: Optional[dict],
+    ) -> None:
+        ledger = getattr(self, "cost_ledger", None)
+        if ledger is None or not isinstance(usage, dict):
+            return
+        try:
+            p_tok = int(usage.get("prompt_tokens") or usage.get("input_tokens") or 0)
+            c_tok = int(usage.get("completion_tokens") or usage.get("output_tokens") or 0)
+            details = usage.get("prompt_tokens_details") or {}
+            cached = int(
+                usage.get("cached_tokens")
+                or (details.get("cached_tokens") if isinstance(details, dict) else 0)
+                or 0
+            )
+            if p_tok or c_tok:
+                ledger.record_usage(
+                    provider=provider_id,
+                    model=model,
+                    prompt_tokens=p_tok,
+                    completion_tokens=c_tok,
+                    cached_tokens=cached,
+                )
+        except Exception as exc:
+            logger.debug("CostLedger write failed: %s", exc)
+
+    async def _prepare_local_governor(self, local_kwargs: dict) -> None:
+        gov = getattr(self, "resource_governor", None)
+        if gov is None or not isinstance(self.ollama, OllamaProvider):
+            return
+        target_model = str(local_kwargs.get("model_override") or getattr(self.ollama, "model", "") or "")
+        if not target_model:
+            return
+        req_ctx = getattr(getattr(self.ollama, "inference_config", None), "num_ctx", None)
+        unload_fn = getattr(self.ollama, "unload_model", None)
+        try:
+            prep = await gov.prepare_local_inference(
+                requested_model=target_model,
+                ollama_url=getattr(self.ollama, "base_url", None),
+                unload_fn=unload_fn,
+                requested_num_ctx=req_ctx,
+            )
+            if prep.get("num_ctx_override") is not None:
+                local_kwargs["num_ctx_override"] = prep["num_ctx_override"]
+        except Exception as exc:
+            logger.debug("ResourceGovernor prep skipped: %s", exc)
+
     async def _stream_chat_with_policy(
         self,
         policy_override: Optional[RoutingPolicy],
@@ -172,6 +246,7 @@ class ModelGateway(ModelProvider):
         local_model_override: Optional[str] = None,
         fallback_model_override: Optional[str] = None,
         cloud_provider_override: Optional[str] = None,
+        allow_cloud_vault: bool = False,
     ) -> AsyncIterator[ChatChunk]:
         """Per-turn policy-isolated streaming without mutating shared self.policy."""
         effective_policy = policy_override or self.policy
@@ -191,26 +266,47 @@ class ModelGateway(ModelProvider):
                 raise CaelusError(
                     "Cloud vision upload blocked: explicit allow_cloud_vision consent is required before sending screenshots to OpenRouter."
                 )
-            async for chunk in cloud_prov.stream_chat(messages, tools, temperature, max_tokens):
+            safe_messages = self._apply_cloud_dlp(messages, allow_cloud_vault=allow_cloud_vault)
+            c_pid = str(getattr(cloud_prov, "provider_id", None) or "openrouter")
+            c_model = str(getattr(cloud_prov, "model", None) or "")
+            last_usage = None
+            async for chunk in cloud_prov.stream_chat(safe_messages, tools, temperature, max_tokens):
+                if chunk.usage:
+                    last_usage = chunk.usage
                 yield chunk
+            if last_usage:
+                self._record_usage(c_pid, c_model, last_usage)
             return
 
         local_kwargs = await self._resolve_local_vision_kwargs(has_images)
         if local_model_override and "model_override" not in local_kwargs and isinstance(self.ollama, OllamaProvider):
             local_kwargs["model_override"] = local_model_override
+        await self._prepare_local_governor(local_kwargs)
 
         if effective_policy == RoutingPolicy.LOCAL_ONLY:
+            l_model = str(local_kwargs.get("model_override") or getattr(self.ollama, "model", "") or "")
+            last_usage = None
             async for chunk in self.ollama.stream_chat(messages, tools, temperature, max_tokens, **local_kwargs):
+                if chunk.usage:
+                    last_usage = chunk.usage
                 yield chunk
+            if last_usage:
+                self._record_usage("ollama", l_model, last_usage)
             return
 
         # AUTO_FALLBACK mode: Attempt local first
         yielded_any = False
         try:
+            l_model = str(local_kwargs.get("model_override") or getattr(self.ollama, "model", "") or "")
+            last_usage = None
             async for chunk in self.ollama.stream_chat(messages, tools, temperature, max_tokens, **local_kwargs):
                 if chunk.text_delta or chunk.tool_call_delta or chunk.usage:
                     yielded_any = True
+                if chunk.usage:
+                    last_usage = chunk.usage
                 yield chunk
+            if last_usage:
+                self._record_usage("ollama", l_model, last_usage)
         except (ProviderUnavailableError, ContextWindowExceededError, CaelusError, Exception) as exc:
             if has_images and not allow_cloud_vision:
                 raise CaelusError(
@@ -242,8 +338,15 @@ class ModelGateway(ModelProvider):
                 text_delta=notice_text,
             )
 
-            async for chunk in cloud_prov.stream_chat(messages, tools, temperature, max_tokens):
+            safe_messages = self._apply_cloud_dlp(messages, allow_cloud_vault=allow_cloud_vault)
+            c_model = str(getattr(cloud_prov, "model", None) or "")
+            last_cloud_usage = None
+            async for chunk in cloud_prov.stream_chat(safe_messages, tools, temperature, max_tokens):
+                if chunk.usage:
+                    last_cloud_usage = chunk.usage
                 yield chunk
+            if last_cloud_usage:
+                self._record_usage(cloud_provider_id, c_model, last_cloud_usage)
 
     async def complete_chat(
         self,
@@ -253,13 +356,15 @@ class ModelGateway(ModelProvider):
         max_tokens: Optional[int] = None,
     ) -> ChatResponse:
         """Executes a full non-streaming turn with fallback."""
+        cfg = get_config()
         return await self._complete_chat_with_policy(
             self.policy,
             messages,
             tools=tools,
             temperature=temperature,
             max_tokens=max_tokens,
-            allow_cloud_vision=bool(getattr(get_config(), "allow_cloud_vision", False)),
+            allow_cloud_vision=bool(getattr(cfg, "allow_cloud_vision", False)),
+            allow_cloud_vault=bool(getattr(cfg, "allow_cloud_vault", False)),
         )
 
     async def _complete_chat_with_policy(
@@ -270,6 +375,7 @@ class ModelGateway(ModelProvider):
         temperature: float = 0.7,
         max_tokens: Optional[int] = None,
         allow_cloud_vision: bool = False,
+        allow_cloud_vault: bool = False,
     ) -> ChatResponse:
         effective_policy = policy_override or self.policy
         has_images = _messages_contain_image(messages)
@@ -278,18 +384,33 @@ class ModelGateway(ModelProvider):
                 raise CaelusError(
                     "Cloud vision upload blocked: explicit allow_cloud_vision consent is required."
                 )
-            return await self.openrouter.complete_chat(messages, tools, temperature, max_tokens)
+            safe_messages = self._apply_cloud_dlp(messages, allow_cloud_vault=allow_cloud_vault)
+            resp = await self.openrouter.complete_chat(safe_messages, tools, temperature, max_tokens)
+            c_pid = str(getattr(self.openrouter, "provider_id", None) or "openrouter")
+            c_model = str(getattr(self.openrouter, "model", None) or "")
+            self._record_usage(c_pid, c_model, getattr(resp, "usage", None))
+            return resp
         local_kwargs = await self._resolve_local_vision_kwargs(has_images)
+        await self._prepare_local_governor(local_kwargs)
         if effective_policy == RoutingPolicy.LOCAL_ONLY:
-            return await self.ollama.complete_chat(messages, tools, temperature, max_tokens, **local_kwargs)
+            resp = await self.ollama.complete_chat(messages, tools, temperature, max_tokens, **local_kwargs)
+            self._record_usage("ollama", str(local_kwargs.get("model_override") or getattr(self.ollama, "model", "")), getattr(resp, "usage", None))
+            return resp
         try:
-            return await self.ollama.complete_chat(messages, tools, temperature, max_tokens, **local_kwargs)
+            resp = await self.ollama.complete_chat(messages, tools, temperature, max_tokens, **local_kwargs)
+            self._record_usage("ollama", str(local_kwargs.get("model_override") or getattr(self.ollama, "model", "")), getattr(resp, "usage", None))
+            return resp
         except (ProviderUnavailableError, ContextWindowExceededError, CaelusError, Exception) as exc:
             if has_images and not allow_cloud_vision:
                 raise CaelusError(
                     f"Local vision inference failed ({exc}) and cloud vision fallback is blocked."
                 ) from exc
-            return await self.openrouter.complete_chat(messages, tools, temperature, max_tokens)
+            safe_messages = self._apply_cloud_dlp(messages, allow_cloud_vault=allow_cloud_vault)
+            resp = await self.openrouter.complete_chat(safe_messages, tools, temperature, max_tokens)
+            c_pid = str(getattr(self.openrouter, "provider_id", None) or "openrouter")
+            c_model = str(getattr(self.openrouter, "model", None) or "")
+            self._record_usage(c_pid, c_model, getattr(resp, "usage", None))
+            return resp
 
     async def aclose(self) -> None:
         """Closes both primary and fallback provider connection pools."""

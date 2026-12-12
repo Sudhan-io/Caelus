@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import inspect
+import json
 import logging
 import time
 import unittest.mock
@@ -250,8 +252,12 @@ class TaskExecutor:
         workspace_root: Optional[Path] = None,
         memory_store: Optional[Any] = None,
         embedding_engine: Optional[Any] = None,
+        storage: Optional[Any] = None,
+        default_max_retries: int = 0,
     ) -> None:
         self.firewall = firewall
+        self.storage = storage
+        self.default_max_retries = max(0, int(default_max_retries))
         self.approval_manager = approval_manager or getattr(firewall, "approval_manager", None)
         if approval_manager is not None and hasattr(firewall, "approval_manager"):
             firewall.approval_manager = approval_manager
@@ -358,6 +364,15 @@ class TaskExecutor:
             if asyncio.iscoroutine(res) or inspect.isawaitable(res):
                 await res
 
+    @staticmethod
+    def compute_step_idempotency_key(plan: TaskPlan, step: TaskStep) -> str:
+        """Computes a deterministic idempotency key for a plan step and its tool arguments."""
+        if step.idempotency_key:
+            return step.idempotency_key
+        canonical_args = json.dumps(step.arguments or {}, sort_keys=True, separators=(",", ":"))
+        raw = f"{plan.id}:{step.id}:{step.tool_name or ''}:{canonical_args}"
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
+
     async def execute_step_events(
         self,
         step: TaskStep,
@@ -376,85 +391,107 @@ class TaskExecutor:
             tool_name=step.tool_name,
         )
 
-        # 1. Execute tool if specified
+        # 1. Execute tool if specified (with idempotency skip & transient retry support)
         if step.tool_name:
-            try:
-                # Coordinate with approval manager for Tier 2/3 tools
-                if self.requires_approval(step.tool_name, step.arguments):
-                    step.status = TaskStatus.WAITING_APPROVAL
+            if not step.idempotency_key:
+                step.idempotency_key = self.compute_step_idempotency_key(plan, step)
+
+            # Check persisted idempotency ledger to avoid duplicate mutations on crash recovery
+            cached_idem = None
+            if self.storage is not None and hasattr(self.storage, "has_completed_idempotency_key"):
+                try:
+                    cached_idem = self.storage.has_completed_idempotency_key(step.idempotency_key)
+                except Exception as idem_err:
+                    logger.debug("Idempotency lookup skipped: %s", idem_err)
+
+            if cached_idem is not None:
+                step.result = str(cached_idem.get("result") or "")
+            else:
+                max_attempts = 1 + max(
+                    int(getattr(step, "max_retries", 0) or 0),
+                    int(getattr(self, "default_max_retries", 0) or 0),
+                )
+                last_exc: Optional[Exception] = None
+                for attempt in range(max_attempts):
+                    try:
+                        # Coordinate with approval manager for Tier 2/3 tools
+                        if self.requires_approval(step.tool_name, step.arguments):
+                            step.status = TaskStatus.WAITING_APPROVAL
+                            plan.updated_at = time.time()
+                            yield StepWaitingApprovalEvent(
+                                plan_id=plan.id,
+                                step_id=step.id,
+                                step_title=step.title,
+                                tool_name=step.tool_name,
+                                arguments=step.arguments,
+                            )
+
+                            # If firewall is a mock in unit tests that doesn't invoke approval manager, invoke it directly
+                            is_mock_firewall = isinstance(
+                                self.firewall,
+                                (unittest.mock.Mock, unittest.mock.MagicMock, unittest.mock.AsyncMock),
+                            ) or isinstance(
+                                getattr(self.firewall, "execute_tool", None),
+                                (unittest.mock.Mock, unittest.mock.AsyncMock),
+                            )
+                            if is_mock_firewall and self.approval_manager is not None:
+                                req = self.approval_manager.request_approval(
+                                    tool_name=step.tool_name,
+                                    arguments=step.arguments,
+                                    tier=PermissionTier.TIER_2_MUTATION,
+                                    reason=f"Step approval for {step.title}",
+                                )
+                                if inspect.isawaitable(req):
+                                    await req
+
+                            step.status = TaskStatus.IN_PROGRESS
+                            plan.updated_at = time.time()
+
+                        tool_output = await self.firewall.execute_tool(
+                            tool_name=step.tool_name,
+                            arguments=step.arguments,
+                            session_id=session_id,
+                            turn_id=step.id,
+                        )
+                        step.result = str(tool_output)
+                        last_exc = None
+                        break
+                    except PermissionDeniedError as pde:
+                        step.status = TaskStatus.FAILED
+                        step.error = f"Permission denied by firewall policy: {pde}"
+                        step.completed_at = time.time()
+                        plan.updated_at = time.time()
+                        yield StepFailedEvent(
+                            plan_id=plan.id,
+                            step_id=step.id,
+                            step_title=step.title,
+                            error=step.error,
+                        )
+                        return
+                    except Exception as exc:
+                        last_exc = exc
+                        if attempt + 1 < max_attempts:
+                            step.retry_count = int(getattr(step, "retry_count", 0) or 0) + 1
+                            await asyncio.sleep(min(1.0, 0.05 * (2 ** attempt)))
+                            continue
+
+                if last_exc is not None:
+                    if isinstance(last_exc, ToolExecutionError):
+                        step.error = f"Tool execution failed: {last_exc}"
+                    else:
+                        step.error = f"Unexpected execution error: {last_exc}"
+                    if max_attempts > 1:
+                        step.dead_letter_reason = f"Exhausted {max_attempts} attempt(s): {step.error}"
+                    step.status = TaskStatus.FAILED
+                    step.completed_at = time.time()
                     plan.updated_at = time.time()
-                    yield StepWaitingApprovalEvent(
+                    yield StepFailedEvent(
                         plan_id=plan.id,
                         step_id=step.id,
                         step_title=step.title,
-                        tool_name=step.tool_name,
-                        arguments=step.arguments,
+                        error=step.error,
                     )
-
-                    # If firewall is a mock in unit tests that doesn't invoke approval manager, invoke it directly
-                    is_mock_firewall = isinstance(
-                        self.firewall,
-                        (unittest.mock.Mock, unittest.mock.MagicMock, unittest.mock.AsyncMock),
-                    ) or isinstance(
-                        getattr(self.firewall, "execute_tool", None),
-                        (unittest.mock.Mock, unittest.mock.AsyncMock),
-                    )
-                    if is_mock_firewall and self.approval_manager is not None:
-                        req = self.approval_manager.request_approval(
-                            tool_name=step.tool_name,
-                            arguments=step.arguments,
-                            tier=PermissionTier.TIER_2_MUTATION,
-                            reason=f"Step approval for {step.title}",
-                        )
-                        if inspect.isawaitable(req):
-                            await req
-
-                    step.status = TaskStatus.IN_PROGRESS
-                    plan.updated_at = time.time()
-
-                tool_output = await self.firewall.execute_tool(
-                    tool_name=step.tool_name,
-                    arguments=step.arguments,
-                    session_id=session_id,
-                    turn_id=step.id,
-                )
-                step.result = str(tool_output)
-            except PermissionDeniedError as pde:
-                step.status = TaskStatus.FAILED
-                step.error = f"Permission denied by firewall policy: {pde}"
-                step.completed_at = time.time()
-                plan.updated_at = time.time()
-                yield StepFailedEvent(
-                    plan_id=plan.id,
-                    step_id=step.id,
-                    step_title=step.title,
-                    error=step.error,
-                )
-                return
-            except ToolExecutionError as tee:
-                step.status = TaskStatus.FAILED
-                step.error = f"Tool execution failed: {tee}"
-                step.completed_at = time.time()
-                plan.updated_at = time.time()
-                yield StepFailedEvent(
-                    plan_id=plan.id,
-                    step_id=step.id,
-                    step_title=step.title,
-                    error=step.error,
-                )
-                return
-            except Exception as exc:
-                step.status = TaskStatus.FAILED
-                step.error = f"Unexpected execution error: {exc}"
-                step.completed_at = time.time()
-                plan.updated_at = time.time()
-                yield StepFailedEvent(
-                    plan_id=plan.id,
-                    step_id=step.id,
-                    step_title=step.title,
-                    error=step.error,
-                )
-                return
+                    return
         else:
             step.result = f"Step '{step.title}' executed successfully (no tool required)."
 
@@ -483,6 +520,22 @@ class TaskExecutor:
         step.status = TaskStatus.COMPLETED
         step.completed_at = time.time()
         plan.updated_at = time.time()
+        if (
+            step.tool_name
+            and step.idempotency_key
+            and self.storage is not None
+            and hasattr(self.storage, "record_idempotency_completion")
+        ):
+            try:
+                self.storage.record_idempotency_completion(
+                    key=step.idempotency_key,
+                    plan_id=plan.id,
+                    step_id=step.id,
+                    tool_name=step.tool_name,
+                    result=step.result or "",
+                )
+            except Exception as idem_save_err:
+                logger.debug("Failed persisting step idempotency key: %s", idem_save_err)
         yield StepCompletedEvent(
             plan_id=plan.id,
             step_id=step.id,

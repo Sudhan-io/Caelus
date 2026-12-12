@@ -122,9 +122,40 @@ class TaskStorage:
                         result TEXT DEFAULT '',
                         error TEXT DEFAULT '',
                         verification_json TEXT,
+                        idempotency_key TEXT,
+                        retry_count INTEGER DEFAULT 0,
+                        max_retries INTEGER DEFAULT 0,
+                        dead_letter_reason TEXT,
                         started_at REAL,
                         completed_at REAL,
                         FOREIGN KEY (plan_id) REFERENCES tasks (id) ON DELETE CASCADE
+                    );
+                    """
+                )
+                cur.execute("PRAGMA table_info(task_steps);")
+                step_cols = {row["name"] for row in cur.fetchall()}
+                for col_name, col_def in (
+                    ("idempotency_key", "TEXT"),
+                    ("retry_count", "INTEGER DEFAULT 0"),
+                    ("max_retries", "INTEGER DEFAULT 0"),
+                    ("dead_letter_reason", "TEXT"),
+                ):
+                    if col_name not in step_cols:
+                        try:
+                            cur.execute(f"ALTER TABLE task_steps ADD COLUMN {col_name} {col_def};")
+                        except Exception:
+                            pass
+
+                cur.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS step_idempotency (
+                        idempotency_key TEXT PRIMARY KEY,
+                        plan_id TEXT NOT NULL,
+                        step_id TEXT NOT NULL,
+                        tool_name TEXT,
+                        status TEXT NOT NULL,
+                        result TEXT DEFAULT '',
+                        completed_at REAL NOT NULL
                     );
                     """
                 )
@@ -188,6 +219,7 @@ class TaskStorage:
             except Exception:
                 deps = []
 
+        row_keys = set(s_row.keys())
         return TaskStep(
             id=s_row["id"],
             title=s_row["title"],
@@ -199,6 +231,10 @@ class TaskStorage:
             result=s_row["result"] if s_row["result"] != "" else None,
             error=s_row["error"] if s_row["error"] != "" else None,
             verification=ver,
+            idempotency_key=s_row["idempotency_key"] if "idempotency_key" in row_keys else None,
+            retry_count=int(s_row["retry_count"] or 0) if "retry_count" in row_keys else 0,
+            max_retries=int(s_row["max_retries"] if s_row["max_retries"] is not None else 0) if "max_retries" in row_keys else 0,
+            dead_letter_reason=s_row["dead_letter_reason"] if "dead_letter_reason" in row_keys else None,
             started_at=s_row["started_at"],
             completed_at=s_row["completed_at"],
         )
@@ -326,8 +362,9 @@ class TaskStorage:
                         INSERT INTO task_steps (
                             id, plan_id, step_index, title, description, tool_name,
                             arguments_json, dependencies_json, status, result, error,
-                            verification_json, started_at, completed_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            verification_json, idempotency_key, retry_count, max_retries,
+                            dead_letter_reason, started_at, completed_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         ON CONFLICT(id) DO UPDATE SET
                             plan_id = excluded.plan_id,
                             step_index = excluded.step_index,
@@ -340,6 +377,10 @@ class TaskStorage:
                             result = excluded.result,
                             error = excluded.error,
                             verification_json = excluded.verification_json,
+                            idempotency_key = excluded.idempotency_key,
+                            retry_count = excluded.retry_count,
+                            max_retries = excluded.max_retries,
+                            dead_letter_reason = excluded.dead_letter_reason,
                             started_at = excluded.started_at,
                             completed_at = excluded.completed_at;
                         """,
@@ -356,6 +397,10 @@ class TaskStorage:
                             step.result if step.result is not None else "",
                             step.error if step.error is not None else "",
                             ver_json,
+                            step.idempotency_key,
+                            int(step.retry_count or 0),
+                            int(step.max_retries if step.max_retries is not None else 0),
+                            step.dead_letter_reason,
                             step.started_at,
                             step.completed_at,
                         ),
@@ -471,6 +516,10 @@ class TaskStorage:
                         result = ?,
                         error = ?,
                         verification_json = ?,
+                        idempotency_key = ?,
+                        retry_count = ?,
+                        max_retries = ?,
+                        dead_letter_reason = ?,
                         started_at = ?,
                         completed_at = ?
                     WHERE id = ?;
@@ -480,6 +529,10 @@ class TaskStorage:
                         step.result if step.result is not None else "",
                         step.error if step.error is not None else "",
                         ver_json,
+                        step.idempotency_key,
+                        int(step.retry_count or 0),
+                        int(step.max_retries if step.max_retries is not None else 0),
+                        step.dead_letter_reason,
                         step.started_at,
                         step.completed_at,
                         step.id,
@@ -657,6 +710,63 @@ class TaskStorage:
             recovered_plans.append(plan)
 
         return recovered_plans
+
+    def has_completed_idempotency_key(self, key: str) -> Optional[Dict[str, Any]]:
+        """Returns recorded completion metadata if an idempotency key already completed."""
+        if not key:
+            return None
+        with self._lock:
+            if self._conn is None:
+                return None
+            cur = self._conn.cursor()
+            try:
+                cur.execute(
+                    "SELECT idempotency_key, plan_id, step_id, tool_name, status, result, completed_at FROM step_idempotency WHERE idempotency_key = ?;",
+                    (key,),
+                )
+                row = cur.fetchone()
+                return dict(row) if row is not None else None
+            finally:
+                cur.close()
+
+    def record_idempotency_completion(
+        self,
+        key: str,
+        plan_id: str,
+        step_id: str,
+        tool_name: Optional[str],
+        result: str = "",
+    ) -> None:
+        """Persists a completed idempotency key so crash recovery never replays duplicate mutations."""
+        if not key:
+            return
+        with self._lock:
+            if self._conn is None:
+                raise RuntimeError("Database connection is closed.")
+            cur = self._conn.cursor()
+            try:
+                cur.execute("BEGIN IMMEDIATE;")
+                cur.execute(
+                    """
+                    INSERT INTO step_idempotency (
+                        idempotency_key, plan_id, step_id, tool_name, status, result, completed_at
+                    ) VALUES (?, ?, ?, ?, 'completed', ?, ?)
+                    ON CONFLICT(idempotency_key) DO UPDATE SET
+                        status = 'completed',
+                        result = excluded.result,
+                        completed_at = excluded.completed_at;
+                    """,
+                    (key, plan_id, step_id, tool_name, result or "", time.time()),
+                )
+                cur.execute("COMMIT;")
+            except Exception:
+                try:
+                    cur.execute("ROLLBACK;")
+                except Exception:
+                    pass
+                raise
+            finally:
+                cur.close()
 
     def close(self) -> None:
         """Closes the underlying SQLite connection."""
