@@ -7,6 +7,7 @@ import {
   OrbitaCharacter,
 } from "../../characters/CelestialCharacters";
 import { CompanionVisualState } from "../../companion/CompanionOrb";
+import { DashboardRoute } from "../Sidebar";
 
 interface OverviewPageProps {
   daemonConnected: boolean;
@@ -14,6 +15,7 @@ interface OverviewPageProps {
   gatewayPolicy: string;
   selectedFamily?: CharacterFamily;
   onSelectFamily?: (fam: CharacterFamily) => void;
+  onNavigate?: (route: DashboardRoute) => void;
   onNavigateToChat: () => void;
   onNavigateToObservatory: () => void;
   onNavigateToGuide?: () => void;
@@ -52,7 +54,9 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
   gatewayPolicy,
   selectedFamily,
   onSelectFamily,
+  onNavigate,
   onNavigateToChat,
+  onNavigateToObservatory,
   onNavigateToGuide,
 }) => {
   const [featuredCompanion, setFeaturedCompanion] = useState<CharacterFamily>(selectedFamily || "satura");
@@ -160,7 +164,11 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
 
         {/* Three Calm Architectural Cards */}
         <section className="noir-cards-grid">
-          <article className="noir-card">
+          <article
+            className="noir-card"
+            style={{ cursor: onNavigate ? "pointer" : "default" }}
+            onClick={() => onNavigate && onNavigate("models")}
+          >
             <span className="noir-card-index font-mono">01 · AI ENGINE</span>
             <h2 className="noir-card-title">
               {daemonConnected ? "Private Local" : "Standby"}
@@ -170,7 +178,11 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
             </p>
           </article>
 
-          <article className="noir-card">
+          <article
+            className="noir-card"
+            style={{ cursor: "pointer" }}
+            onClick={() => (onNavigate ? onNavigate("observatory") : onNavigateToObservatory())}
+          >
             <span className="noir-card-index font-mono">02 · PROTECTION</span>
             <h2 className="noir-card-title">Ask Before Acting</h2>
             <p className="noir-card-desc">
@@ -178,11 +190,15 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
             </p>
           </article>
 
-          <article className="noir-card">
-            <span className="noir-card-index font-mono">03 · VOICE &amp; SUMMON</span>
-            <h2 className="noir-card-title">Ctrl + Space</h2>
+          <article
+            className="noir-card"
+            style={{ cursor: onNavigate ? "pointer" : "default" }}
+            onClick={() => onNavigate && onNavigate("memory")}
+          >
+            <span className="noir-card-index font-mono">03 · KNOWLEDGE &amp; VOICE</span>
+            <h2 className="noir-card-title">Memory &amp; Ctrl+Space</h2>
             <p className="noir-card-desc">
-              Summon {activeProfile.name} anytime, or hold Ctrl+Shift+Space to speak.
+              Explore saved memories and Knowledge Graph, or hold Ctrl+Shift+Space to speak with {activeProfile.name}.
             </p>
           </article>
         </section>

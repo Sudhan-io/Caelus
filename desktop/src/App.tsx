@@ -1019,6 +1019,7 @@ export default function App() {
               gatewayPolicy={gatewayPolicy}
               selectedFamily={characterFamily}
               onSelectFamily={handleSelectFamily}
+              onNavigate={(route) => setActiveRoute(route)}
               onNavigateToChat={() => setActiveRoute("conversation")}
               onNavigateToObservatory={() => setActiveRoute("observatory")}
               onNavigateToGuide={() => setActiveRoute("guide")}

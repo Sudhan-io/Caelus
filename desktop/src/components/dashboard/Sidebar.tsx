@@ -34,19 +34,44 @@ interface RouteItem {
   icon: React.ReactNode;
 }
 
-const ROUTES: RouteItem[] = [
-  { id: "overview", label: "Home", icon: <IconOverview size={16} /> },
-  { id: "conversation", label: "Chat", icon: <IconTerminal size={16} /> },
-  { id: "agents", label: "Agents", icon: <IconSpark size={16} /> },
-  { id: "projects", label: "Workspace", icon: <IconProjects size={16} /> },
-  { id: "tasks", label: "Tasks", icon: <IconResearch size={16} /> },
-  { id: "vault", label: "Vault", icon: <IconOverview size={16} /> },
-  { id: "memory", label: "Memory", icon: <IconSpark size={16} /> },
-  { id: "research", label: "Research", icon: <IconResearch size={16} /> },
-  { id: "integrations", label: "Integrations", icon: <IconProjects size={16} /> },
-  { id: "models", label: "Models", icon: <IconModels size={16} /> },
-  { id: "observatory", label: "Security", icon: <IconObservatory size={16} /> },
-  { id: "settings", label: "Settings", icon: <IconSettings size={16} /> },
+interface RouteGroup {
+  title: string;
+  items: RouteItem[];
+}
+
+const ROUTE_GROUPS: RouteGroup[] = [
+  {
+    title: "Core",
+    items: [
+      { id: "overview", label: "Home", icon: <IconOverview size={16} /> },
+      { id: "conversation", label: "Chat", icon: <IconTerminal size={16} /> },
+      { id: "tasks", label: "Tasks", icon: <IconResearch size={16} /> },
+    ],
+  },
+  {
+    title: "Knowledge",
+    items: [
+      { id: "vault", label: "Vault", icon: <IconOverview size={16} /> },
+      { id: "memory", label: "Memory", icon: <IconSpark size={16} /> },
+      { id: "research", label: "Research", icon: <IconResearch size={16} /> },
+    ],
+  },
+  {
+    title: "Intelligence",
+    items: [
+      { id: "agents", label: "Agents", icon: <IconSpark size={16} /> },
+      { id: "models", label: "Models", icon: <IconModels size={16} /> },
+      { id: "integrations", label: "Automation", icon: <IconProjects size={16} /> },
+    ],
+  },
+  {
+    title: "System",
+    items: [
+      { id: "projects", label: "Workspace", icon: <IconProjects size={16} /> },
+      { id: "observatory", label: "Security", icon: <IconObservatory size={16} /> },
+      { id: "settings", label: "Settings", icon: <IconSettings size={16} /> },
+    ],
+  },
 ];
 
 interface SidebarProps {
@@ -67,7 +92,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   return (
     <aside className={`dashboard-sidebar ${collapsed ? "collapsed" : ""}`}>
       <div className="sidebar-header">
-        {!collapsed && <span className="sidebar-brand-sub">Navigation</span>}
+        {!collapsed && <span className="sidebar-brand-sub">CAELUS</span>}
         <button
           className="collapse-btn"
           onClick={onToggleCollapse}
@@ -77,17 +102,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </button>
       </div>
 
-      <nav className="sidebar-nav">
-        {ROUTES.map((item) => (
-          <button
-            key={item.id}
-            className={`nav-item-btn ${activeRoute === item.id ? "active" : ""}`}
-            onClick={() => onRouteChange(item.id)}
-            title={item.label}
-          >
-            <span className="nav-glyph">{item.icon}</span>
-            {!collapsed && <span className="nav-label">{item.label}</span>}
-          </button>
+      <nav className="sidebar-nav" style={{ overflowY: "auto" }}>
+        {ROUTE_GROUPS.map((group) => (
+          <div key={group.title} className="sidebar-group">
+            {!collapsed && <div className="sidebar-group-label">{group.title}</div>}
+            {group.items.map((item) => (
+              <button
+                key={item.id}
+                className={`nav-item-btn ${activeRoute === item.id ? "active" : ""}`}
+                onClick={() => onRouteChange(item.id)}
+                title={item.label}
+              >
+                <span className="nav-glyph">{item.icon}</span>
+                {!collapsed && <span className="nav-label">{item.label}</span>}
+              </button>
+            ))}
+          </div>
         ))}
       </nav>
 

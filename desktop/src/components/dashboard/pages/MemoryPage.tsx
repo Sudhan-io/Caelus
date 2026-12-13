@@ -1,25 +1,35 @@
+/**
+ * CAELUS — Memory, Knowledge Graph & Saved Workflows
+ */
+
 import React, { useEffect, useState } from "react";
+import { SaturaCharacter } from "../../characters/CelestialCharacters";
 import { IconRefresh, IconSpark } from "../../ui/Icons";
 
 interface MemoryItem {
   id: string;
   content: string;
   category?: string;
+  memory_type?: string;
   salience?: number;
   confidence?: number;
-  provenance?: string;
+  source?: string;
   created_at?: number;
 }
 
 interface KgNode {
   id: string;
   name?: string;
+  title?: string;
   entity_type?: string;
+  node_type?: string;
 }
 
 interface KgEdge {
   source?: string;
   target?: string;
+  source_id?: string;
+  target_id?: string;
   relation?: string;
 }
 
@@ -36,6 +46,8 @@ interface MemoryPageProps {
 }
 
 export const MemoryPage: React.FC<MemoryPageProps> = ({ daemonConnected }) => {
+  const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+  const [activeTab, setActiveTab] = useState<"memories" | "graph" | "workflows">("memories");
   const [query, setQuery] = useState("");
   const [memories, setMemories] = useState<MemoryItem[]>([]);
   const [kgQuery, setKgQuery] = useState("");
@@ -45,34 +57,44 @@ export const MemoryPage: React.FC<MemoryPageProps> = ({ daemonConnected }) => {
   const [skills, setSkills] = useState<ProceduralSkillItem[]>([]);
   const [busy, setBusy] = useState(false);
   const [statusMsg, setStatusMsg] = useState("");
+  const [errorMsg, setErrorMsg] = useState("");
 
   const searchMemories = async (q: string) => {
-    if (!daemonConnected) return;
+    if (!isTauri || !daemonConnected) return;
     setBusy(true);
+    setErrorMsg("");
     try {
       const { invoke } = await import("@tauri-apps/api/core");
       const res = await invoke<{ memories?: MemoryItem[] } | MemoryItem[]>("query_memory", {
         query: q,
-        limit: 30,
+        limit: 40,
       });
-      const list = Array.isArray(res) ? res : (res.memories || []);
-      setMemories(list);
+      setMemories(Array.isArray(res) ? res : res?.memories || []);
     } catch (e) {
-      setStatusMsg(`Memory query failed: ${String(e)}`);
+      setErrorMsg(`Could not search memories: ${String(e)}`);
     } finally {
       setBusy(false);
     }
   };
 
   const loadSubgraph = async () => {
-    if (!daemonConnected) return;
+    if (!isTauri || !daemonConnected) return;
     try {
       const { invoke } = await import("@tauri-apps/api/core");
       const res = await invoke<{ nodes?: KgNode[]; edges?: KgEdge[] }>("get_kg_subgraph", {
-        limit: 40,
+        limit: 50,
       });
-      setKgNodes(res.nodes || []);
-      setKgEdges(res.edges || []);
+      setKgNodes(res?.nodes || []);
+      setKgEdges(res?.edges || []);
+    } catch {}
+  };
+
+  const loadSkills = async () => {
+    if (!isTauri || !daemonConnected) return;
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      const res = await invoke<{ skills?: ProceduralSkillItem[] }>("list_procedural_skills", { limit: 30 });
+      setSkills(res?.skills || []);
     } catch {}
   };
 
@@ -84,34 +106,10 @@ export const MemoryPage: React.FC<MemoryPageProps> = ({ daemonConnected }) => {
     }
   }, [daemonConnected]);
 
-  const loadSkills = async () => {
-    if (!daemonConnected) return;
-    try {
-      const { invoke } = await import("@tauri-apps/api/core");
-      const res = await invoke<{ skills?: ProceduralSkillItem[] }>("list_procedural_skills", { limit: 30 });
-      setSkills(res.skills || []);
-    } catch {}
-  };
-
-  const handleReplaySkill = async (skillId: string) => {
-    if (!daemonConnected) return;
-    setBusy(true);
-    try {
-      const { invoke } = await import("@tauri-apps/api/core");
-      const res = await invoke<{ replayed_steps?: number }>("replay_procedural_skill", { skillId });
-      setStatusMsg(`Replayed procedural skill ${skillId} (${res.replayed_steps ?? 0} step(s)) via ExecutionFirewall.`);
-      await loadSkills();
-    } catch (e) {
-      setStatusMsg(`Skill replay blocked/failed: ${String(e)}`);
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const handleGraphSearch = async () => {
-    if (!daemonConnected || !kgQuery.trim()) return;
+    if (!isTauri || !daemonConnected || !kgQuery.trim()) return;
     setBusy(true);
-    setStatusMsg("");
+    setErrorMsg("");
     try {
       const { invoke } = await import("@tauri-apps/api/core");
       const res = await invoke<{
@@ -123,228 +121,334 @@ export const MemoryPage: React.FC<MemoryPageProps> = ({ daemonConnected }) => {
         maxHops: 2,
         limit: 12,
       });
-      if (res.entities) setKgNodes(res.entities);
-      if (res.edges) setKgEdges(res.edges);
-      const evList = (res.evidence || []).map((ev) =>
-        typeof ev === "string" ? ev : (ev.text || ev.content || JSON.stringify(ev))
-      );
+      if (res?.entities) setKgNodes(res.entities);
+      if (res?.edges) setKgEdges(res.edges);
+      const evList = (res?.evidence || []).map((ev) =>
+        typeof ev === "string" ? ev : ev.text || ev.content || ""
+      ).filter(Boolean);
       setKgEvidence(evList);
     } catch (e) {
-      setStatusMsg(`GraphRAG query failed: ${String(e)}`);
+      setErrorMsg(`Knowledge Graph query failed: ${String(e)}`);
     } finally {
       setBusy(false);
     }
   };
 
   const handleDeleteMemory = async (id: string) => {
-    if (!daemonConnected) return;
+    if (!isTauri || !daemonConnected) return;
+    setErrorMsg("");
     try {
       const { invoke } = await import("@tauri-apps/api/core");
-      await invoke("delete_memory", { memoryId: id });
+      await invoke("delete_memory", { recordId: id });
       setMemories((prev) => prev.filter((m) => m.id !== id));
-      setStatusMsg(`Deleted memory ${id} with cryptographic tombstone.`);
+      setStatusMsg("Memory permanently forgotten and recorded in deletion ledger.");
     } catch (e) {
-      setStatusMsg(`Delete failed: ${String(e)}`);
+      setErrorMsg(`Could not delete memory: ${String(e)}`);
     }
   };
 
   const handleConsolidate = async () => {
-    if (!daemonConnected) return;
+    if (!isTauri || !daemonConnected) return;
     setBusy(true);
-    setStatusMsg("Running autoDream consolidation...");
+    setErrorMsg("");
+    setStatusMsg("Organizing and merging duplicate memories...");
     try {
       const { invoke } = await import("@tauri-apps/api/core");
       const res = await invoke<Record<string, unknown>>("run_memory_consolidation");
-      setStatusMsg(`Consolidation complete: ${JSON.stringify(res)}`);
-      await loadSubgraph();
+      const merged = Number(res?.merged ?? res?.consolidated ?? 0);
+      const decayed = Number(res?.decayed ?? 0);
+      setStatusMsg(
+        `Memory cleanup finished (${merged} merged, ${decayed} expired entries tidied).`
+      );
+      await Promise.all([searchMemories(query), loadSubgraph()]);
     } catch (e) {
-      setStatusMsg(`Consolidation failed: ${String(e)}`);
+      setErrorMsg(`Consolidation failed: ${String(e)}`);
     } finally {
       setBusy(false);
     }
   };
 
   const handleExport = async () => {
-    if (!daemonConnected) return;
+    if (!isTauri || !daemonConnected) return;
+    setErrorMsg("");
     try {
       const { invoke } = await import("@tauri-apps/api/core");
-      const res = await invoke<{ path?: string; count?: number }>("export_memories");
-      setStatusMsg(`Exported ${res.count ?? memories.length} memories to ${res.path || "data directory"}.`);
+      const exported = await invoke<Record<string, unknown>>("export_memories");
+      const blob = new Blob([JSON.stringify(exported, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `caelus-memories-${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      setStatusMsg("Downloaded your memories export file.");
     } catch (e) {
-      setStatusMsg(`Export failed: ${String(e)}`);
+      setErrorMsg(`Export failed: ${String(e)}`);
+    }
+  };
+
+  const handleReplaySkill = async (skillId: string) => {
+    if (!isTauri || !daemonConnected) return;
+    setBusy(true);
+    setErrorMsg("");
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      const res = await invoke<{ replayed_steps?: number }>("replay_procedural_skill", { skillId });
+      setStatusMsg(
+        `Completed workflow replay (${res?.replayed_steps ?? 0} step${res?.replayed_steps === 1 ? "" : "s"} verified).`
+      );
+      await loadSkills();
+    } catch (e) {
+      setErrorMsg(`Workflow paused or blocked by security check: ${String(e)}`);
+    } finally {
+      setBusy(false);
     }
   };
 
   return (
     <div className="page-container">
-      <div className="page-header">
-        <div>
-          <h1 className="page-title">Continuum Memory &amp; Knowledge Graph</h1>
-          <p className="page-subtitle">
-            Inspect hybrid SQLite/FTS5/vector memories, traverse GraphRAG entities, and trigger autoDream consolidation.
-          </p>
+      <div className="page-header-block flex-between" style={{ gap: "16px", flexWrap: "wrap" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: "14px" }}>
+          <SaturaCharacter size={48} state={busy ? "THINKING" : "IDLE"} />
+          <div>
+            <h2 className="page-title">Memory &amp; Knowledge</h2>
+            <p className="page-subtitle">
+              What Caelus remembers about your preferences, connected concepts, and repeatable workflows — stored privately on your PC.
+            </p>
+          </div>
         </div>
-        <div style={{ display: "flex", gap: "8px" }}>
-          <button className="btn-secondary" onClick={handleExport} disabled={!daemonConnected || busy}>
-            Export JSON
+        <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+          <button className="noir-btn-secondary" onClick={() => void handleExport()} disabled={!daemonConnected || busy}>
+            Export Memories
           </button>
-          <button className="btn-primary" onClick={handleConsolidate} disabled={!daemonConnected || busy}>
-            <IconSpark size={14} /> Run Consolidation
+          <button className="noir-btn-primary" onClick={() => void handleConsolidate()} disabled={!daemonConnected || busy}>
+            <IconSpark size={14} /> Organize &amp; Deduplicate
           </button>
         </div>
       </div>
 
+      {/* Calm Overview KPIs */}
+      <div className="caelus-kpi-grid">
+        <div className="caelus-kpi-card">
+          <div className="caelus-kpi-label">Loaded Memories</div>
+          <div className="caelus-kpi-value">{memories.length}</div>
+        </div>
+        <div className="caelus-kpi-card">
+          <div className="caelus-kpi-label">Knowledge Entities</div>
+          <div className="caelus-kpi-value">{kgNodes.length}</div>
+        </div>
+        <div className="caelus-kpi-card">
+          <div className="caelus-kpi-label">Connected Links</div>
+          <div className="caelus-kpi-value">{kgEdges.length}</div>
+        </div>
+        <div className="caelus-kpi-card">
+          <div className="caelus-kpi-label">Learned Workflows</div>
+          <div className="caelus-kpi-value">{skills.length}</div>
+        </div>
+      </div>
+
       {statusMsg && (
-        <div className="glass-card" style={{ marginBottom: "14px", padding: "10px 14px", fontSize: "0.85rem" }}>
+        <div className="card-cockpit" style={{ marginBottom: "14px", padding: "10px 14px", borderColor: "rgba(16, 185, 129, 0.35)", fontSize: "13px" }}>
           {statusMsg}
         </div>
       )}
+      {errorMsg && (
+        <div className="card-cockpit" style={{ marginBottom: "14px", padding: "10px 14px", borderColor: "rgba(244, 63, 94, 0.4)", fontSize: "13px" }}>
+          {errorMsg}
+        </div>
+      )}
 
-      <div style={{ display: "grid", gridTemplateColumns: "1.2fr 1fr", gap: "16px" }}>
-        <div className="glass-card" style={{ padding: "16px" }}>
-          <div style={{ display: "flex", gap: "8px", marginBottom: "12px" }}>
+      {/* Clean Tab Strip */}
+      <div style={{ marginBottom: "14px" }}>
+        <div className="caelus-tab-strip" role="tablist">
+          <button
+            className={`caelus-tab-btn ${activeTab === "memories" ? "active" : ""}`}
+            onClick={() => setActiveTab("memories")}
+          >
+            Saved Memories ({memories.length})
+          </button>
+          <button
+            className={`caelus-tab-btn ${activeTab === "graph" ? "active" : ""}`}
+            onClick={() => setActiveTab("graph")}
+          >
+            Knowledge Graph ({kgNodes.length})
+          </button>
+          <button
+            className={`caelus-tab-btn ${activeTab === "workflows" ? "active" : ""}`}
+            onClick={() => setActiveTab("workflows")}
+          >
+            Saved Workflows ({skills.length})
+          </button>
+        </div>
+      </div>
+
+      {activeTab === "memories" && (
+        <div className="card-cockpit" style={{ padding: "16px" }}>
+          <div style={{ display: "flex", gap: "8px", marginBottom: "14px" }}>
             <input
               type="text"
-              className="settings-input"
-              placeholder="Search persistent memories (FTS5 + semantic)..."
+              className="onboarding-input"
+              placeholder="Search facts, preferences, and past learnings..."
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               onKeyDown={(e) => e.key === "Enter" && void searchMemories(query)}
               style={{ flex: 1 }}
             />
-            <button className="btn-secondary" onClick={() => void searchMemories(query)} disabled={!daemonConnected || busy}>
+            <button className="noir-btn-secondary" onClick={() => void searchMemories(query)} disabled={!daemonConnected || busy}>
               <IconRefresh size={14} /> Search
             </button>
           </div>
 
-          <div style={{ display: "flex", flexDirection: "column", gap: "8px", maxHeight: "460px", overflowY: "auto" }}>
+          <div style={{ display: "flex", flexDirection: "column", gap: "8px", maxHeight: "480px", overflowY: "auto" }}>
             {memories.length === 0 ? (
-              <div style={{ opacity: 0.7, fontSize: "0.85rem" }}>
-                {daemonConnected ? "No matching memories found." : "Connect daemon to inspect Continuum Memory."}
+              <div className="caelus-empty-state">
+                {daemonConnected
+                  ? "No matching memories found yet. As you chat or sync your Obsidian vault, important facts appear here."
+                  : "Start or connect the Caelus background service to inspect your private memory."}
               </div>
             ) : (
               memories.map((m) => (
-                <div
-                  key={m.id}
-                  style={{
-                    border: "1px solid rgba(255,255,255,0.08)",
-                    borderRadius: "10px",
-                    padding: "10px 12px",
-                    display: "flex",
-                    justifyContent: "space-between",
-                    gap: "10px",
-                  }}
-                >
+                <div key={m.id} className="caelus-list-row">
                   <div style={{ flex: 1 }}>
-                    <div style={{ fontSize: "0.88rem", lineHeight: 1.4 }}>{m.content}</div>
-                    <div style={{ fontSize: "0.75rem", opacity: 0.65, marginTop: "4px" }}>
-                      {m.category || "fact"} · salience {(m.salience ?? 0.5).toFixed(2)} · conf {(m.confidence ?? 0.8).toFixed(2)}
+                    <div style={{ fontSize: "13.5px", lineHeight: 1.45, color: "var(--text-primary)" }}>{m.content}</div>
+                    <div style={{ display: "flex", gap: "10px", marginTop: "6px", fontSize: "11.5px", color: "var(--text-muted)" }}>
+                      <span className="card-badge" style={{ margin: 0 }}>{(m.memory_type || m.category || "fact").toUpperCase()}</span>
+                      <span>Confidence: {Math.round((m.confidence ?? 0.9) * 100)}%</span>
+                      <span>Importance: {Math.round((m.salience ?? 0.5) * 100)}%</span>
                     </div>
                   </div>
                   <button
-                    className="btn-secondary"
-                    title="Delete memory (cryptographic tombstone)"
+                    className="noir-btn-secondary"
+                    title="Forget this memory permanently"
                     onClick={() => void handleDeleteMemory(m.id)}
                   >
-                    Delete
+                    Forget
                   </button>
                 </div>
               ))
             )}
           </div>
         </div>
+      )}
 
-        <div className="glass-card" style={{ padding: "16px" }}>
-          <div style={{ display: "flex", gap: "8px", marginBottom: "12px" }}>
+      {activeTab === "graph" && (
+        <div className="card-cockpit" style={{ padding: "16px" }}>
+          <div style={{ display: "flex", gap: "8px", marginBottom: "14px" }}>
             <input
               type="text"
-              className="settings-input"
-              placeholder="Query GraphRAG (2-hop entity traversal)..."
+              className="onboarding-input"
+              placeholder="Ask how topics or notes connect (multi-hop Knowledge Graph search)..."
               value={kgQuery}
               onChange={(e) => setKgQuery(e.target.value)}
               onKeyDown={(e) => e.key === "Enter" && void handleGraphSearch()}
               style={{ flex: 1 }}
             />
-            <button className="btn-secondary" onClick={() => void handleGraphSearch()} disabled={!daemonConnected || busy}>
-              Traverse
+            <button className="noir-btn-primary" onClick={() => void handleGraphSearch()} disabled={!daemonConnected || busy}>
+              Explore Connections
+            </button>
+            <button className="noir-btn-secondary" onClick={() => void loadSubgraph()} disabled={!daemonConnected || busy}>
+              Reset
             </button>
           </div>
 
-          <div style={{ fontSize: "0.8rem", opacity: 0.75, marginBottom: "8px" }}>
-            Entities ({kgNodes.length}) · Relations ({kgEdges.length})
-          </div>
-          <div style={{ display: "flex", flexWrap: "wrap", gap: "6px", marginBottom: "12px" }}>
-            {kgNodes.slice(0, 20).map((n) => (
-              <span key={n.id} className="badge" style={{ fontSize: "0.75rem" }}>
-                {n.name || n.id}
-              </span>
-            ))}
+          {kgEvidence.length > 0 && (
+            <div style={{ marginBottom: "16px" }}>
+              <div className="card-badge" style={{ marginBottom: "8px" }}>GROUNDED EVIDENCE</div>
+              <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+                {kgEvidence.map((ev, idx) => (
+                  <div key={idx} className="caelus-list-row" style={{ fontSize: "13px" }}>
+                    {ev}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div style={{ marginBottom: "14px" }}>
+            <div className="card-badge" style={{ marginBottom: "8px" }}>CONCEPTS ({kgNodes.length})</div>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
+              {kgNodes.slice(0, 30).map((n) => (
+                <button
+                  key={n.id}
+                  className="caelus-chip"
+                  onClick={() => {
+                    const label = n.title || n.name || n.id;
+                    setKgQuery(label);
+                  }}
+                >
+                  {n.title || n.name || n.id}
+                </button>
+              ))}
+              {kgNodes.length === 0 && (
+                <span style={{ fontSize: "13px", color: "var(--text-muted)" }}>
+                  Connect your Obsidian Vault or run consolidation to populate concepts.
+                </span>
+              )}
+            </div>
           </div>
 
-          {kgEvidence.length > 0 && (
-            <div style={{ display: "flex", flexDirection: "column", gap: "6px", marginBottom: "10px" }}>
-              <strong style={{ fontSize: "0.8rem" }}>GraphRAG Evidence</strong>
-              {kgEvidence.map((ev, idx) => (
-                <div key={idx} style={{ fontSize: "0.8rem", opacity: 0.88, padding: "6px 8px", background: "rgba(255,255,255,0.04)", borderRadius: "8px" }}>
-                  {ev}
+          <div>
+            <div className="card-badge" style={{ marginBottom: "8px" }}>RELATIONSHIPS ({kgEdges.length})</div>
+            <div style={{ display: "flex", flexDirection: "column", gap: "6px", maxHeight: "260px", overflowY: "auto" }}>
+              {kgEdges.slice(0, 30).map((e, i) => (
+                <div key={i} className="caelus-list-row" style={{ fontSize: "12.5px", padding: "8px 12px" }}>
+                  <span>
+                    <strong>{e.source || e.source_id}</strong>
+                    <span style={{ margin: "0 8px", color: "var(--accent-cyan)" }}>— {e.relation || "relates to"} →</span>
+                    <strong>{e.target || e.target_id}</strong>
+                  </span>
                 </div>
               ))}
             </div>
-          )}
-
-          <div style={{ maxHeight: "220px", overflowY: "auto", fontSize: "0.78rem", opacity: 0.8 }}>
-            {kgEdges.slice(0, 25).map((e, i) => (
-              <div key={i} style={{ padding: "3px 0" }}>
-                {e.source} —[{e.relation || "related_to"}]→ {e.target}
-              </div>
-            ))}
           </div>
         </div>
-      </div>
+      )}
 
-      <div className="glass-card" style={{ padding: "16px", marginTop: "16px" }}>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "10px" }}>
-          <h3 style={{ margin: 0, fontSize: "0.95rem" }}>Induced Procedural Skills ({skills.length})</h3>
-          <button className="btn-secondary" onClick={() => void loadSkills()} disabled={!daemonConnected || busy}>
-            <IconRefresh size={13} /> Refresh
-          </button>
-        </div>
-        <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
-          {skills.length === 0 ? (
-            <div style={{ fontSize: "0.83rem", opacity: 0.7 }}>
-              No induced procedural skills yet. Successful multi-step task plans are automatically captured here.
+      {activeTab === "workflows" && (
+        <div className="card-cockpit" style={{ padding: "16px" }}>
+          <div className="flex-between" style={{ marginBottom: "12px" }}>
+            <div style={{ fontSize: "13px", color: "var(--text-secondary)" }}>
+              Completed multi-step plans are saved here as reusable workflows. Replaying a workflow always respects your security approvals.
             </div>
-          ) : (
-            skills.map((sk) => (
-              <div
-                key={sk.id}
-                style={{
-                  display: "flex",
-                  justifyContent: "space-between",
-                  alignItems: "center",
-                  padding: "8px 12px",
-                  borderRadius: "8px",
-                  border: "1px solid rgba(255,255,255,0.08)",
-                }}
-              >
-                <div>
-                  <div style={{ fontSize: "0.86rem", fontWeight: 500 }}>{sk.trigger_pattern}</div>
-                  <div style={{ fontSize: "0.75rem", opacity: 0.7 }}>
-                    {sk.steps.length} step(s) · {sk.success_count} run(s) · {sk.verified ? "Verified" : "Unverified"}
-                  </div>
-                </div>
-                <button
-                  className="btn-secondary"
-                  onClick={() => void handleReplaySkill(sk.id)}
-                  disabled={!daemonConnected || busy}
-                >
-                  Replay (Firewall-Gated)
-                </button>
+            <button className="noir-btn-secondary" onClick={() => void loadSkills()} disabled={!daemonConnected || busy}>
+              <IconRefresh size={13} /> Refresh
+            </button>
+          </div>
+
+          <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+            {skills.length === 0 ? (
+              <div className="caelus-empty-state">
+                No learned workflows yet. Run a multi-step plan in <strong>Tasks</strong> and Caelus will save repeatable steps here automatically.
               </div>
-            ))
-          )}
+            ) : (
+              skills.map((sk) => (
+                <div key={sk.id} className="caelus-list-row">
+                  <div style={{ flex: 1 }}>
+                    <div style={{ fontSize: "14px", fontWeight: 600, marginBottom: "4px" }}>{sk.trigger_pattern}</div>
+                    <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center" }}>
+                      {sk.steps.map((st, idx) => (
+                        <span key={idx} className="caelus-chip" style={{ cursor: "default" }}>
+                          {idx + 1}. {st.tool_name || st.title || "step"}
+                        </span>
+                      ))}
+                      <span style={{ fontSize: "11.5px", color: "var(--text-muted)", marginLeft: "4px" }}>
+                        · Run {sk.success_count} time{sk.success_count === 1 ? "" : "s"}
+                      </span>
+                    </div>
+                  </div>
+                  <button
+                    className="noir-btn-primary"
+                    onClick={() => void handleReplaySkill(sk.id)}
+                    disabled={!daemonConnected || busy}
+                  >
+                    Replay Safely
+                  </button>
+                </div>
+              ))
+            )}
+          </div>
         </div>
-      </div>
+      )}
     </div>
   );
 };

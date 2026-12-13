@@ -32,6 +32,8 @@ interface TaskStepRecord {
 interface TaskPlanRecord {
   id: string;
   objective: string;
+  parent_plan_id?: string | null;
+  replan_count?: number;
   status: string;
   approved: boolean;
   steps: TaskStepRecord[];
@@ -107,10 +109,14 @@ export const TasksPage: React.FC = () => {
   const selectedPlan = plans.find((p) => p.id === selectedPlanId) || plans[0] || null;
   const steps = selectedPlan?.steps || [];
 
-  const normStatus = (raw: string): "COMPLETED" | "RUNNING" | "PENDING" | "FAILED" => {
+  const normStatus = (
+    raw: string
+  ): "COMPLETED" | "RUNNING" | "PENDING" | "FAILED" | "INTERRUPTED" | "DEAD_LETTER" => {
     const s = (raw || "").toUpperCase();
     if (s === "COMPLETED") return "COMPLETED";
     if (s === "RUNNING" || s === "IN_PROGRESS" || s === "ACTIVE") return "RUNNING";
+    if (s === "DEAD_LETTER") return "DEAD_LETTER";
+    if (s === "INTERRUPTED") return "INTERRUPTED";
     if (s === "FAILED" || s === "CANCELLED" || s === "SKIPPED") return "FAILED";
     return "PENDING";
   };
@@ -264,8 +270,18 @@ export const TasksPage: React.FC = () => {
         <div className="tasks-layout-grid">
           <div className="card-cockpit dag-view-card">
             <div className="card-header flex-between">
-              <div className="flex-center-gap">
+              <div className="flex-center-gap" style={{ flexWrap: "wrap" }}>
                 <span className="card-badge font-mono">{selectedPlan.id.slice(0, 12)}</span>
+                {selectedPlan.parent_plan_id && (
+                  <span className="card-badge font-mono" style={{ borderColor: "rgba(56, 189, 248, 0.35)" }}>
+                    SUB-PLAN · {selectedPlan.parent_plan_id.slice(0, 8)}
+                  </span>
+                )}
+                {(selectedPlan.replan_count ?? 0) > 0 && (
+                  <span className="card-badge font-mono" style={{ borderColor: "rgba(16, 185, 129, 0.35)" }}>
+                    AUTO-RECOVERED ×{selectedPlan.replan_count}
+                  </span>
+                )}
                 <span className={`status-pill ${normStatus(selectedPlan.status) === "FAILED" ? "offline" : "online"}`}>
                   {selectedPlan.approved ? "Approved" : "Awaiting approval"} · {selectedPlan.status.toUpperCase()}
                 </span>

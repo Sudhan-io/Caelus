@@ -1,4 +1,9 @@
+/**
+ * CAELUS — Proactive Automation & External Tool Connections (MCP)
+ */
+
 import React, { useEffect, useState } from "react";
+import { ThenaCharacter } from "../../characters/CelestialCharacters";
 import { IconRefresh, IconSpark } from "../../ui/Icons";
 
 interface ProactiveRule {
@@ -40,7 +45,17 @@ interface IntegrationsPageProps {
   daemonConnected: boolean;
 }
 
+const AUTONOMY_LABELS: Record<number, { short: string; desc: string }> = {
+  1: { short: "Observe Silently", desc: "Log events without interrupting you" },
+  2: { short: "Notify Me", desc: "Show a helpful suggestion notification" },
+  3: { short: "Prepare Action", desc: "Draft an action and wait for approval" },
+  4: { short: "Ask Permission", desc: "Prompt you before running anything" },
+  5: { short: "Auto-Run (Safe)", desc: "Runs automatically only for read-only rules" },
+};
+
 export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({ daemonConnected }) => {
+  const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+  const [activeTab, setActiveTab] = useState<"proactive" | "mcp">("proactive");
   const [rules, setRules] = useState<ProactiveRule[]>([]);
   const [notifications, setNotifications] = useState<ProactiveNotification[]>([]);
   const [servers, setServers] = useState<McpServerInfo[]>([]);
@@ -54,9 +69,10 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({ daemonConnec
   const [mcpCommand, setMcpCommand] = useState("");
   const [mcpArgs, setMcpArgs] = useState("");
   const [statusMsg, setStatusMsg] = useState("");
+  const [errorMsg, setErrorMsg] = useState("");
 
   const refreshAll = async () => {
-    if (!daemonConnected) return;
+    if (!isTauri || !daemonConnected) return;
     try {
       const { invoke } = await import("@tauri-apps/api/core");
       const [rRes, nRes, sRes, tRes] = await Promise.all([
@@ -65,12 +81,12 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({ daemonConnec
         invoke<{ servers?: McpServerInfo[] }>("list_mcp_servers"),
         invoke<{ tools?: McpToolInfo[] }>("list_mcp_tools"),
       ]);
-      setRules(rRes.rules || []);
-      setNotifications(nRes.notifications || []);
-      setServers(sRes.servers || []);
-      setMcpTools(tRes.tools || []);
+      setRules(rRes?.rules || []);
+      setNotifications(nRes?.notifications || []);
+      setServers(sRes?.servers || []);
+      setMcpTools(tRes?.tools || []);
     } catch (e) {
-      setStatusMsg(`Refresh error: ${String(e)}`);
+      setErrorMsg(`Refresh error: ${String(e)}`);
     }
   };
 
@@ -80,31 +96,45 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({ daemonConnec
     }
   }, [daemonConnected]);
 
-  const handleCreateRule = async () => {
-    if (!daemonConnected || !ruleName.trim()) return;
+  const handleCreateRule = async (preset?: { name: string; triggerType: string; level: number }) => {
+    const finalName = (preset?.name ?? ruleName).trim();
+    const finalTrigger = preset?.triggerType ?? triggerType;
+    const finalLevel = preset?.level ?? autonomyLevel;
+    if (!isTauri || !daemonConnected || !finalName) return;
+    setErrorMsg("");
     try {
       const { invoke } = await import("@tauri-apps/api/core");
       await invoke("create_proactive_rule", {
         payload: {
-          name: ruleName.trim(),
-          trigger_type: triggerType,
-          trigger_spec: triggerType === "interval" ? { interval_seconds: 300 } : {},
+          name: finalName,
+          trigger_type: finalTrigger,
+          trigger_spec:
+            finalTrigger === "interval"
+              ? { interval_seconds: 300 }
+              : finalTrigger === "event"
+              ? { topic: "obsidian.note_changed" }
+              : { lead_seconds: 3600 },
           action_type: "notify",
-          action_spec: { title: ruleName.trim(), body: "Triggered from Proactive Automation." },
-          autonomy_level: autonomyLevel,
+          action_spec: {
+            title: finalName,
+            body: `Triggered automatically under '${AUTONOMY_LABELS[finalLevel]?.short || "Notify Me"}' policy.`,
+          },
+          autonomy_level: finalLevel,
           permission_tier: 1,
-          user_signed: autonomyLevel === 5,
+          user_signed: finalLevel === 5,
           enabled: true,
         },
       });
-      setRuleName("");
+      if (!preset) setRuleName("");
+      setStatusMsg(`Added proactive rule "${finalName}".`);
       await refreshAll();
     } catch (e) {
-      setStatusMsg(`Create rule failed: ${String(e)}`);
+      setErrorMsg(`Could not add rule: ${String(e)}`);
     }
   };
 
   const handleToggleRule = async (rule: ProactiveRule) => {
+    if (!isTauri) return;
     try {
       const { invoke } = await import("@tauri-apps/api/core");
       await invoke("toggle_proactive_rule", { ruleId: rule.id, enabled: !rule.enabled });
@@ -113,25 +143,36 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({ daemonConnec
   };
 
   const handleDeleteRule = async (ruleId: string) => {
+    if (!isTauri) return;
     try {
       const { invoke } = await import("@tauri-apps/api/core");
       await invoke("delete_proactive_rule", { ruleId });
+      setStatusMsg("Removed automation rule.");
       await refreshAll();
     } catch {}
   };
 
   const handleTick = async () => {
+    if (!isTauri) return;
+    setErrorMsg("");
     try {
       const { invoke } = await import("@tauri-apps/api/core");
-      const res = await invoke<Record<string, unknown>>("trigger_proactive_tick", { force: true });
-      setStatusMsg(`Proactive tick result: ${JSON.stringify(res)}`);
+      const res = await invoke<{ evaluated?: number; yielded?: boolean; reason?: string }>("trigger_proactive_tick", {
+        force: true,
+      });
+      setStatusMsg(
+        res?.yielded
+          ? `Paused automatically because ${res.reason || "system is busy"}.`
+          : `Checked active rules (${res?.evaluated ?? 0} evaluated).`
+      );
       await refreshAll();
     } catch (e) {
-      setStatusMsg(`Tick failed: ${String(e)}`);
+      setErrorMsg(`Check failed: ${String(e)}`);
     }
   };
 
   const handleAckNotif = async (id: string) => {
+    if (!isTauri) return;
     try {
       const { invoke } = await import("@tauri-apps/api/core");
       await invoke("ack_proactive_notification", { notificationId: id, status: "read" });
@@ -140,7 +181,8 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({ daemonConnec
   };
 
   const handleConnectMcp = async () => {
-    if (!daemonConnected || !mcpName.trim() || !mcpCommand.trim()) return;
+    if (!isTauri || !daemonConnected || !mcpName.trim() || !mcpCommand.trim()) return;
+    setErrorMsg("");
     try {
       const { invoke } = await import("@tauri-apps/api/core");
       await invoke("connect_mcp_server", {
@@ -155,211 +197,269 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({ daemonConnec
       setMcpName("");
       setMcpCommand("");
       setMcpArgs("");
-      setStatusMsg("Connected MCP server in Profile A sandbox.");
+      setStatusMsg("Connected tool server inside a restricted Windows sandbox.");
       await refreshAll();
     } catch (e) {
-      setStatusMsg(`MCP connect failed: ${String(e)}`);
+      setErrorMsg(`Could not connect tool server: ${String(e)}`);
     }
   };
 
   const handleDisconnectMcp = async (name: string) => {
+    if (!isTauri) return;
     try {
       const { invoke } = await import("@tauri-apps/api/core");
       await invoke("disconnect_mcp_server", { name });
+      setStatusMsg(`Disconnected "${name}".`);
       await refreshAll();
     } catch {}
   };
 
+  const unreadCount = notifications.filter((n) => n.status !== "read").length;
+
   return (
     <div className="page-container">
-      <div className="page-header">
-        <div>
-          <h1 className="page-title">Integrations, MCP Host &amp; Proactive Rules</h1>
-          <p className="page-subtitle">
-            Manage 5-level proactive triggers and Profile A sandboxed stdio MCP servers behind ExecutionFirewall.
-          </p>
+      <div className="page-header-block flex-between" style={{ gap: "16px", flexWrap: "wrap" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: "14px" }}>
+          <ThenaCharacter size={48} state="IDLE" />
+          <div>
+            <h2 className="page-title">Automation &amp; External Tools</h2>
+            <p className="page-subtitle">
+              Configure helpful background reminders and connect sandboxed external tools (MCP) with clear permission limits.
+            </p>
+          </div>
         </div>
         <div style={{ display: "flex", gap: "8px" }}>
-          <button className="btn-secondary" onClick={() => void refreshAll()} disabled={!daemonConnected}>
+          <button className="noir-btn-secondary" onClick={() => void refreshAll()} disabled={!daemonConnected}>
             <IconRefresh size={14} /> Refresh
           </button>
-          <button className="btn-primary" onClick={() => void handleTick()} disabled={!daemonConnected}>
-            <IconSpark size={14} /> Run Proactive Tick
+          <button className="noir-btn-primary" onClick={() => void handleTick()} disabled={!daemonConnected}>
+            <IconSpark size={14} /> Check Rules Now
           </button>
         </div>
       </div>
 
       {statusMsg && (
-        <div className="glass-card" style={{ marginBottom: "14px", padding: "10px 14px", fontSize: "0.84rem" }}>
+        <div className="card-cockpit" style={{ marginBottom: "14px", padding: "10px 14px", borderColor: "rgba(16, 185, 129, 0.35)", fontSize: "13px" }}>
           {statusMsg}
         </div>
       )}
-
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "16px" }}>
-        <div className="glass-card" style={{ padding: "16px" }}>
-          <h3 style={{ marginTop: 0, fontSize: "0.95rem" }}>Proactive Rules (5-Level Autonomy)</h3>
-          <div style={{ display: "flex", gap: "6px", marginBottom: "10px", flexWrap: "wrap" }}>
-            <input
-              className="settings-input"
-              placeholder="Rule name..."
-              value={ruleName}
-              onChange={(e) => setRuleName(e.target.value)}
-              style={{ flex: 1, minWidth: "140px" }}
-            />
-            <select
-              className="settings-input"
-              value={triggerType}
-              onChange={(e) => setTriggerType(e.target.value)}
-            >
-              <option value="interval">Interval</option>
-              <option value="event">Event</option>
-              <option value="goal_deadline">Goal Deadline</option>
-            </select>
-            <select
-              className="settings-input"
-              value={autonomyLevel}
-              onChange={(e) => setAutonomyLevel(Number(e.target.value))}
-            >
-              <option value={1}>L1 Observe</option>
-              <option value={2}>L2 Recommend</option>
-              <option value={3}>L3 Prepare</option>
-              <option value={4}>L4 Ask Permission</option>
-              <option value={5}>L5 Autonomous (Tier 1)</option>
-            </select>
-            <button className="btn-primary" onClick={() => void handleCreateRule()} disabled={!daemonConnected}>
-              Add
-            </button>
-          </div>
-
-          <div style={{ display: "flex", flexDirection: "column", gap: "6px", maxHeight: "220px", overflowY: "auto" }}>
-            {rules.map((r) => (
-              <div
-                key={r.id}
-                style={{
-                  display: "flex",
-                  justifyContent: "space-between",
-                  alignItems: "center",
-                  padding: "8px 10px",
-                  borderRadius: "8px",
-                  border: "1px solid rgba(255,255,255,0.08)",
-                }}
-              >
-                <div>
-                  <div style={{ fontSize: "0.86rem", fontWeight: 500 }}>{r.name}</div>
-                  <div style={{ fontSize: "0.75rem", opacity: 0.7 }}>
-                    {r.trigger_type} · Level {r.autonomy_level} · Tier {r.permission_tier}
-                  </div>
-                </div>
-                <div style={{ display: "flex", gap: "6px" }}>
-                  <button className="btn-secondary" onClick={() => void handleToggleRule(r)}>
-                    {r.enabled ? "Disable" : "Enable"}
-                  </button>
-                  <button className="btn-secondary" onClick={() => void handleDeleteRule(r.id)}>
-                    Delete
-                  </button>
-                </div>
-              </div>
-            ))}
-            {rules.length === 0 && <div style={{ fontSize: "0.82rem", opacity: 0.65 }}>No proactive rules yet.</div>}
-          </div>
-
-          <h4 style={{ margin: "14px 0 8px", fontSize: "0.88rem" }}>Proactive Notifications</h4>
-          <div style={{ display: "flex", flexDirection: "column", gap: "6px", maxHeight: "180px", overflowY: "auto" }}>
-            {notifications.map((n) => (
-              <div
-                key={n.id}
-                style={{
-                  display: "flex",
-                  justifyContent: "space-between",
-                  alignItems: "center",
-                  padding: "8px 10px",
-                  borderRadius: "8px",
-                  background: "rgba(255,255,255,0.04)",
-                }}
-              >
-                <div>
-                  <div style={{ fontSize: "0.83rem", fontWeight: 500 }}>{n.title}</div>
-                  <div style={{ fontSize: "0.75rem", opacity: 0.72 }}>{n.body}</div>
-                </div>
-                {n.status !== "read" && (
-                  <button className="btn-secondary" onClick={() => void handleAckNotif(n.id)}>
-                    Ack
-                  </button>
-                )}
-              </div>
-            ))}
-            {notifications.length === 0 && <div style={{ fontSize: "0.82rem", opacity: 0.65 }}>No notifications.</div>}
-          </div>
+      {errorMsg && (
+        <div className="card-cockpit" style={{ marginBottom: "14px", padding: "10px 14px", borderColor: "rgba(244, 63, 94, 0.4)", fontSize: "13px" }}>
+          {errorMsg}
         </div>
+      )}
 
-        <div className="glass-card" style={{ padding: "16px" }}>
-          <h3 style={{ marginTop: 0, fontSize: "0.95rem" }}>Sandboxed MCP Host (Profile A)</h3>
-          <div style={{ display: "flex", gap: "6px", marginBottom: "10px", flexWrap: "wrap" }}>
-            <input
-              className="settings-input"
-              placeholder="Server name (e.g. fs)"
-              value={mcpName}
-              onChange={(e) => setMcpName(e.target.value)}
-              style={{ width: "130px" }}
-            />
-            <input
-              className="settings-input"
-              placeholder="Executable (e.g. python.exe)"
-              value={mcpCommand}
-              onChange={(e) => setMcpCommand(e.target.value)}
-              style={{ flex: 1 }}
-            />
-            <input
-              className="settings-input"
-              placeholder="Args..."
-              value={mcpArgs}
-              onChange={(e) => setMcpArgs(e.target.value)}
-              style={{ flex: 1 }}
-            />
-            <button className="btn-primary" onClick={() => void handleConnectMcp()} disabled={!daemonConnected}>
-              Connect
-            </button>
-          </div>
-
-          <div style={{ display: "flex", flexDirection: "column", gap: "6px", marginBottom: "12px" }}>
-            {servers.map((s) => (
-              <div
-                key={s.name}
-                style={{
-                  display: "flex",
-                  justifyContent: "space-between",
-                  alignItems: "center",
-                  padding: "8px 10px",
-                  borderRadius: "8px",
-                  border: "1px solid rgba(255,255,255,0.08)",
-                }}
-              >
-                <div>
-                  <div style={{ fontSize: "0.86rem", fontWeight: 500 }}>
-                    {s.name} ({s.connected ? "Connected" : "Offline"})
-                  </div>
-                  <div style={{ fontSize: "0.75rem", opacity: 0.7 }}>
-                    {s.command} · {s.tool_count} tools · Tier {s.default_tier}+
-                  </div>
-                </div>
-                <button className="btn-secondary" onClick={() => void handleDisconnectMcp(s.name)}>
-                  Disconnect
-                </button>
-              </div>
-            ))}
-            {servers.length === 0 && <div style={{ fontSize: "0.82rem", opacity: 0.65 }}>No MCP servers connected.</div>}
-          </div>
-
-          <h4 style={{ margin: "12px 0 6px", fontSize: "0.88rem" }}>Discovered MCP Tools ({mcpTools.length})</h4>
-          <div style={{ display: "flex", flexDirection: "column", gap: "5px", maxHeight: "200px", overflowY: "auto" }}>
-            {mcpTools.map((t) => (
-              <div key={t.namespaced_name} style={{ fontSize: "0.8rem", padding: "6px 8px", background: "rgba(255,255,255,0.04)", borderRadius: "6px" }}>
-                <strong>{t.namespaced_name}</strong> ({t.permission_tier}) — {t.description}
-              </div>
-            ))}
-          </div>
+      <div style={{ marginBottom: "14px" }}>
+        <div className="caelus-tab-strip">
+          <button
+            className={`caelus-tab-btn ${activeTab === "proactive" ? "active" : ""}`}
+            onClick={() => setActiveTab("proactive")}
+          >
+            Proactive Rules &amp; Alerts ({unreadCount > 0 ? `${unreadCount} new` : rules.length})
+          </button>
+          <button
+            className={`caelus-tab-btn ${activeTab === "mcp" ? "active" : ""}`}
+            onClick={() => setActiveTab("mcp")}
+          >
+            External Tool Servers (MCP · {servers.length})
+          </button>
         </div>
       </div>
+
+      {activeTab === "proactive" && (
+        <div style={{ display: "grid", gridTemplateColumns: "1.15fr 1fr", gap: "16px" }}>
+          <div className="card-cockpit" style={{ padding: "16px" }}>
+            <div className="card-badge" style={{ marginBottom: "10px" }}>NEW AUTOMATION RULE</div>
+            <div style={{ display: "flex", gap: "8px", marginBottom: "8px", flexWrap: "wrap" }}>
+              <input
+                className="onboarding-input"
+                placeholder="Rule name (e.g. Remind me of project deadlines)"
+                value={ruleName}
+                onChange={(e) => setRuleName(e.target.value)}
+                style={{ flex: 1, minWidth: "180px" }}
+              />
+              <select
+                className="caelus-select"
+                value={triggerType}
+                onChange={(e) => setTriggerType(e.target.value)}
+              >
+                <option value="interval">Every few minutes</option>
+                <option value="event">When a vault note changes</option>
+                <option value="goal_deadline">Before a task deadline</option>
+              </select>
+              <select
+                className="caelus-select"
+                value={autonomyLevel}
+                onChange={(e) => setAutonomyLevel(Number(e.target.value))}
+              >
+                {Object.entries(AUTONOMY_LABELS).map(([lvl, meta]) => (
+                  <option key={lvl} value={lvl}>
+                    L{lvl}: {meta.short}
+                  </option>
+                ))}
+              </select>
+              <button className="noir-btn-primary" onClick={() => void handleCreateRule()} disabled={!daemonConnected || !ruleName.trim()}>
+                Add Rule
+              </button>
+            </div>
+            <div style={{ fontSize: "12px", color: "var(--text-muted)", marginBottom: "12px" }}>
+              Policy: <strong>{AUTONOMY_LABELS[autonomyLevel]?.short}</strong> — {AUTONOMY_LABELS[autonomyLevel]?.desc}. High-risk actions always require your approval.
+            </div>
+
+            <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", marginBottom: "14px" }}>
+              <button
+                className="caelus-chip"
+                onClick={() => void handleCreateRule({ name: "Watch Vault Notes", triggerType: "event", level: 2 })}
+                disabled={!daemonConnected}
+              >
+                + Watch Vault Notes
+              </button>
+              <button
+                className="caelus-chip"
+                onClick={() => void handleCreateRule({ name: "Goal Deadline Check", triggerType: "goal_deadline", level: 2 })}
+                disabled={!daemonConnected}
+              >
+                + Deadline Reminder
+              </button>
+            </div>
+
+            <div className="card-badge" style={{ marginBottom: "8px" }}>ACTIVE RULES ({rules.length})</div>
+            <div style={{ display: "flex", flexDirection: "column", gap: "8px", maxHeight: "300px", overflowY: "auto" }}>
+              {rules.length === 0 ? (
+                <div className="caelus-empty-state">No rules configured yet. Add one above or pick a quick preset.</div>
+              ) : (
+                rules.map((r) => (
+                  <div key={r.id} className="caelus-list-row">
+                    <div>
+                      <div style={{ fontSize: "13.5px", fontWeight: 600 }}>{r.name}</div>
+                      <div style={{ fontSize: "11.5px", color: "var(--text-muted)", marginTop: "2px" }}>
+                        {r.trigger_type} · {AUTONOMY_LABELS[r.autonomy_level]?.short || `Level ${r.autonomy_level}`} · {r.enabled ? "Active" : "Paused"}
+                      </div>
+                    </div>
+                    <div style={{ display: "flex", gap: "6px" }}>
+                      <button className="noir-btn-secondary" onClick={() => void handleToggleRule(r)}>
+                        {r.enabled ? "Pause" : "Enable"}
+                      </button>
+                      <button className="noir-btn-secondary" onClick={() => void handleDeleteRule(r.id)}>
+                        Remove
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+
+          <div className="card-cockpit" style={{ padding: "16px" }}>
+            <div className="card-badge" style={{ marginBottom: "10px" }}>SUGGESTIONS &amp; ALERTS ({notifications.length})</div>
+            <div style={{ display: "flex", flexDirection: "column", gap: "8px", maxHeight: "420px", overflowY: "auto" }}>
+              {notifications.length === 0 ? (
+                <div className="caelus-empty-state">
+                  You&apos;re all caught up. Proactive reminders and prepared approvals appear here.
+                </div>
+              ) : (
+                notifications.map((n) => (
+                  <div key={n.id} className="caelus-list-row" style={{ opacity: n.status === "read" ? 0.65 : 1 }}>
+                    <div style={{ flex: 1 }}>
+                      <div style={{ fontSize: "13px", fontWeight: 600 }}>{n.title}</div>
+                      <div style={{ fontSize: "12px", color: "var(--text-secondary)", marginTop: "3px" }}>{n.body}</div>
+                    </div>
+                    {n.status !== "read" ? (
+                      <button className="noir-btn-secondary" onClick={() => void handleAckNotif(n.id)}>
+                        Mark Read
+                      </button>
+                    ) : (
+                      <span style={{ fontSize: "11px", color: "var(--text-dim)" }}>Read</span>
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {activeTab === "mcp" && (
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "16px" }}>
+          <div className="card-cockpit" style={{ padding: "16px" }}>
+            <div className="card-badge" style={{ marginBottom: "10px" }}>CONNECT SANDBOXED TOOL SERVER</div>
+            <p style={{ fontSize: "12.5px", color: "var(--text-secondary)", marginTop: 0, marginBottom: "12px" }}>
+              External MCP tool servers run inside a strict 512 MB Windows Job Object sandbox with no leaked environment secrets. Every tool call asks for permission by default.
+            </p>
+            <div style={{ display: "flex", flexDirection: "column", gap: "8px", marginBottom: "14px" }}>
+              <input
+                className="onboarding-input"
+                placeholder="Server name (e.g. github-tools)"
+                value={mcpName}
+                onChange={(e) => setMcpName(e.target.value)}
+              />
+              <input
+                className="onboarding-input"
+                placeholder="Executable path (e.g. python.exe or npx.cmd)"
+                value={mcpCommand}
+                onChange={(e) => setMcpCommand(e.target.value)}
+              />
+              <input
+                className="onboarding-input"
+                placeholder="Arguments (optional, space-separated)"
+                value={mcpArgs}
+                onChange={(e) => setMcpArgs(e.target.value)}
+              />
+              <button
+                className="noir-btn-primary"
+                onClick={() => void handleConnectMcp()}
+                disabled={!daemonConnected || !mcpName.trim() || !mcpCommand.trim()}
+              >
+                Connect in Sandbox
+              </button>
+            </div>
+
+            <div className="card-badge" style={{ marginBottom: "8px" }}>CONNECTED SERVERS ({servers.length})</div>
+            <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+              {servers.length === 0 ? (
+                <div className="caelus-empty-state">No external tool servers connected.</div>
+              ) : (
+                servers.map((s) => (
+                  <div key={s.name} className="caelus-list-row">
+                    <div>
+                      <div style={{ fontSize: "13.5px", fontWeight: 600 }}>
+                        {s.name} · <span style={{ color: s.connected ? "var(--status-emerald)" : "var(--text-muted)" }}>{s.connected ? "Online" : "Offline"}</span>
+                      </div>
+                      <div style={{ fontSize: "11.5px", color: "var(--text-muted)" }}>
+                        {s.tool_count} tool{s.tool_count === 1 ? "" : "s"} · Approval required before running
+                      </div>
+                    </div>
+                    <button className="noir-btn-secondary" onClick={() => void handleDisconnectMcp(s.name)}>
+                      Disconnect
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+
+          <div className="card-cockpit" style={{ padding: "16px" }}>
+            <div className="card-badge" style={{ marginBottom: "10px" }}>AVAILABLE EXTERNAL TOOLS ({mcpTools.length})</div>
+            <div style={{ display: "flex", flexDirection: "column", gap: "8px", maxHeight: "420px", overflowY: "auto" }}>
+              {mcpTools.length === 0 ? (
+                <div className="caelus-empty-state">
+                  Connect an MCP server on the left to inspect its tools here.
+                </div>
+              ) : (
+                mcpTools.map((t) => (
+                  <div key={t.namespaced_name} className="caelus-list-row" style={{ flexDirection: "column", alignItems: "flex-start" }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", width: "100%" }}>
+                      <strong style={{ fontSize: "13px" }}>{t.namespaced_name}</strong>
+                      <span className="card-badge" style={{ margin: 0 }}>{t.permission_tier}</span>
+                    </div>
+                    <div style={{ fontSize: "12px", color: "var(--text-secondary)" }}>{t.description}</div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
