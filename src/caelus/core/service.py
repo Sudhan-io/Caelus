@@ -295,6 +295,8 @@ class CaelusCoreService:
         self.consolidator: Optional[AutoDreamConsolidator] = None
         self.memory_extractor: Optional[Any] = None
         self.procedural_store: Optional[Any] = None
+        self.core_scratchpad: Optional[Any] = None
+        self.skill_markdown_registry: Optional[Any] = None
         self.task_storage: Optional[Any] = None
         from caelus.core.event_bus import EventBus
         self.event_bus = EventBus()
@@ -1111,6 +1113,13 @@ class CaelusCoreService:
             logger.warning("TaskStorage initialization failed: %s", exc)
             self.task_storage = None
 
+        from caelus.memory.core_scratchpad import CoreScratchpad
+        from caelus.memory.skill_markdown import SkillMarkdownRegistry
+        self.core_scratchpad = CoreScratchpad(self.cfg.data_dir)
+        self.core_scratchpad.ensure_dir()
+        self.skill_markdown_registry = SkillMarkdownRegistry(self.cfg.data_dir / "skills")
+        self.skill_markdown_registry.ensure_dir()
+
         if self.memory_store is not None:
             from caelus.memory.extractor import MemoryExtractor
             from caelus.memory.procedural import ProceduralSkillStore
@@ -1286,7 +1295,14 @@ class CaelusCoreService:
             self._session_histories.pop(session_id, None)
             if self.retriever is not None and hasattr(self.retriever, "reset_session_dedup"):
                 self.retriever.reset_session_dedup(session_id)
-            if self.memory_store is not None:
+            from caelus.memory.core_scratchpad import CoreScratchpad
+        from caelus.memory.skill_markdown import SkillMarkdownRegistry
+        self.core_scratchpad = CoreScratchpad(self.cfg.data_dir)
+        self.core_scratchpad.ensure_dir()
+        self.skill_markdown_registry = SkillMarkdownRegistry(self.cfg.data_dir / "skills")
+        self.skill_markdown_registry.ensure_dir()
+
+        if self.memory_store is not None:
                 await self.memory_store.clear_session(session_id)
 
     async def dispatch_turn(
@@ -1325,6 +1341,37 @@ class CaelusCoreService:
                 yield _ev
         finally:
             self._active_turns = max(0, self._active_turns - 1)
+
+    def _compose_turn_system_prompt(
+        self,
+        companion: Any,
+        role_policy: Any,
+        query: str = "",
+    ) -> str:
+        from caelus.companions.roles import compose_system_prompt
+
+        user_name = (getattr(self.cfg, "user_name", "") or "").strip()
+        parts = [compose_system_prompt(companion, role_policy, user_name=user_name)]
+        if not self.quarantine_mode:
+            if self.core_scratchpad is not None:
+                try:
+                    env = self.core_scratchpad.build_system_envelope()
+                    if env:
+                        parts.append(env)
+                except Exception as exc:
+                    logger.debug("CoreScratchpad injection skipped: %s", exc)
+            if self.skill_markdown_registry is not None:
+                try:
+                    index_block = self.skill_markdown_registry.build_index_prompt()
+                    if index_block:
+                        parts.append(index_block)
+                    if query:
+                        matched_block = self.skill_markdown_registry.build_matched_prompt(query, limit=1)
+                        if matched_block:
+                            parts.append(matched_block)
+                except Exception as exc:
+                    logger.debug("SkillMarkdownRegistry injection skipped: %s", exc)
+        return "\n\n".join(parts)
 
     async def _dispatch_turn_inner(
         self,
@@ -1402,9 +1449,9 @@ class CaelusCoreService:
             else:
                 history = []
 
-            from caelus.companions.roles import compose_system_prompt
-            user_name = (getattr(self.cfg, "user_name", "") or "").strip()
-            persona_prompt = compose_system_prompt(companion, role_policy, user_name=user_name)
+            persona_prompt = self._compose_turn_system_prompt(
+                companion, role_policy, query=extract_user_query(prompt)
+            )
             if history and history[0].role == Role.SYSTEM:
                 history[0] = ChatMessage(role=Role.SYSTEM, content=persona_prompt)
             else:
@@ -1482,9 +1529,9 @@ class CaelusCoreService:
                 history = self._session_histories[session_id]
 
             # Ensure companion persona + specialist role system prompt is up-to-date at index 0
-            from caelus.companions.roles import compose_system_prompt
-            user_name = (getattr(self.cfg, "user_name", "") or "").strip()
-            persona_prompt = compose_system_prompt(companion, role_policy, user_name=user_name)
+            persona_prompt = self._compose_turn_system_prompt(
+                companion, role_policy, query=extract_user_query(prompt)
+            )
             if history and history[0].role == Role.SYSTEM:
                 history[0] = ChatMessage(role=Role.SYSTEM, content=persona_prompt)
             else:

@@ -38,6 +38,7 @@ speech = [
 ]
 desktop = [
     "uiautomation>=2.0.19",
+    "pillow>=10.0.0",
 ]
 memory = [
     "fastembed>=0.2.0",

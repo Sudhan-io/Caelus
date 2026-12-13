@@ -83,20 +83,17 @@ class CloudEgressDLP:
             if isinstance(cloned.content, str):
                 text = scrub_secrets_from_string(cloned.content)
                 if not allow_cloud_vault:
-                    if _PRIVATE_TAG_RE.search(text):
-                        if strict_block:
-                            raise CloudEgressBlockedError(
-                                "Cloud egress blocked: message contains private vault envelope without allow_cloud_vault consent."
-                            )
-                        text = _PRIVATE_ENVELOPE_RE.sub(
-                            lambda m: f"{m.group(1)}\n{self.REDACTED_VAULT_PLACEHOLDER}\n{m.group(3)}",
-                            text,
-                        )
-                        total_redacted += 1
-                        reasons.append("private_envelope_redacted")
-
                     def _replace_block(match: re.Match[str]) -> str:
                         nonlocal total_redacted
+                        if _PRIVATE_TAG_RE.search(match.group(1)):
+                            if strict_block:
+                                raise CloudEgressBlockedError(
+                                    "Cloud egress blocked: message contains private vault envelope without allow_cloud_vault consent."
+                                )
+                            total_redacted += 1
+                            if "private_envelope_redacted" not in reasons:
+                                reasons.append("private_envelope_redacted")
+                            return f"{match.group(1)}\n{self.REDACTED_VAULT_PLACEHOLDER}\n{match.group(3)}"
                         filtered_inner, count = self._filter_retrieved_block(match.group(2))
                         if count > 0:
                             if strict_block:
@@ -117,20 +114,17 @@ class CloudEgressDLP:
                         b_copy = dict(block)
                         b_text = scrub_secrets_from_string(b_copy["text"])
                         if not allow_cloud_vault:
-                            if _PRIVATE_TAG_RE.search(b_text):
-                                if strict_block:
-                                    raise CloudEgressBlockedError(
-                                        "Cloud egress blocked: private vault content requires allow_cloud_vault consent."
-                                    )
-                                b_text = _PRIVATE_ENVELOPE_RE.sub(
-                                    lambda m: f"{m.group(1)}\n{self.REDACTED_VAULT_PLACEHOLDER}\n{m.group(3)}",
-                                    b_text,
-                                )
-                                total_redacted += 1
-                                reasons.append("private_envelope_redacted")
-
                             def _replace_block_list(match: re.Match[str]) -> str:
                                 nonlocal total_redacted
+                                if _PRIVATE_TAG_RE.search(match.group(1)):
+                                    if strict_block:
+                                        raise CloudEgressBlockedError(
+                                            "Cloud egress blocked: private vault content requires allow_cloud_vault consent."
+                                        )
+                                    total_redacted += 1
+                                    if "private_envelope_redacted" not in reasons:
+                                        reasons.append("private_envelope_redacted")
+                                    return f"{match.group(1)}\n{self.REDACTED_VAULT_PLACEHOLDER}\n{match.group(3)}"
                                 filtered_inner, count = self._filter_retrieved_block(match.group(2))
                                 if count > 0:
                                     if strict_block:
