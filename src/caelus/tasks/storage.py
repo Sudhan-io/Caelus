@@ -84,7 +84,8 @@ class TaskStorage:
                         updated_at REAL NOT NULL,
                         summary TEXT DEFAULT '',
                         final_summary TEXT DEFAULT '',
-                        execution_log TEXT DEFAULT '[]'
+                        execution_log TEXT DEFAULT '[]',
+                        parent_plan_id TEXT
                     );
                     """
                 )
@@ -105,6 +106,11 @@ class TaskStorage:
                 if "execution_log" not in task_cols:
                     try:
                         cur.execute("ALTER TABLE tasks ADD COLUMN execution_log TEXT DEFAULT '[]';")
+                    except Exception:
+                        pass
+                if "parent_plan_id" not in task_cols:
+                    try:
+                        cur.execute("ALTER TABLE tasks ADD COLUMN parent_plan_id TEXT;")
                     except Exception:
                         pass
 
@@ -325,9 +331,11 @@ class TaskStorage:
         elif "summary" in row.keys() and row["summary"]:
             summary_val = row["summary"]
 
+        parent_plan_id = row["parent_plan_id"] if "parent_plan_id" in row.keys() else None
         return TaskPlan(
             id=row["id"],
             objective=row["objective"],
+            parent_plan_id=parent_plan_id,
             steps=steps,
             status=status,
             approved=bool(row["approved"]),
@@ -358,8 +366,8 @@ class TaskStorage:
                 cur.execute(
                     """
                     INSERT INTO tasks (
-                        id, objective, status, approved, created_at, updated_at, execution_log, summary, final_summary
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        id, objective, status, approved, created_at, updated_at, execution_log, summary, final_summary, parent_plan_id
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(id) DO UPDATE SET
                         objective = excluded.objective,
                         status = excluded.status,
@@ -367,7 +375,8 @@ class TaskStorage:
                         updated_at = excluded.updated_at,
                         execution_log = excluded.execution_log,
                         summary = excluded.summary,
-                        final_summary = excluded.final_summary;
+                        final_summary = excluded.final_summary,
+                        parent_plan_id = excluded.parent_plan_id;
                     """,
                     (
                         plan.id,
@@ -379,6 +388,7 @@ class TaskStorage:
                         json.dumps(plan.execution_log or []),
                         summary_str,
                         summary_str,
+                        plan.parent_plan_id,
                     ),
                 )
 

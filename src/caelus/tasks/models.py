@@ -55,6 +55,7 @@ class TaskStep(BaseModel):
     retry_count: int = Field(default=0, description="Number of retries attempted for this step")
     max_retries: int = Field(default=0, description="Maximum transient failure retries before dead-lettering")
     dead_letter_reason: Optional[str] = Field(default=None, description="Diagnostic reason if step exhausted retries")
+    subplan_id: Optional[str] = Field(default=None, description="Optional child sub-plan ID for hierarchical decomposition")
     started_at: Optional[float] = Field(default=None)
     completed_at: Optional[float] = Field(default=None)
 
@@ -63,6 +64,8 @@ class TaskPlan(BaseModel):
     """Structured plan composed of interdependent task steps forming a DAG."""
     id: str = Field(default_factory=lambda: f"plan-{uuid.uuid4().hex[:8]}")
     objective: str = Field(description="User objective that originated this plan")
+    parent_plan_id: Optional[str] = Field(default=None, description="Optional parent TaskPlan ID for hierarchical sub-plans")
+    replan_count: int = Field(default=0, description="Number of dynamic replanning cycles performed")
     steps: List[TaskStep] = Field(default_factory=list, description="Ordered or interdependent steps")
     status: TaskStatus = Field(default=TaskStatus.PENDING)
     approved: bool = Field(default=False, description="Whether user explicitly approved execution of this plan")

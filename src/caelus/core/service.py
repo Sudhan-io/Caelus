@@ -1065,11 +1065,17 @@ class CaelusCoreService:
         except Exception:
             pass
 
-        # 5. Initialize cognitive orchestrator
+        # 5. Initialize cognitive orchestrator with SelfCritiqueGate
+        from caelus.agent.critique import SelfCritiqueGate
+        self.critique_gate = SelfCritiqueGate(
+            workspace_root=self.cfg.workspace_root,
+            gateway=self.gateway,
+        )
         self.orchestrator = AgentOrchestrator(
             gateway=self.gateway,
             firewall=self.firewall,
             compactor=self.compactor,
+            critique_gate=self.critique_gate,
         )
 
         if self.firewall:

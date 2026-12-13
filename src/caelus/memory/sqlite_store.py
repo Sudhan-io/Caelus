@@ -276,6 +276,18 @@ class SQLiteMemoryStore:
                 cur.execute("CREATE INDEX IF NOT EXISTS idx_kg_aliases_canon ON kg_aliases(canonical_id);")
                 cur.execute("CREATE INDEX IF NOT EXISTS idx_kg_edges_target ON kg_edges(target_id);")
 
+                cur.execute("""
+                    CREATE TABLE IF NOT EXISTS procedural_skills (
+                        id TEXT PRIMARY KEY,
+                        trigger_pattern TEXT NOT NULL,
+                        steps_json TEXT NOT NULL,
+                        success_count INTEGER NOT NULL DEFAULT 0,
+                        last_used_at REAL,
+                        verified INTEGER NOT NULL DEFAULT 0,
+                        created_at REAL NOT NULL
+                    );
+                """)
+
                 # Check FTS5 availability
                 if self.config.fts_enabled:
                     try:

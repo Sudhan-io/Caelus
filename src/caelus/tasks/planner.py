@@ -496,3 +496,70 @@ class TaskPlanner:
 
         response_text = "".join(full_response)
         return self.parse_plan(response_text, default_objective=objective)
+
+    def create_subplan(
+        self,
+        parent_plan: TaskPlan,
+        parent_step: TaskStep,
+        sub_steps: List[TaskStep],
+    ) -> TaskPlan:
+        """Creates a hierarchical child TaskPlan linked to a parent TaskPlan and step."""
+        subplan = TaskPlan(
+            objective=f"Sub-plan for [{parent_step.title}]: {parent_step.description or parent_plan.objective}",
+            parent_plan_id=parent_plan.id,
+            steps=list(sub_steps),
+            approved=parent_plan.approved,
+        )
+        valid, err = validate_plan_dag(subplan)
+        if not valid:
+            raise PlanValidationError(f"Invalid hierarchical sub-plan: {err}")
+        parent_step.subplan_id = subplan.id
+        return subplan
+
+    async def replan_failed_step(
+        self,
+        plan: TaskPlan,
+        failed_step: TaskStep,
+        error: str,
+        *,
+        attempt: int = 1,
+    ) -> Optional[List[TaskStep]]:
+        """Generates bounded recovery step(s) when a plan step fails."""
+        if self.gateway is not None:
+            try:
+                prompt = (
+                    f"Step '{failed_step.id}' ({failed_step.title}) failed with error: {error}\n"
+                    f"Original tool: {failed_step.tool_name}, args: {json.dumps(failed_step.arguments)}\n"
+                    f"Objective: {plan.objective}\n"
+                    "Return a JSON object with a 'steps' array containing 1-2 recovery steps "
+                    "(without depending on the failed step ID)."
+                )
+                messages = [
+                    ChatMessage(role=Role.SYSTEM, content=self.PLANNING_SYSTEM_PROMPT),
+                    ChatMessage(role=Role.USER, content=prompt),
+                ]
+                chunks: List[str] = []
+                async for chunk in self.gateway.stream_chat(messages, tools=None):
+                    if chunk.text_delta:
+                        chunks.append(chunk.text_delta)
+                parsed = self.parse_plan("".join(chunks), default_objective=plan.objective)
+                recovery_steps: List[TaskStep] = []
+                for idx, rstep in enumerate(parsed.steps):
+                    rstep.id = f"{failed_step.id}_rec{attempt}_{idx + 1}"
+                    rstep.dependencies = [d for d in rstep.dependencies if d != failed_step.id]
+                    recovery_steps.append(rstep)
+                if recovery_steps:
+                    return recovery_steps
+            except Exception as exc:
+                logger.debug("LLM replan_failed_step fallback (%s): %s", failed_step.id, exc)
+
+        # Deterministic offline fallback recovery step
+        fallback = TaskStep(
+            id=f"{failed_step.id}_rec{attempt}_1",
+            title=f"Recover: {failed_step.title}",
+            description=f"Recovery attempt #{attempt} after error: {error}",
+            tool_name=failed_step.tool_name,
+            arguments=dict(failed_step.arguments or {}),
+            dependencies=[d for d in failed_step.dependencies if d != failed_step.id],
+        )
+        return [fallback]

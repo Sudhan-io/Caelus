@@ -254,10 +254,16 @@ class TaskExecutor:
         embedding_engine: Optional[Any] = None,
         storage: Optional[Any] = None,
         default_max_retries: int = 0,
+        planner: Optional[Any] = None,
+        max_replan_attempts: int = 2,
+        procedural_store: Optional[Any] = None,
     ) -> None:
         self.firewall = firewall
         self.storage = storage
         self.default_max_retries = max(0, int(default_max_retries))
+        self.planner = planner
+        self.max_replan_attempts = max(0, min(2, int(max_replan_attempts)))
+        self.procedural_store = procedural_store
         self.approval_manager = approval_manager or getattr(firewall, "approval_manager", None)
         if approval_manager is not None and hasattr(firewall, "approval_manager"):
             firewall.approval_manager = approval_manager
@@ -614,8 +620,11 @@ class TaskExecutor:
         step_status_map: Dict[str, TaskStatus] = {}
         sess_id = session_id or f"task-{plan.id}"
         has_failure = False
+        replan_attempts = int(getattr(plan, "replan_count", 0) or 0)
+        pending_queue = list(ordered_steps)
 
-        for step in ordered_steps:
+        while pending_queue:
+            step = pending_queue.pop(0)
             # If step was already completed in a prior execution (e.g. after crash recovery), skip re-execution
             if step.status == TaskStatus.COMPLETED:
                 step_status_map[step.id] = TaskStatus.COMPLETED
@@ -667,11 +676,36 @@ class TaskExecutor:
             if step.status == TaskStatus.COMPLETED:
                 plan.execution_log.append(f"[{step.id}] COMPLETED: {step.result}")
             else:
+                orig_err = step.error or "Step failed"
+                if self.planner is not None and replan_attempts < self.max_replan_attempts:
+                    replan_attempts += 1
+                    plan.replan_count = replan_attempts
+                    recovery_steps = await self.planner.replan_failed_step(
+                        plan,
+                        step,
+                        orig_err,
+                        attempt=replan_attempts,
+                    )
+                    if recovery_steps:
+                        step.status = TaskStatus.SKIPPED
+                        step.error = f"Recovered via replan #{replan_attempts}: {orig_err}"
+                        step_status_map[step.id] = TaskStatus.COMPLETED
+                        for rstep in recovery_steps:
+                            plan.steps.append(rstep)
+                        pending_queue = list(recovery_steps) + pending_queue
+                        plan.execution_log.append(
+                            f"[{step.id}] REPLAN #{replan_attempts}: added {[r.id for r in recovery_steps]}"
+                        )
+                        continue
                 has_failure = True
                 plan.execution_log.append(f"[{step.id}] FAILED: {step.error}")
 
         # Final plan status
-        all_completed = len(plan.steps) > 0 and all(s.status == TaskStatus.COMPLETED for s in plan.steps)
+        all_completed = len(plan.steps) > 0 and all(
+            s.status == TaskStatus.COMPLETED
+            or (s.status == TaskStatus.SKIPPED and str(s.error or "").startswith("Recovered via replan #"))
+            for s in plan.steps
+        )
         plan.status = TaskStatus.COMPLETED if all_completed else TaskStatus.FAILED
         plan.updated_at = time.time()
         completed_count = sum(1 for s in plan.steps if s.status == TaskStatus.COMPLETED)
@@ -681,6 +715,12 @@ class TaskExecutor:
             f"{completed_count}/{len(plan.steps)} steps completed."
         )
         plan.final_summary = summary
+
+        if all_completed and self.procedural_store is not None:
+            try:
+                self.procedural_store.induce_from_plan(plan)
+            except Exception as proc_err:
+                logger.debug("Procedural skill induction skipped: %s", proc_err)
 
         # MEM-P0-01: Auto-ingest completed/failed task execution into episodic memory store
         report = self.generate_report(plan)

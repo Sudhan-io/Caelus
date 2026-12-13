@@ -355,6 +355,7 @@ class AgentOrchestrator:
         max_tool_turns: int = 5,
         stop_hook: Optional[Callable[[str, int], Union[Optional[str], Awaitable[Optional[str]]]]] = None,
         max_stop_hook_retries: int = 2,
+        critique_gate: Optional[Any] = None,
         temperature: Optional[float] = None,
         max_tokens: Optional[int] = None,
     ) -> None:
@@ -364,6 +365,7 @@ class AgentOrchestrator:
         self.max_tool_turns = max_tool_turns
         self.stop_hook = stop_hook
         self.max_stop_hook_retries = max(0, int(max_stop_hook_retries))
+        self.critique_gate = critique_gate
         self.temperature = temperature
         self.max_tokens = max_tokens
         self.last_compaction_error: Optional[str] = None
@@ -760,6 +762,39 @@ class AgentOrchestrator:
                                 history.append(empty_asst)
                                 working_history.append(empty_asst.model_copy(deep=True))
                             fb_msg = ChatMessage(role=Role.USER, content=hook_res.strip())
+                            history.append(fb_msg)
+                            working_history.append(fb_msg.model_copy(deep=True))
+                            continue
+
+                    if (
+                        self.critique_gate is not None
+                        and stop_hook_retries < self.max_stop_hook_retries
+                        and turn_counter < self.max_tool_turns
+                        and reply_text
+                    ):
+                        recent_tool_outputs = [
+                            str(m.content or "")
+                            for m in working_history
+                            if m.role == Role.TOOL and m.content
+                        ]
+                        last_user_prompt = next(
+                            (str(m.content or "") for m in reversed(working_history) if m.role == Role.USER),
+                            "",
+                        )
+                        retrieved_ctx = "\n".join(
+                            str(m.content or "")
+                            for m in working_history
+                            if m.role == Role.SYSTEM and m.content
+                        )
+                        critique_res = await self.critique_gate.evaluate(
+                            reply_text=reply_text,
+                            user_prompt=last_user_prompt,
+                            tool_outputs=recent_tool_outputs,
+                            retrieved_context=retrieved_ctx,
+                        )
+                        if not critique_res.passed and critique_res.feedback:
+                            stop_hook_retries += 1
+                            fb_msg = ChatMessage(role=Role.USER, content=critique_res.feedback)
                             history.append(fb_msg)
                             working_history.append(fb_msg.model_copy(deep=True))
                             continue
