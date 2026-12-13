@@ -91,6 +91,11 @@ class VoicePipeline:
         self.bridge = bridge
         self.on_playback_start = on_playback_start
         self.on_playback_end = on_playback_end
+        from caelus.speech.wake_word import WakeWordDetector
+        self.wake_word_detector = WakeWordDetector(
+            wake_words=getattr(speech_config, "wake_words", ["hey caelus", "caelus"]) if speech_config is not None else ["hey caelus", "caelus"],
+            enabled=bool(getattr(speech_config, "wake_word_enabled", False)) if speech_config is not None else False,
+        )
         self._interrupted = False
         self._is_playing_audio = False
         self.orchestrator = orchestrator or AgentOrchestrator(

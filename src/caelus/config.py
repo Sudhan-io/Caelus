@@ -42,6 +42,8 @@ class SpeechConfig(BaseModel):
     tts_voice: str = Field(default="af_heart", description="Default voice identifier for Kokoro TTS (e.g. af_heart, am_adam)")
     tts_speed: float = Field(default=1.0, description="Speech playback speed multiplier")
     tts_sample_rate: int = Field(default=24000, description="Audio sample rate (24000 Hz for Kokoro, 22050 Hz for Piper)")
+    wake_word_enabled: bool = Field(default=False, description="Opt-in wake-word detection gate before PTT/VAD turn")
+    wake_words: list[str] = Field(default_factory=lambda: ["hey caelus", "caelus"], description="Wake phrases recognized when wake_word_enabled=True")
 
     @property
     def resolved_lexicon_path(self) -> Path:

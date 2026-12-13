@@ -258,3 +258,56 @@ async def test_procedural_skill_induction_and_firewall_gated_replay(tmp_path: Pa
         assert updated is not None and updated.success_count == 2
     finally:
         mem_store.close()
+
+
+@pytest.mark.asyncio
+async def test_core_service_execute_task_plan_wires_procedural_skills_and_wake_word(tmp_path: Path):
+    from caelus.core.service import CaelusCoreService
+    from caelus.gateway.router import ModelGateway, RoutingPolicy
+    from caelus.speech.wake_word import WakeWordDetector
+
+    # 1. WakeWordDetector disabled by default, enabled matches + strips wake word + enforces cooldown
+    det_off = WakeWordDetector(enabled=False)
+    assert det_off.detect("Hey Caelus open vault").detected is False
+
+    det_on = WakeWordDetector(enabled=True, cooldown_s=5.0)
+    m1 = det_on.detect("Hey Caelus, check my tasks", now=100.0)
+    assert m1.detected is True
+    assert m1.wake_word == "hey caelus"
+    assert m1.remainder == "check my tasks"
+    assert det_on.detect("Hey Caelus again", now=101.0).detected is False
+
+    # 2. CaelusCoreService.execute_task_plan wires procedural_store & planner into TaskExecutor
+    cfg = _isolated_cfg(tmp_path)
+    sample = cfg.workspace_root / "hello.txt"
+    sample.write_text("HELLO_CORE", encoding="utf-8")
+
+    svc = CaelusCoreService(
+        cfg=cfg,
+        gateway=ModelGateway(policy=RoutingPolicy.LOCAL_ONLY),
+        enforce_mutex=False,
+    )
+    await svc.start()
+    try:
+        from caelus.tasks.storage import TaskStorage
+        storage = svc.task_storage or TaskStorage(db_path=cfg.data_dir / "tasks.db")
+        plan = TaskPlan(
+            id="plan-core-skill",
+            objective="Read workspace greeting file",
+            approved=True,
+            steps=[
+                TaskStep(
+                    id="r1",
+                    title="Read greeting",
+                    tool_name="read_file",
+                    arguments={"path": str(sample)},
+                )
+            ],
+        )
+        storage.save_plan(plan)
+        res = await svc.execute_plan("plan-core-skill", approve=True)
+        assert res["report"]["status"] == "completed"
+        skills = svc.list_procedural_skills()
+        assert any(s["trigger_pattern"] == "Read workspace greeting file" for s in skills)
+    finally:
+        await svc.stop()

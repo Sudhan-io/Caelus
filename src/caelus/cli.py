@@ -1558,6 +1558,58 @@ def handle_skills_command(argv: list[str]) -> int:
         client.close()
 
 
+def handle_memory_command(argv: list[str]) -> int:
+    import argparse
+    from caelus.ipc.client import NamedPipeClient, PipeConnectionError
+
+    parser = argparse.ArgumentParser(prog="caelus memory", description="Query persistent Continuum Memory")
+    parser.add_argument("query", nargs="?", default="", help="Search query text")
+    parser.add_argument("--limit", type=int, default=20)
+    args = parser.parse_args(argv)
+
+    client = NamedPipeClient(timeout=15.0)
+    try:
+        client.connect()
+        res = client.call("caelus.query_memory", {"query": args.query, "limit": args.limit})
+        print(json.dumps(res, indent=2))
+        return 0
+    except PipeConnectionError as exc:
+        print(f"Daemon unavailable: {exc}")
+        return 1
+    finally:
+        client.close()
+
+
+def handle_browser_command(argv: list[str]) -> int:
+    import argparse
+    from caelus.ipc.client import NamedPipeClient, PipeConnectionError
+
+    parser = argparse.ArgumentParser(prog="caelus browser", description="Run firewall-guarded browser tasks via daemon")
+    sub = parser.add_subparsers(dest="action", required=True)
+    p_open = sub.add_parser("open", help="Navigate to a public URL via SCHOLAR browser tools")
+    p_open.add_argument("url")
+    sub.add_parser("close", help="Close active isolated Chromium session")
+    args = parser.parse_args(argv)
+
+    prompt = (
+        f"Use browser_navigate and browser_extract to inspect {args.url} and summarize the page."
+        if args.action == "open"
+        else "Use browser_close to close the active browser session."
+    )
+    client = NamedPipeClient(timeout=30.0)
+    try:
+        client.connect()
+        for chunk in client.stream_turn(prompt=prompt, session_id="cli-browser", role_id="scholar"):
+            print(chunk, end="", flush=True)
+        print()
+        return 0
+    except PipeConnectionError as exc:
+        print(f"Daemon unavailable: {exc}")
+        return 1
+    finally:
+        client.close()
+
+
 def main():
     """Synchronous entrypoint for console script."""
     if len(sys.argv) > 1:
@@ -1596,6 +1648,18 @@ def main():
 
     if len(sys.argv) > 1 and sys.argv[1] == "skills":
         code = handle_skills_command(sys.argv[2:])
+        if code != 0:
+            sys.exit(code)
+        return
+
+    if len(sys.argv) > 1 and sys.argv[1] == "memory":
+        code = handle_memory_command(sys.argv[2:])
+        if code != 0:
+            sys.exit(code)
+        return
+
+    if len(sys.argv) > 1 and sys.argv[1] == "browser":
+        code = handle_browser_command(sys.argv[2:])
         if code != 0:
             sys.exit(code)
         return

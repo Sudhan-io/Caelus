@@ -1870,14 +1870,26 @@ class CaelusCoreService:
         if not plan.approved:
             raise PermissionError("Task plan must be approved before execution.")
 
+        from caelus.tasks.planner import TaskPlanner
+        plan_retriever = None if self.quarantine_mode else self.retriever
+        plan_store = None if self.quarantine_mode else self.memory_store
+        plan_proc = None if self.quarantine_mode else self.procedural_store
+        planner = TaskPlanner(
+            gateway=self.gateway,
+            firewall=self.firewall,
+            retriever=plan_retriever,
+        )
         executor = TaskExecutor(
             firewall=self.firewall,
             approval_manager=getattr(self.firewall, "approval_manager", None),
             workspace_root=self.cfg.workspace_root,
-            memory_store=None if self.quarantine_mode else self.memory_store,
+            memory_store=plan_store,
             embedding_engine=None if self.quarantine_mode else self.embedding_engine,
             storage=storage,
             default_max_retries=1,
+            planner=planner,
+            max_replan_attempts=2,
+            procedural_store=plan_proc,
         )
 
         cur_task = asyncio.current_task()
