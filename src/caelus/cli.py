@@ -1502,6 +1502,62 @@ def handle_mcp_command(argv: list[str]) -> int:
         client.close()
 
 
+def handle_kg_command(argv: list[str]) -> int:
+    import argparse
+    from caelus.ipc.client import NamedPipeClient, PipeConnectionError
+
+    parser = argparse.ArgumentParser(prog="caelus kg", description="Query the local Knowledge Graph & GraphRAG")
+    sub = parser.add_subparsers(dest="action", required=True)
+    p_q = sub.add_parser("query", help="Run a GraphRAG multi-hop query")
+    p_q.add_argument("text")
+    p_q.add_argument("--hops", type=int, default=2)
+    p_q.add_argument("--limit", type=int, default=12)
+    p_sub = sub.add_parser("subgraph", help="Inspect recent KG nodes and edges")
+    p_sub.add_argument("--limit", type=int, default=40)
+    args = parser.parse_args(argv)
+
+    client = NamedPipeClient(timeout=20.0)
+    try:
+        client.connect()
+        if args.action == "query":
+            print(json.dumps(client.query_knowledge_graph(args.text, max_hops=args.hops, limit=args.limit), indent=2))
+        else:
+            print(json.dumps(client.call("caelus.get_kg_subgraph", {"limit": args.limit}), indent=2))
+        return 0
+    except PipeConnectionError as exc:
+        print(f"Daemon unavailable: {exc}")
+        return 1
+    finally:
+        client.close()
+
+
+def handle_skills_command(argv: list[str]) -> int:
+    import argparse
+    from caelus.ipc.client import NamedPipeClient, PipeConnectionError
+
+    parser = argparse.ArgumentParser(prog="caelus skills", description="List or replay induced procedural skills")
+    sub = parser.add_subparsers(dest="action", required=True)
+    p_list = sub.add_parser("list", help="List induced procedural skills")
+    p_list.add_argument("--limit", type=int, default=50)
+    p_rep = sub.add_parser("replay", help="Replay a procedural skill through ExecutionFirewall")
+    p_rep.add_argument("skill_id")
+    args = parser.parse_args(argv)
+
+    client = NamedPipeClient(timeout=60.0)
+    try:
+        client.connect()
+        if args.action == "list":
+            print(json.dumps(client.list_procedural_skills(limit=args.limit), indent=2))
+        else:
+            print(json.dumps(client.replay_procedural_skill(args.skill_id), indent=2))
+        return 0
+    except PipeConnectionError as exc:
+        print(f"Daemon unavailable: {exc}")
+        return 1
+    finally:
+        client.close()
+
+
 def main():
     """Synchronous entrypoint for console script."""
     if len(sys.argv) > 1:
@@ -1528,6 +1584,18 @@ def main():
 
     if len(sys.argv) > 1 and sys.argv[1] == "mcp":
         code = handle_mcp_command(sys.argv[2:])
+        if code != 0:
+            sys.exit(code)
+        return
+
+    if len(sys.argv) > 1 and sys.argv[1] == "kg":
+        code = handle_kg_command(sys.argv[2:])
+        if code != 0:
+            sys.exit(code)
+        return
+
+    if len(sys.argv) > 1 and sys.argv[1] == "skills":
+        code = handle_skills_command(sys.argv[2:])
         if code != 0:
             sys.exit(code)
         return
