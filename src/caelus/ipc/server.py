@@ -1197,6 +1197,39 @@ class NamedPipeServer:
 
             threading.Thread(target=_run_voice_ctl, daemon=True).start()
 
+        elif method == "caelus.get_kg_subgraph":
+            def _run_kg() -> None:
+                try:
+                    entity = str(params.get("entity") or "") if isinstance(params, dict) else ""
+                    depth = int(params.get("depth", 2)) if isinstance(params, dict) else 2
+                    limit = int(params.get("limit", 25)) if isinstance(params, dict) else 25
+                    loop = self._ensure_loop()
+                    res = asyncio.run_coroutine_threadsafe(
+                        self.core_service.get_kg_subgraph(entity, depth=depth, limit=limit),
+                        loop,
+                    ).result(timeout=15.0)
+                    resp_payload = {"jsonrpc": "2.0", "id": req_id, "result": res}
+                except Exception as exc:
+                    resp_payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": str(exc)}}
+                self._write_frame(stream, Frame(frame_type=FrameType.RESPONSE, request_id=req_id, payload=resp_payload))
+
+            threading.Thread(target=_run_kg, daemon=True).start()
+
+        elif method == "caelus.vault_audit":
+            def _run_vaudit() -> None:
+                try:
+                    loop = self._ensure_loop()
+                    res = asyncio.run_coroutine_threadsafe(
+                        self.core_service.audit_obsidian_vault(),
+                        loop,
+                    ).result(timeout=30.0)
+                    resp_payload = {"jsonrpc": "2.0", "id": req_id, "result": res}
+                except Exception as exc:
+                    resp_payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": str(exc)}}
+                self._write_frame(stream, Frame(frame_type=FrameType.RESPONSE, request_id=req_id, payload=resp_payload))
+
+            threading.Thread(target=_run_vaudit, daemon=True).start()
+
         elif method == "caelus.export_diagnostics":
             try:
                 out_p = params.get("output_path") if isinstance(params, dict) else None

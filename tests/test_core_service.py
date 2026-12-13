@@ -9,7 +9,7 @@ import pytest
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
-from caelus.config import CaelusConfig
+from caelus.config import CaelusConfig, MemoryConfig, ObsidianConfig
 from caelus.core import CaelusCoreService, SingleInstanceError
 from caelus.gateway.router import ModelGateway, RoutingPolicy
 from caelus.security.audit_ledger import AuditIntegrityError, AuditLedger, AuditVerificationResult
@@ -39,7 +39,12 @@ async def test_core_service_lifecycle_headless(tmp_path: Path):
     """CaelusCoreService starts, health checks, and stops cleanly without Qt."""
     # Use unique test SID and isolated config/data_dir to prevent host state leakage
     test_sid = "S-1-5-21-test-lifecycle-001"
-    cfg = CaelusConfig(workspace_root=tmp_path, data_dir=tmp_path / "data")
+    cfg = CaelusConfig(
+        workspace_root=tmp_path,
+        data_dir=tmp_path / "data",
+        memory=MemoryConfig(db_path=str(tmp_path / "data" / "memory.db")),
+        obsidian=ObsidianConfig(enabled=False),
+    )
     service = CaelusCoreService(cfg=cfg, user_sid=test_sid)
 
     assert service.is_running is False
@@ -65,7 +70,12 @@ async def test_duplicate_instance_mutex_rejected(tmp_path: Path):
         pytest.skip("Win32 mutex enforcement test requires Windows")
 
     test_sid = "S-1-5-21-test-mutex-collision-002"
-    cfg = CaelusConfig(workspace_root=tmp_path, data_dir=tmp_path / "data")
+    cfg = CaelusConfig(
+        workspace_root=tmp_path,
+        data_dir=tmp_path / "data",
+        memory=MemoryConfig(db_path=str(tmp_path / "data" / "memory.db")),
+        obsidian=ObsidianConfig(enabled=False),
+    )
     service1 = CaelusCoreService(cfg=cfg, user_sid=test_sid)
     service2 = CaelusCoreService(cfg=cfg, user_sid=test_sid)
 
@@ -112,7 +122,12 @@ async def test_dispatch_turn_streaming(tmp_path: Path):
 
     mock_gateway.stream_chat = fake_stream_chat
 
-    cfg = CaelusConfig(workspace_root=tmp_path, data_dir=tmp_path / "data")
+    cfg = CaelusConfig(
+        workspace_root=tmp_path,
+        data_dir=tmp_path / "data",
+        memory=MemoryConfig(db_path=str(tmp_path / "data" / "memory.db")),
+        obsidian=ObsidianConfig(enabled=False),
+    )
     service = CaelusCoreService(
         cfg=cfg,
         gateway=mock_gateway,

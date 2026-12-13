@@ -229,10 +229,34 @@ class SQLiteMemoryStore:
                         weight REAL NOT NULL DEFAULT 1.0,
                         vault_rel_path TEXT,
                         created_at REAL NOT NULL,
+                        confidence REAL NOT NULL DEFAULT 1.0,
+                        valid_from REAL,
+                        valid_until REAL,
+                        provenance_id TEXT,
                         UNIQUE(source_id, target_id, relation)
                     );
                 """)
+                existing_edge_cols = {r[1] for r in cur.execute("PRAGMA table_info(kg_edges);").fetchall()}
+                for col_name, col_def in (
+                    ("confidence", "REAL NOT NULL DEFAULT 1.0"),
+                    ("valid_from", "REAL"),
+                    ("valid_until", "REAL"),
+                    ("provenance_id", "TEXT"),
+                ):
+                    if col_name not in existing_edge_cols:
+                        cur.execute(f"ALTER TABLE kg_edges ADD COLUMN {col_name} {col_def};")
                 cur.execute("CREATE INDEX IF NOT EXISTS idx_kg_edges_source ON kg_edges(source_id);")
+                cur.execute("CREATE INDEX IF NOT EXISTS idx_kg_edges_target ON kg_edges(target_id);")
+
+                cur.execute("""
+                    CREATE TABLE IF NOT EXISTS kg_aliases (
+                        alias_id TEXT PRIMARY KEY,
+                        canonical_id TEXT NOT NULL,
+                        confidence REAL NOT NULL DEFAULT 1.0,
+                        created_at REAL NOT NULL
+                    );
+                """)
+                cur.execute("CREATE INDEX IF NOT EXISTS idx_kg_aliases_canon ON kg_aliases(canonical_id);")
                 cur.execute("CREATE INDEX IF NOT EXISTS idx_kg_edges_target ON kg_edges(target_id);")
 
                 # Check FTS5 availability
@@ -1587,7 +1611,10 @@ class SQLiteMemoryStore:
             now = time.time()
             try:
                 cur.execute("BEGIN IMMEDIATE;")
-                cur.execute("DELETE FROM kg_edges WHERE source_id = ?;", (source_id,))
+                cur.execute(
+                    "DELETE FROM kg_edges WHERE source_id = ? AND (vault_rel_path IS NOT NULL OR relation IN ('wikilink', 'tagged'));",
+                    (source_id,),
+                )
                 for target_id, relation, weight in edges:
                     if not target_id or target_id == source_id:
                         continue
@@ -1652,19 +1679,189 @@ class SQLiteMemoryStore:
         """Retrieve a Knowledge Graph node by id."""
         return await asyncio.to_thread(self.get_kg_node_sync, node_id)
 
-    async def get_kg_neighbors(self, node_id: str, depth: int = 1, limit: int = 25) -> Dict[str, Any]:
-        """Traverse outgoing and incoming Knowledge Graph edges up to `depth` hops (1..2)."""
-        return await asyncio.to_thread(self._sync_get_kg_neighbors, node_id, depth, limit)
+    async def register_kg_alias(
+        self,
+        alias_id: str,
+        canonical_id: str,
+        confidence: float = 1.0,
+    ) -> None:
+        """Registers an entity alias mapping alias_id -> canonical_id."""
+        await self._run_write(self._sync_register_kg_alias, alias_id, canonical_id, confidence)
 
-    def _sync_get_kg_neighbors(self, node_id: str, depth: int = 1, limit: int = 25) -> Dict[str, Any]:
+    def _sync_register_kg_alias(
+        self,
+        alias_id: str,
+        canonical_id: str,
+        confidence: float = 1.0,
+    ) -> None:
+        a = " ".join(alias_id.strip().split()).lower()
+        c = " ".join(canonical_id.strip().split()).lower()
+        if not a or not c or a == c:
+            return
+        with self._lock:
+            if self._conn is None:
+                raise RuntimeError("Database connection is closed.")
+            cur = self._conn.cursor()
+            try:
+                cur.execute("BEGIN IMMEDIATE;")
+                cur.execute(
+                    """
+                    INSERT INTO kg_aliases (alias_id, canonical_id, confidence, created_at)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT(alias_id) DO UPDATE SET
+                        canonical_id = excluded.canonical_id,
+                        confidence = excluded.confidence;
+                    """,
+                    (a, c, float(confidence), time.time()),
+                )
+                cur.execute("COMMIT;")
+            except Exception:
+                try:
+                    cur.execute("ROLLBACK;")
+                except Exception:
+                    pass
+                raise
+            finally:
+                cur.close()
+
+    def resolve_kg_alias_sync(self, node_id: str) -> str:
+        """Resolves an entity alias to its canonical kg_nodes ID."""
         canonical = " ".join(node_id.strip().split()).lower()
-        max_depth = max(1, min(int(depth), 2))
+        if not canonical:
+            return canonical
+        with self._reader_conn() as rconn:
+            cur = rconn.cursor()
+            try:
+                seen = {canonical}
+                curr = canonical
+                for _ in range(4):
+                    cur.execute("SELECT canonical_id FROM kg_aliases WHERE alias_id = ?;", (curr,))
+                    row = cur.fetchone()
+                    if not row or not row[0] or row[0] in seen:
+                        break
+                    curr = row[0]
+                    seen.add(curr)
+                return curr
+            finally:
+                cur.close()
+
+    async def upsert_kg_relation(
+        self,
+        source_id: str,
+        target_id: str,
+        relation: str,
+        weight: float = 1.0,
+        confidence: float = 1.0,
+        valid_from: Optional[float] = None,
+        valid_until: Optional[float] = None,
+        provenance_id: Optional[str] = None,
+        source_title: Optional[str] = None,
+        target_title: Optional[str] = None,
+        node_type: str = "entity",
+    ) -> None:
+        """Upserts a typed, temporal, provenance-tracked KG relation edge."""
+        await self._run_write(
+            self._sync_upsert_kg_relation,
+            source_id,
+            target_id,
+            relation,
+            weight,
+            confidence,
+            valid_from,
+            valid_until,
+            provenance_id,
+            source_title,
+            target_title,
+            node_type,
+        )
+
+    def _sync_upsert_kg_relation(
+        self,
+        source_id: str,
+        target_id: str,
+        relation: str,
+        weight: float = 1.0,
+        confidence: float = 1.0,
+        valid_from: Optional[float] = None,
+        valid_until: Optional[float] = None,
+        provenance_id: Optional[str] = None,
+        source_title: Optional[str] = None,
+        target_title: Optional[str] = None,
+        node_type: str = "entity",
+    ) -> None:
+        src = self.resolve_kg_alias_sync(source_id)
+        tgt = self.resolve_kg_alias_sync(target_id)
+        rel = " ".join(relation.strip().split()).lower() or "related_to"
+        if not src or not tgt or src == tgt:
+            return
+        now = time.time()
+        vf = float(valid_from) if valid_from is not None else now
+        with self._lock:
+            if self._conn is None:
+                raise RuntimeError("Database connection is closed.")
+            cur = self._conn.cursor()
+            try:
+                cur.execute("BEGIN IMMEDIATE;")
+                for nid, title in ((src, source_title or src), (tgt, target_title or tgt)):
+                    cur.execute(
+                        """
+                        INSERT INTO kg_nodes (id, title, node_type, updated_at)
+                        VALUES (?, ?, ?, ?)
+                        ON CONFLICT(id) DO NOTHING;
+                        """,
+                        (nid, title, node_type, now),
+                    )
+                cur.execute(
+                    """
+                    INSERT INTO kg_edges (
+                        source_id, target_id, relation, weight, created_at,
+                        confidence, valid_from, valid_until, provenance_id
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(source_id, target_id, relation) DO UPDATE SET
+                        weight = MAX(kg_edges.weight, excluded.weight),
+                        confidence = excluded.confidence,
+                        valid_from = COALESCE(kg_edges.valid_from, excluded.valid_from),
+                        valid_until = excluded.valid_until,
+                        provenance_id = COALESCE(excluded.provenance_id, kg_edges.provenance_id);
+                    """,
+                    (src, tgt, rel, float(weight), now, float(confidence), vf, valid_until, provenance_id),
+                )
+                cur.execute("COMMIT;")
+            except Exception:
+                try:
+                    cur.execute("ROLLBACK;")
+                except Exception:
+                    pass
+                raise
+            finally:
+                cur.close()
+
+    async def get_kg_neighbors(
+        self,
+        node_id: str,
+        depth: int = 1,
+        limit: int = 25,
+        include_expired: bool = False,
+    ) -> Dict[str, Any]:
+        """Traverse outgoing and incoming Knowledge Graph edges up to `depth` hops (1..3)."""
+        return await asyncio.to_thread(self._sync_get_kg_neighbors, node_id, depth, limit, include_expired)
+
+    def _sync_get_kg_neighbors(
+        self,
+        node_id: str,
+        depth: int = 1,
+        limit: int = 25,
+        include_expired: bool = False,
+    ) -> Dict[str, Any]:
+        canonical = self.resolve_kg_alias_sync(node_id)
+        max_depth = max(1, min(int(depth), 3))
         max_edges = max(1, min(int(limit), 100))
         visited = {canonical}
         frontier = [canonical]
         edges_out: List[Dict[str, Any]] = []
         seen_edges: Set[tuple[str, str, str]] = set()
         nodes_meta: Dict[str, Dict[str, Any]] = {}
+        now = time.time()
 
         with self._reader_conn() as rconn:
             cur = rconn.cursor()
@@ -1688,30 +1885,41 @@ class SQLiteMemoryStore:
                         break
                     next_frontier: List[str] = []
                     placeholders = ",".join("?" for _ in frontier)
+                    expiry_clause = "" if include_expired else "AND (valid_until IS NULL OR valid_until > ?)"
+                    query_params: List[Any] = [*frontier, *frontier]
+                    if not include_expired:
+                        query_params.append(now)
+                    query_params.append(max_edges * 2)
                     cur.execute(
                         f"""
-                        SELECT source_id, target_id, relation, weight
+                        SELECT source_id, target_id, relation, weight, confidence, provenance_id
                         FROM kg_edges
-                        WHERE source_id IN ({placeholders}) OR target_id IN ({placeholders})
+                        WHERE (source_id IN ({placeholders}) OR target_id IN ({placeholders}))
+                          {expiry_clause}
                         ORDER BY weight DESC, id ASC
                         LIMIT ?;
                         """,
-                        (*frontier, *frontier, max_edges * 2),
+                        tuple(query_params),
                     )
                     rows = cur.fetchall()
                     neighbor_ids: List[str] = []
-                    for src, tgt, rel, w in rows:
+                    for src, tgt, rel, w, conf, prov_id in rows:
                         edge_key = (src, tgt, rel)
                         if edge_key in seen_edges:
                             continue
                         seen_edges.add(edge_key)
-                        edges_out.append({
+                        edge_dict: Dict[str, Any] = {
                             "source": src,
                             "target": tgt,
                             "relation": rel,
                             "weight": w,
                             "hop": hop + 1,
-                        })
+                        }
+                        if conf is not None and float(conf) != 1.0:
+                            edge_dict["confidence"] = float(conf)
+                        if prov_id:
+                            edge_dict["provenance_id"] = prov_id
+                        edges_out.append(edge_dict)
                         for cand in (src, tgt):
                             if cand not in visited:
                                 visited.add(cand)

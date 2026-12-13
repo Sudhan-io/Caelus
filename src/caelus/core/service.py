@@ -287,6 +287,9 @@ class CaelusCoreService:
         self.retriever: Optional[HybridRetriever] = None
         self.compactor: Optional[ContextCompactor] = None
         self.obsidian_vault: Optional[Any] = None
+        self.obsidian_sync: Optional[Any] = None
+        self.vault_auditor: Optional[Any] = None
+        self.graph_rag: Optional[Any] = None
 
         self.orchestrator: Optional[AgentOrchestrator] = None
         self.consolidator: Optional[AutoDreamConsolidator] = None
@@ -886,18 +889,37 @@ class CaelusCoreService:
             self.quarantine_mode = True
             self.quarantine_reason = f"MemoryInitError: {mem_err}"
 
-        # 3b. Initialize Obsidian Vault & Knowledge Graph connector if enabled
+        # 3b. Initialize Obsidian Vault, live watchdog coordinator, VaultAuditor & GraphRAGEngine
         try:
             obs_cfg = getattr(self.cfg, "obsidian", None)
             if obs_cfg is not None and obs_cfg.enabled and obs_cfg.resolved_vault_path is not None:
                 from caelus.memory.obsidian import ObsidianVault
+                from caelus.memory.obsidian_watcher import ObsidianSyncCoordinator
+                from caelus.memory.vault_auditor import VaultAuditor
                 vault = ObsidianVault(obs_cfg.resolved_vault_path, config=obs_cfg)
                 if vault.is_available():
                     self.obsidian_vault = vault
+                    self.vault_auditor = VaultAuditor(vault=vault, store=self.memory_store)
                     if self.memory_store is not None and not self.quarantine_mode:
                         await vault.sync_vault_to_store(self.memory_store)
+                        self.obsidian_sync = ObsidianSyncCoordinator(
+                            vault=vault,
+                            store=self.memory_store,
+                            sync_mode=getattr(obs_cfg, "sync_mode", "auto_watch"),
+                            debounce_ms=int(getattr(obs_cfg, "debounce_ms", 500)),
+                            is_busy_fn=lambda: (
+                                self._active_turns > 0
+                                or (self.resource_governor is not None and self.resource_governor.should_throttle_background())
+                            ),
+                            is_quarantined_fn=lambda: self.quarantine_mode,
+                        )
+                        self.obsidian_sync.start()
         except Exception as obs_err:
             logger.warning("Obsidian vault initialization failed: %s", obs_err)
+
+        if self.memory_store is not None and not self.quarantine_mode:
+            from caelus.memory.graph_rag import GraphRAGEngine
+            self.graph_rag = GraphRAGEngine(store=self.memory_store, retriever=self.retriever)
 
         # 4. Wire Firewall with memory & Obsidian references
         try:
@@ -984,6 +1006,12 @@ class CaelusCoreService:
 
         self._running = False
 
+        if self.obsidian_sync is not None:
+            try:
+                await self.obsidian_sync.stop()
+            except Exception as exc:
+                logger.debug("ObsidianSyncCoordinator stop error: %s", exc)
+
         if self.consolidator is not None:
             try:
                 await self.consolidator.stop()
@@ -995,13 +1023,13 @@ class CaelusCoreService:
                 await asyncio.to_thread(self.task_storage.close)
             except Exception as exc:
                 logger.debug("TaskStorage close error: %s", exc)
+            self.task_storage = None
 
         if self.cost_ledger is not None:
             try:
                 await asyncio.to_thread(self.cost_ledger.close)
             except Exception as exc:
                 logger.debug("CostLedger close error: %s", exc)
-            self.task_storage = None
 
         if self.memory_store:
             try:
@@ -1324,13 +1352,42 @@ class CaelusCoreService:
                     and query
                 ):
                     try:
-                        await self.memory_extractor.extract_and_store(
+                        extracted = await self.memory_extractor.extract_and_store(
                             user_text=query,
                             assistant_text=assistant_final_text,
                             session_id=session_id,
                         )
+                        if extracted and self.graph_rag is not None:
+                            for rec in extracted:
+                                await self.graph_rag.index_text_entities(rec.content, provenance_id=rec.id)
                     except Exception as ext_err:
                         logger.debug("Post-turn semantic extraction skipped: %s", ext_err)
+
+    async def get_kg_subgraph(self, entity: str, depth: int = 2, limit: int = 25) -> Dict[str, Any]:
+        """Queries the Knowledge Graph / GraphRAG subgraph for an entity or query string."""
+        if self.quarantine_mode:
+            raise RuntimeError("Knowledge Graph access is disabled while Core Quarantine Mode is active.")
+        if self.memory_store is None:
+            return {"root": entity, "nodes": [], "edges": []}
+        if self.graph_rag is not None and " " in (entity or "").strip():
+            res = await self.graph_rag.retrieve_with_graph(entity, limit=5, graph_depth=depth, max_graph_edges=limit)
+            return {
+                "root": entity,
+                "rewritten_query": res.rewritten_query,
+                "nodes": res.nodes,
+                "edges": res.edges,
+                "citations": res.citations,
+            }
+        return await self.memory_store.get_kg_neighbors(entity, depth=depth, limit=limit)
+
+    async def audit_obsidian_vault(self) -> Dict[str, Any]:
+        """Runs read-only Obsidian vault structural audit (broken links, orphans, duplicates, stale)."""
+        if self.quarantine_mode:
+            raise RuntimeError("Obsidian vault audit is disabled while Core Quarantine Mode is active.")
+        if self.vault_auditor is None:
+            return {"total_notes": 0, "broken_links": [], "orphan_notes": [], "duplicate_titles": {}, "stale_notes": []}
+        report = await self.vault_auditor.audit()
+        return report.model_dump(mode="json")
 
     def health_check(self) -> Dict[str, Any]:
         """Returns structured health diagnostics for the running service daemon."""
@@ -1388,6 +1445,12 @@ class CaelusCoreService:
             self.consolidator.store = new_store
         if self.memory_extractor is not None:
             self.memory_extractor.store = new_store
+        if self.obsidian_sync is not None:
+            self.obsidian_sync.store = new_store
+        if self.vault_auditor is not None:
+            self.vault_auditor.store = new_store
+        if self.graph_rag is not None:
+            self.graph_rag.store = new_store
 
     def list_backups(self) -> List[Dict[str, Any]]:
         """Lists .cbak encrypted backups in data_dir/backups sorted newest first."""

@@ -7,8 +7,10 @@ import sys
 import threading
 import time
 import pytest
+from pathlib import Path
 from unittest.mock import MagicMock
 
+from caelus.config import CaelusConfig, MemoryConfig, ObsidianConfig
 from caelus.core.service import CaelusCoreService
 from caelus.gateway.router import ModelGateway, RoutingPolicy
 from caelus.ipc.client import NamedPipeClient, PipeConnectionError
@@ -75,10 +77,16 @@ def test_frame_invalid_magic_and_size_limits():
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Named Pipe IPC requires Windows")
-def test_named_pipe_server_health_check_roundtrip():
+def test_named_pipe_server_health_check_roundtrip(tmp_path: Path):
     """NamedPipeServer and NamedPipeClient communicate cleanly over Win32 Named Pipe."""
     pipe_name = r"\\.\pipe\test-caelus-ipc-roundtrip-01"
-    core = CaelusCoreService(user_sid="test-sid-roundtrip", enforce_mutex=False)
+    cfg = CaelusConfig(
+        workspace_root=tmp_path,
+        data_dir=tmp_path / "data",
+        memory=MemoryConfig(db_path=str(tmp_path / "data" / "memory.db")),
+        obsidian=ObsidianConfig(enabled=False),
+    )
+    core = CaelusCoreService(cfg=cfg, user_sid="test-sid-roundtrip", enforce_mutex=False)
 
     server = NamedPipeServer(core_service=core, pipe_name=pipe_name)
     server.start()
@@ -104,9 +112,15 @@ def test_named_pipe_client_actionable_error_when_daemon_stopped():
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Named Pipe IPC requires Windows")
-def test_named_pipe_streaming_turn():
+def test_named_pipe_streaming_turn(tmp_path: Path):
     """NamedPipeServer streams token deltas to NamedPipeClient until STREAM_END."""
     pipe_name = r"\\.\pipe\test-caelus-ipc-stream-02"
+    cfg = CaelusConfig(
+        workspace_root=tmp_path,
+        data_dir=tmp_path / "data",
+        memory=MemoryConfig(db_path=str(tmp_path / "data" / "memory.db")),
+        obsidian=ObsidianConfig(enabled=False),
+    )
 
     mock_gateway = MagicMock(spec=ModelGateway)
     mock_gateway.policy = RoutingPolicy.LOCAL_ONLY
@@ -117,7 +131,7 @@ def test_named_pipe_streaming_turn():
 
     mock_gateway.stream_chat = fake_stream_chat
 
-    core = CaelusCoreService(gateway=mock_gateway, user_sid="test-sid-stream", enforce_mutex=False)
+    core = CaelusCoreService(cfg=cfg, gateway=mock_gateway, user_sid="test-sid-stream", enforce_mutex=False)
     asyncio.run(core.start())
 
     server = NamedPipeServer(core_service=core, pipe_name=pipe_name)
@@ -133,10 +147,16 @@ def test_named_pipe_streaming_turn():
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Named Pipe IPC requires Windows")
-def test_concurrent_named_pipe_clients():
+def test_concurrent_named_pipe_clients(tmp_path: Path):
     """Multiple concurrent clients can query NamedPipeServer without blocking."""
     pipe_name = r"\\.\pipe\test-caelus-ipc-concurrent-03"
-    core = CaelusCoreService(user_sid="test-sid-concurrent", enforce_mutex=False)
+    cfg = CaelusConfig(
+        workspace_root=tmp_path,
+        data_dir=tmp_path / "data",
+        memory=MemoryConfig(db_path=str(tmp_path / "data" / "memory.db")),
+        obsidian=ObsidianConfig(enabled=False),
+    )
+    core = CaelusCoreService(cfg=cfg, user_sid="test-sid-concurrent", enforce_mutex=False)
 
     server = NamedPipeServer(core_service=core, pipe_name=pipe_name)
     server.start()

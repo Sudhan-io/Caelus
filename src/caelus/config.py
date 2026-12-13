@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 import shutil
 import sys
-from typing import Optional, Union
+from typing import Literal, Optional, Union
 from pydantic import BaseModel, Field, ValidationError, field_validator
 import keyring
 
@@ -169,6 +169,11 @@ class ObsidianConfig(BaseModel):
         description="Export curated non-history memories as Markdown notes during autoDream idle cycles",
     )
     max_note_bytes: int = Field(default=512 * 1024, description="Maximum Markdown file size in bytes to index")
+    sync_mode: Literal["auto_watch", "manual_only", "paused"] = Field(
+        default="auto_watch",
+        description="Obsidian synchronization policy: live watchdog, manual only, or paused",
+    )
+    debounce_ms: int = Field(default=500, ge=50, le=10000, description="Filesystem event debounce window in ms")
 
     @field_validator("vault_path", mode="before")
     @classmethod
