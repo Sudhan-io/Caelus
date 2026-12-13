@@ -39,7 +39,7 @@ def explain_permission_sync(
     safe_args = sanitize_audit_arguments(arguments or {}, tool_name=tool_name)
 
     target_hint = ""
-    for key in ("url", "path", "file_path", "target", "relative_path", "command", "pid", "app_name"):
+    for key in ("url", "path", "file_path", "target", "relative_path", "command", "pid", "app_name", "mark_id", "keys", "x"):
         if key in safe_args and safe_args[key] is not None:
             val = str(safe_args[key])
             if len(val) > 120:

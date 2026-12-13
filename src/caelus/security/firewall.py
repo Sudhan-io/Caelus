@@ -206,6 +206,8 @@ TIER_1_TOOLS: Set[str] = {
     "tool_search",
     "call_deferred_tool",
     "uia_inspect_window",
+    "clipboard_read",
+    "screen_som_annotate",
 }
 
 TIER_2_TOOLS: Set[str] = {
@@ -216,6 +218,7 @@ TIER_2_TOOLS: Set[str] = {
     "write_obsidian_note",
     "screen_capture",
     "http_fetch",
+    "clipboard_write",
 }
 
 TIER_3_TOOLS: Set[str] = {
@@ -224,6 +227,10 @@ TIER_3_TOOLS: Set[str] = {
     "kill_process",
     "uia_click_element",
     "uia_type_field",
+    "uia_scroll",
+    "uia_drag",
+    "uia_hotkey",
+    "uia_click_mark",
 }
 
 
@@ -954,6 +961,12 @@ class ToolExecutor:
             self._ocr_engine = WindowsOcrEngine()
         return self._ocr_engine
 
+    def get_som_engine(self):
+        if getattr(self, "_som_engine", None) is None:
+            from caelus.tools.som_grounding import SomGroundingEngine
+            self._som_engine = SomGroundingEngine()
+        return self._som_engine
+
     def get_mcp_host(self):
         if getattr(self, "_mcp_host", None) is None:
             from caelus.tools.mcp_client import McpHostManager
@@ -1458,6 +1471,105 @@ class ToolExecutor:
                 ocr,
             )
 
+        if tool_name == "uia_scroll":
+            from caelus.tools.uia import uia_scroll
+            sid = getattr(self._firewall, "user_sid", None) if self._firewall is not None else None
+            return await asyncio.to_thread(
+                uia_scroll,
+                int(arguments["x"]),
+                int(arguments["y"]),
+                str(arguments.get("direction", "down")),
+                int(arguments.get("clicks", 3)),
+                sid,
+            )
+
+        if tool_name == "uia_drag":
+            from caelus.tools.uia import uia_drag
+            sid = getattr(self._firewall, "user_sid", None) if self._firewall is not None else None
+            return await asyncio.to_thread(
+                uia_drag,
+                int(arguments["start_x"]),
+                int(arguments["start_y"]),
+                int(arguments["end_x"]),
+                int(arguments["end_y"]),
+                str(arguments.get("button", "left")),
+                8,
+                sid,
+            )
+
+        if tool_name == "uia_hotkey":
+            from caelus.tools.uia import uia_hotkey
+            sid = getattr(self._firewall, "user_sid", None) if self._firewall is not None else None
+            return await asyncio.to_thread(
+                uia_hotkey,
+                list(arguments["keys"]),
+                sid,
+            )
+
+        if tool_name == "clipboard_read":
+            from caelus.tools.uia import clipboard_read
+            return await asyncio.to_thread(clipboard_read, int(arguments.get("max_chars", 4000)))
+
+        if tool_name == "clipboard_write":
+            from caelus.tools.uia import clipboard_write
+            sid = getattr(self._firewall, "user_sid", None) if self._firewall is not None else None
+            return await asyncio.to_thread(clipboard_write, str(arguments["text"]), sid)
+
+        if tool_name == "screen_som_annotate":
+            from caelus.tools.uia import uia_inspect_window
+            from caelus.tools.vision_capture import capture_screen
+            import base64
+            import tempfile
+            mon_idx = int(arguments.get("monitor_index", 0))
+            max_marks = int(arguments.get("max_marks", 40))
+
+            def _run_som() -> Dict[str, Any]:
+                cap = capture_screen(mon_idx)
+                b64 = cap.get("image_base64") or ""
+                png_bytes = base64.b64decode(b64)
+                uia_res = uia_inspect_window(max_elements=max_marks)
+                uia_els = uia_res.get("elements") or []
+                ocr_boxes: List[Dict[str, Any]] = []
+                ocr = self.get_ocr_engine()
+                with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tf:
+                    tf.write(png_bytes)
+                    tmp_img = Path(tf.name)
+                try:
+                    ocr_boxes = ocr.extract_boxes_from_image(tmp_img)
+                finally:
+                    try:
+                        tmp_img.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                transform = cap.get("transform") or {}
+                som = self.get_som_engine().annotate(
+                    png_bytes,
+                    uia_elements=uia_els,
+                    ocr_boxes=ocr_boxes,
+                    max_marks=max_marks,
+                    origin_x=int(transform.get("origin_x", 0)),
+                    origin_y=int(transform.get("origin_y", 0)),
+                )
+                return som.to_tool_payload()
+
+            return await asyncio.to_thread(_run_som)
+
+        if tool_name == "uia_click_mark":
+            from caelus.tools.uia import uia_click_element
+            sid = getattr(self._firewall, "user_sid", None) if self._firewall is not None else None
+            if "x" in arguments and "y" in arguments:
+                tx, ty = int(arguments["x"]), int(arguments["y"])
+            else:
+                mark = self.get_som_engine().resolve_mark(int(arguments["mark_id"]))
+                tx, ty = int(mark["x"]), int(mark["y"])
+            return await asyncio.to_thread(
+                uia_click_element,
+                tx,
+                ty,
+                str(arguments.get("button", "left")),
+                sid,
+            )
+
         if tool_name == "find_symbols":
             from caelus.tools.ast_indexer import find_symbols
             target_p = Path(arguments["path"]) if arguments.get("path") else None
@@ -1735,6 +1847,9 @@ class ExecutionFirewall:
         role_id: Optional[str] = None,
     ) -> AuthorizedToolCall:
         """Central authorization entrypoint validating policies, boundaries, and approvals."""
+        if tool_name == "uia_click_mark" and "mark_id" in arguments and ("x" not in arguments or "y" not in arguments):
+            mark = self.executor.get_som_engine().resolve_mark(int(arguments["mark_id"]))
+            arguments = {**arguments, "x": mark["x"], "y": mark["y"]}
         return await self.authorizer.authorize_tool_call(
             tool_name=tool_name,
             arguments=arguments,

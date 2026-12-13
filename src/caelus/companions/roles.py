@@ -147,6 +147,11 @@ _SCHOLAR_DENIED: FrozenSet[str] = frozenset({
     "run_build_tests",
     "uia_click_element",
     "uia_type_field",
+    "uia_scroll",
+    "uia_drag",
+    "uia_hotkey",
+    "uia_click_mark",
+    "clipboard_write",
     "focus_application",
 })
 
@@ -165,6 +170,8 @@ _ADVISOR_ALLOWED: FrozenSet[str] = frozenset({
     "write_obsidian_note",
     "uia_inspect_window",
     "screen_capture",
+    "screen_som_annotate",
+    "clipboard_read",
     "ocr_screen_region",
     "browser_navigate",
     "browser_inspect",
@@ -186,6 +193,11 @@ _ADVISOR_DENIED: FrozenSet[str] = frozenset({
     "run_build_tests",
     "uia_click_element",
     "uia_type_field",
+    "uia_scroll",
+    "uia_drag",
+    "uia_hotkey",
+    "uia_click_mark",
+    "clipboard_write",
 })
 
 _COMPANION_ALLOWED: FrozenSet[str] = frozenset({
@@ -202,6 +214,8 @@ _COMPANION_ALLOWED: FrozenSet[str] = frozenset({
     "focus_application",
     "uia_inspect_window",
     "screen_capture",
+    "screen_som_annotate",
+    "clipboard_read",
     "ocr_screen_region",
     "browser_navigate",
     "browser_inspect",
@@ -224,6 +238,11 @@ _COMPANION_DENIED: FrozenSet[str] = frozenset({
     "run_build_tests",
     "uia_click_element",
     "uia_type_field",
+    "uia_scroll",
+    "uia_drag",
+    "uia_hotkey",
+    "uia_click_mark",
+    "clipboard_write",
 })
 
 

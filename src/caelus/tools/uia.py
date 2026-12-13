@@ -396,10 +396,14 @@ def uia_click_element(
     if sys.platform != "win32":
         raise RuntimeError("uia_click_element requires Windows.")
 
+    if button not in ("left", "right", "double"):
+        raise ValueError(f"Unsupported mouse button: {button!r}")
+
     user32, kernel32 = _get_win32()
     h_abort = open_or_create_abort_event(user_sid)
     down_flag = 0x0008 if button == "right" else 0x0002
     up_flag = 0x0010 if button == "right" else 0x0004
+    click_count = 2 if button == "double" else 1
     mouse_down_sent = False
     try:
         if is_abort_signaled(h_abort):
@@ -418,21 +422,27 @@ def uia_click_element(
         if is_abort_signaled(h_abort):
             raise PermissionDeniedError("UIA action aborted via Ctrl+Alt+Esc.")
 
-        inp_down = INPUT(type=0)
-        inp_down.u.mi = _MOUSEINPUT(dx=0, dy=0, mouseData=0, dwFlags=down_flag, time=0, dwExtraInfo=0)
-        if user32.SendInput(1, ctypes.byref(inp_down), ctypes.sizeof(INPUT)) != 1:
-            raise PermissionDeniedError("SendInput(mouse_down) blocked (likely UIPI elevation boundary).")
-        mouse_down_sent = True
-        time.sleep(0.01)
+        for click_idx in range(click_count):
+            if click_idx > 0:
+                time.sleep(0.04)
+                if is_abort_signaled(h_abort):
+                    raise PermissionDeniedError("UIA double-click aborted via Ctrl+Alt+Esc.")
 
-        if is_abort_signaled(h_abort):
-            raise PermissionDeniedError("UIA click aborted mid-action.")
+            inp_down = INPUT(type=0)
+            inp_down.u.mi = _MOUSEINPUT(dx=0, dy=0, mouseData=0, dwFlags=down_flag, time=0, dwExtraInfo=0)
+            if user32.SendInput(1, ctypes.byref(inp_down), ctypes.sizeof(INPUT)) != 1:
+                raise PermissionDeniedError("SendInput(mouse_down) blocked (likely UIPI elevation boundary).")
+            mouse_down_sent = True
+            time.sleep(0.01)
 
-        inp_up = INPUT(type=0)
-        inp_up.u.mi = _MOUSEINPUT(dx=0, dy=0, mouseData=0, dwFlags=up_flag, time=0, dwExtraInfo=0)
-        if user32.SendInput(1, ctypes.byref(inp_up), ctypes.sizeof(INPUT)) != 1:
-            raise PermissionDeniedError("SendInput(mouse_up) blocked.")
-        mouse_down_sent = False
+            if is_abort_signaled(h_abort):
+                raise PermissionDeniedError("UIA click aborted mid-action.")
+
+            inp_up = INPUT(type=0)
+            inp_up.u.mi = _MOUSEINPUT(dx=0, dy=0, mouseData=0, dwFlags=up_flag, time=0, dwExtraInfo=0)
+            if user32.SendInput(1, ctypes.byref(inp_up), ctypes.sizeof(INPUT)) != 1:
+                raise PermissionDeniedError("SendInput(mouse_up) blocked.")
+            mouse_down_sent = False
 
         return f"Clicked ({x}, {y}) on window PID {owner_pid} ({button})."
     finally:
@@ -603,6 +613,281 @@ def uia_type_field(
             )
 
         return f"Typed {len(text)} characters into window PID {owner_pid} (HWND {root_hwnd})."
+    finally:
+        if h_abort:
+            kernel32.CloseHandle(h_abort)
+
+
+_VK_MAP: Dict[str, int] = {
+    "ctrl": 0x11,
+    "control": 0x11,
+    "alt": 0x12,
+    "menu": 0x12,
+    "shift": 0x10,
+    "win": 0x5B,
+    "lwin": 0x5B,
+    "enter": 0x0D,
+    "return": 0x0D,
+    "tab": 0x09,
+    "esc": 0x1B,
+    "escape": 0x1B,
+    "space": 0x20,
+    "backspace": 0x08,
+    "delete": 0x2E,
+    "del": 0x2E,
+    "up": 0x26,
+    "down": 0x28,
+    "left": 0x25,
+    "right": 0x27,
+    "home": 0x24,
+    "end": 0x23,
+    "pgup": 0x21,
+    "pgdn": 0x22,
+}
+for _fn in range(1, 13):
+    _VK_MAP[f"f{_fn}"] = 0x6F + _fn
+
+
+def _resolve_vk(key: str) -> int:
+    k = (key or "").strip().lower()
+    if k in _VK_MAP:
+        return _VK_MAP[k]
+    if len(k) == 1 and "a" <= k <= "z":
+        return ord(k.upper())
+    if len(k) == 1 and "0" <= k <= "9":
+        return ord(k)
+    raise ValueError(f"Unsupported key in uia_hotkey: {key!r}")
+
+
+def uia_scroll(
+    x: int,
+    y: int,
+    direction: str = "down",
+    clicks: int = 3,
+    user_sid: Optional[str] = None,
+    blocked_hwnds: Optional[Iterable[int]] = None,
+    blocked_pids: Optional[Iterable[int]] = None,
+) -> str:
+    """Scrolls at physical coordinates (x, y) via Win32 SendInput with anti-clickjacking & abort guard."""
+    if sys.platform != "win32":
+        raise RuntimeError("uia_scroll requires Windows.")
+    dir_norm = (direction or "down").strip().lower()
+    if dir_norm not in ("up", "down", "left", "right"):
+        raise ValueError(f"Unsupported scroll direction: {direction!r}")
+    steps = max(1, min(20, int(clicks)))
+    user32, kernel32 = _get_win32()
+    h_abort = open_or_create_abort_event(user_sid)
+    try:
+        if is_abort_signaled(h_abort):
+            raise PermissionDeniedError("UIA scroll aborted via Ctrl+Alt+Esc.")
+        _hwnd, _root_hwnd, owner_pid = check_point_target_safe(
+            x, y, blocked_hwnds=blocked_hwnds, blocked_pids=blocked_pids
+        )
+        user32.SetCursorPos(int(x), int(y))
+        MOUSEEVENTF_WHEEL = 0x0800
+        MOUSEEVENTF_HWHEEL = 0x1000
+        WHEEL_DELTA = 120
+        is_horiz = dir_norm in ("left", "right")
+        dw_flag = MOUSEEVENTF_HWHEEL if is_horiz else MOUSEEVENTF_WHEEL
+        sign = 1 if dir_norm in ("up", "right") else -1
+        delta = sign * WHEEL_DELTA * steps
+        inp = INPUT(type=0)
+        inp.u.mi = _MOUSEINPUT(dx=0, dy=0, mouseData=ctypes.c_uint32(delta).value, dwFlags=dw_flag, time=0, dwExtraInfo=0)
+        if user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(INPUT)) != 1:
+            raise PermissionDeniedError("SendInput(scroll) blocked (likely UIPI).")
+        return f"Scrolled {dir_norm} x{steps} at ({x}, {y}) on PID {owner_pid}."
+    finally:
+        if h_abort:
+            kernel32.CloseHandle(h_abort)
+
+
+def uia_drag(
+    start_x: int,
+    start_y: int,
+    end_x: int,
+    end_y: int,
+    button: str = "left",
+    steps: int = 8,
+    user_sid: Optional[str] = None,
+    blocked_hwnds: Optional[Iterable[int]] = None,
+    blocked_pids: Optional[Iterable[int]] = None,
+) -> str:
+    """Drags from (start_x, start_y) to (end_x, end_y) with start/end anti-clickjacking & abort guard."""
+    if sys.platform != "win32":
+        raise RuntimeError("uia_drag requires Windows.")
+    if button not in ("left", "right"):
+        raise ValueError(f"Unsupported drag button: {button!r}")
+    user32, kernel32 = _get_win32()
+    h_abort = open_or_create_abort_event(user_sid)
+    down_flag = 0x0008 if button == "right" else 0x0002
+    up_flag = 0x0010 if button == "right" else 0x0004
+    mouse_down_sent = False
+    try:
+        if is_abort_signaled(h_abort):
+            raise PermissionDeniedError("UIA drag aborted via Ctrl+Alt+Esc.")
+        _hwnd_s, _root_s, owner_pid = check_point_target_safe(
+            start_x, start_y, blocked_hwnds=blocked_hwnds, blocked_pids=blocked_pids
+        )
+        check_point_target_safe(
+            end_x, end_y, blocked_hwnds=blocked_hwnds, blocked_pids=blocked_pids
+        )
+        user32.SetCursorPos(int(start_x), int(start_y))
+        inp_down = INPUT(type=0)
+        inp_down.u.mi = _MOUSEINPUT(dx=0, dy=0, mouseData=0, dwFlags=down_flag, time=0, dwExtraInfo=0)
+        if user32.SendInput(1, ctypes.byref(inp_down), ctypes.sizeof(INPUT)) != 1:
+            raise PermissionDeniedError("SendInput(drag_down) blocked.")
+        mouse_down_sent = True
+        n_steps = max(2, min(30, int(steps)))
+        for idx in range(1, n_steps + 1):
+            if is_abort_signaled(h_abort):
+                raise PermissionDeniedError("UIA drag aborted mid-stream.")
+            ix = int(round(start_x + (end_x - start_x) * (idx / n_steps)))
+            iy = int(round(start_y + (end_y - start_y) * (idx / n_steps)))
+            user32.SetCursorPos(ix, iy)
+            time.sleep(0.01)
+        inp_up = INPUT(type=0)
+        inp_up.u.mi = _MOUSEINPUT(dx=0, dy=0, mouseData=0, dwFlags=up_flag, time=0, dwExtraInfo=0)
+        if user32.SendInput(1, ctypes.byref(inp_up), ctypes.sizeof(INPUT)) != 1:
+            raise PermissionDeniedError("SendInput(drag_up) blocked.")
+        mouse_down_sent = False
+        return f"Dragged {button} from ({start_x}, {start_y}) to ({end_x}, {end_y}) on PID {owner_pid}."
+    finally:
+        if mouse_down_sent:
+            inp_up = INPUT(type=0)
+            inp_up.u.mi = _MOUSEINPUT(dx=0, dy=0, mouseData=0, dwFlags=up_flag, time=0, dwExtraInfo=0)
+            user32.SendInput(1, ctypes.byref(inp_up), ctypes.sizeof(INPUT))
+        if h_abort:
+            kernel32.CloseHandle(h_abort)
+
+
+def uia_hotkey(
+    keys: List[str],
+    user_sid: Optional[str] = None,
+    blocked_hwnds: Optional[Iterable[int]] = None,
+    blocked_pids: Optional[Iterable[int]] = None,
+) -> str:
+    """Sends a bounded keyboard shortcut chord (e.g. ['ctrl', 'c']) to a verified foreground window."""
+    if sys.platform != "win32":
+        raise RuntimeError("uia_hotkey requires Windows.")
+    if not keys or len(keys) > 4:
+        raise ValueError("uia_hotkey requires 1 to 4 keys.")
+    vks = [_resolve_vk(k) for k in keys]
+    user32, kernel32 = _get_win32()
+    h_abort = open_or_create_abort_event(user_sid)
+    KEYEVENTF_KEYUP = 0x0002
+    pressed: List[int] = []
+    try:
+        if is_abort_signaled(h_abort):
+            raise PermissionDeniedError("UIA hotkey aborted via Ctrl+Alt+Esc.")
+        fg = int(user32.GetForegroundWindow())
+        _, owner_pid = verify_target_not_self_or_protected(
+            fg, blocked_hwnds=blocked_hwnds, blocked_pids=blocked_pids
+        )
+        if _is_password_control(fg):
+            raise PermissionDeniedError("Blocked: focused control is a password field.")
+        for vk in vks:
+            if is_abort_signaled(h_abort):
+                raise PermissionDeniedError("UIA hotkey aborted mid-chord.")
+            inp = INPUT(type=1)
+            inp.u.ki = _KEYBDINPUT(wVk=vk, wScan=0, dwFlags=0, time=0, dwExtraInfo=0)
+            if user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(INPUT)) != 1:
+                raise PermissionDeniedError("SendInput(hotkey_down) blocked (likely UIPI).")
+            pressed.append(vk)
+            time.sleep(0.005)
+        return f"Sent hotkey {'+'.join(keys)} to foreground PID {owner_pid} (HWND {fg})."
+    finally:
+        for vk in reversed(pressed):
+            inp_up = INPUT(type=1)
+            inp_up.u.ki = _KEYBDINPUT(wVk=vk, wScan=0, dwFlags=KEYEVENTF_KEYUP, time=0, dwExtraInfo=0)
+            user32.SendInput(1, ctypes.byref(inp_up), ctypes.sizeof(INPUT))
+        if h_abort:
+            kernel32.CloseHandle(h_abort)
+
+
+def clipboard_read(max_chars: int = 4000) -> str:
+    """Reads Windows clipboard text, scrubs secrets, and wraps it as untrusted external content."""
+    if sys.platform != "win32":
+        raise RuntimeError("clipboard_read requires Windows.")
+    from caelus.security.injection_guard import InjectionClassifier
+    from caelus.security.log_scrubber import scrub_secrets_from_string
+
+    CF_UNICODETEXT = 13
+    user32, kernel32 = _get_win32()
+    user32.OpenClipboard.argtypes = [wintypes.HWND]
+    user32.OpenClipboard.restype = wintypes.BOOL
+    user32.CloseClipboard.restype = wintypes.BOOL
+    user32.GetClipboardData.argtypes = [wintypes.UINT]
+    user32.GetClipboardData.restype = wintypes.HANDLE
+    kernel32.GlobalLock.argtypes = [wintypes.HANDLE]
+    kernel32.GlobalLock.restype = ctypes.c_void_p
+    kernel32.GlobalUnlock.argtypes = [wintypes.HANDLE]
+    kernel32.GlobalUnlock.restype = wintypes.BOOL
+
+    raw_text = ""
+    if not user32.OpenClipboard(None):
+        raise RuntimeError("Failed to open Windows clipboard.")
+    try:
+        handle = user32.GetClipboardData(CF_UNICODETEXT)
+        if handle:
+            ptr = kernel32.GlobalLock(handle)
+            if ptr:
+                try:
+                    raw_text = ctypes.wstring_at(ptr)
+                finally:
+                    kernel32.GlobalUnlock(handle)
+    finally:
+        user32.CloseClipboard()
+
+    scrubbed = scrub_secrets_from_string(raw_text)
+    return InjectionClassifier().wrap_untrusted_content(
+        scrubbed, source="clipboard", max_chars=max(100, int(max_chars))
+    )
+
+
+def clipboard_write(text: str, user_sid: Optional[str] = None) -> str:
+    """Writes UTF-16 text to the Windows clipboard after checking the UIA abort signal."""
+    if sys.platform != "win32":
+        raise RuntimeError("clipboard_write requires Windows.")
+    user32, kernel32 = _get_win32()
+    h_abort = open_or_create_abort_event(user_sid)
+    try:
+        if is_abort_signaled(h_abort):
+            raise PermissionDeniedError("Clipboard write aborted via Ctrl+Alt+Esc.")
+        CF_UNICODETEXT = 13
+        GMEM_MOVEABLE = 0x0002
+        data = (text or "").encode("utf-16-le") + b"\x00\x00"
+        kernel32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
+        kernel32.GlobalAlloc.restype = wintypes.HGLOBAL
+        kernel32.GlobalLock.argtypes = [wintypes.HGLOBAL]
+        kernel32.GlobalLock.restype = ctypes.c_void_p
+        kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
+        kernel32.GlobalFree.argtypes = [wintypes.HGLOBAL]
+        user32.OpenClipboard.argtypes = [wintypes.HWND]
+        user32.EmptyClipboard.restype = wintypes.BOOL
+        user32.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
+        user32.SetClipboardData.restype = wintypes.HANDLE
+
+        h_mem = kernel32.GlobalAlloc(GMEM_MOVEABLE, len(data))
+        if not h_mem:
+            raise RuntimeError("GlobalAlloc failed for clipboard write.")
+        ptr = kernel32.GlobalLock(h_mem)
+        if not ptr:
+            kernel32.GlobalFree(h_mem)
+            raise RuntimeError("GlobalLock failed for clipboard write.")
+        ctypes.memmove(ptr, data, len(data))
+        kernel32.GlobalUnlock(h_mem)
+
+        if not user32.OpenClipboard(None):
+            kernel32.GlobalFree(h_mem)
+            raise RuntimeError("Failed to open Windows clipboard.")
+        try:
+            user32.EmptyClipboard()
+            if not user32.SetClipboardData(CF_UNICODETEXT, h_mem):
+                kernel32.GlobalFree(h_mem)
+                raise RuntimeError("SetClipboardData failed.")
+        finally:
+            user32.CloseClipboard()
+        return f"Copied {len(text or '')} characters to Windows clipboard."
     finally:
         if h_abort:
             kernel32.CloseHandle(h_abort)

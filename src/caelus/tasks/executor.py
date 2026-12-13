@@ -358,6 +358,11 @@ class TaskExecutor:
             "http_fetch",
             "uia_click_element",
             "uia_type_field",
+            "uia_scroll",
+            "uia_drag",
+            "uia_hotkey",
+            "uia_click_mark",
+            "clipboard_write",
         }
         return tool_name in known_tier2_or_3
 

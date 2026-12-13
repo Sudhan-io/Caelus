@@ -376,7 +376,7 @@ class ToolRegistry:
                 "properties": {
                     "x": {"type": "integer"},
                     "y": {"type": "integer"},
-                    "button": {"type": "string", "enum": ["left", "right"]},
+                    "button": {"type": "string", "enum": ["left", "right", "double"]},
                 },
                 "additionalProperties": False,
             },
@@ -394,6 +394,113 @@ class ToolRegistry:
                     "x": {"type": "integer"},
                     "y": {"type": "integer"},
                     "text": {"type": "string"},
+                },
+                "additionalProperties": False,
+            },
+            requires_double_confirmation=True,
+        ))
+
+        self.register(ToolCapability(
+            name="uia_scroll",
+            tier=PermissionTier.TIER_3_HIGH_IMPACT,
+            description="Scrolls at physical screen coordinates (x, y) via Win32 SendInput",
+            parameters_schema={
+                "type": "object",
+                "required": ["x", "y"],
+                "properties": {
+                    "x": {"type": "integer"},
+                    "y": {"type": "integer"},
+                    "direction": {"type": "string", "enum": ["up", "down", "left", "right"]},
+                    "clicks": {"type": "integer"},
+                },
+                "additionalProperties": False,
+            },
+            requires_double_confirmation=True,
+        ))
+
+        self.register(ToolCapability(
+            name="uia_drag",
+            tier=PermissionTier.TIER_3_HIGH_IMPACT,
+            description="Drags pointer from (start_x, start_y) to (end_x, end_y) via Win32 SendInput",
+            parameters_schema={
+                "type": "object",
+                "required": ["start_x", "start_y", "end_x", "end_y"],
+                "properties": {
+                    "start_x": {"type": "integer"},
+                    "start_y": {"type": "integer"},
+                    "end_x": {"type": "integer"},
+                    "end_y": {"type": "integer"},
+                    "button": {"type": "string", "enum": ["left", "right"]},
+                },
+                "additionalProperties": False,
+            },
+            requires_double_confirmation=True,
+        ))
+
+        self.register(ToolCapability(
+            name="uia_hotkey",
+            tier=PermissionTier.TIER_3_HIGH_IMPACT,
+            description="Sends a 1-4 key keyboard shortcut chord to the verified foreground window",
+            parameters_schema={
+                "type": "object",
+                "required": ["keys"],
+                "properties": {
+                    "keys": {"type": "array", "items": {"type": "string"}},
+                },
+                "additionalProperties": False,
+            },
+            requires_double_confirmation=True,
+        ))
+
+        self.register(ToolCapability(
+            name="clipboard_read",
+            tier=PermissionTier.TIER_1_READ_ONLY,
+            description="Reads Windows clipboard text (secret-scrubbed and wrapped as untrusted content)",
+            parameters_schema={
+                "type": "object",
+                "properties": {"max_chars": {"type": "integer"}},
+                "additionalProperties": False,
+            },
+        ))
+
+        self.register(ToolCapability(
+            name="clipboard_write",
+            tier=PermissionTier.TIER_2_MUTATION,
+            description="Writes UTF-16 text to the Windows clipboard",
+            parameters_schema={
+                "type": "object",
+                "required": ["text"],
+                "properties": {"text": {"type": "string"}},
+                "additionalProperties": False,
+            },
+        ))
+
+        self.register(ToolCapability(
+            name="screen_som_annotate",
+            tier=PermissionTier.TIER_1_READ_ONLY,
+            description="Captures screen, combines UIA + OCR boxes, and renders numbered Set-of-Mark tags",
+            parameters_schema={
+                "type": "object",
+                "properties": {
+                    "monitor_index": {"type": "integer"},
+                    "max_marks": {"type": "integer"},
+                },
+                "additionalProperties": False,
+            },
+        ))
+
+        self.register(ToolCapability(
+            name="uia_click_mark",
+            tier=PermissionTier.TIER_3_HIGH_IMPACT,
+            description="Clicks a numbered Set-of-Mark element from the latest screen_som_annotate call",
+            parameters_schema={
+                "type": "object",
+                "required": ["mark_id"],
+                "properties": {
+                    "mark_id": {"type": "integer"},
+                    "button": {"type": "string", "enum": ["left", "right", "double"]},
+                    "x": {"type": "integer"},
+                    "y": {"type": "integer"},
                 },
                 "additionalProperties": False,
             },
