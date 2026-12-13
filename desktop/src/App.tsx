@@ -2,19 +2,14 @@ import { useState, useEffect, useRef } from "react";
 import "./App.css";
 import { Sidebar, DashboardRoute } from "./components/dashboard/Sidebar";
 import { Header, TelemetrySnapshot } from "./components/dashboard/Header";
-import { OverviewPage } from "./components/dashboard/pages/OverviewPage";
 import { ConversationPage, ChatMessage, ChatThread, ToolTraceEntry } from "./components/dashboard/pages/ConversationPage";
 import { fetchWorkspaceFiles } from "./utils/fileIndex";
-import { ModelsPage } from "./components/dashboard/pages/ModelsPage";
-import { ObservatoryPage, ShadowRuleItem } from "./components/dashboard/pages/ObservatoryPage";
-import { TasksPage } from "./components/dashboard/pages/TasksPage";
-import { AgentsPage, SpecialistRoleId } from "./components/dashboard/pages/AgentsPage";
-import { ProjectsPage } from "./components/dashboard/pages/ProjectsPage";
-import { VaultPage } from "./components/dashboard/pages/VaultPage";
-import { SettingsPage } from "./components/dashboard/pages/SettingsPage";
+import { ShadowRuleItem } from "./components/dashboard/pages/ObservatoryPage";
+import { SpecialistRoleId } from "./components/dashboard/pages/AgentsPage";
+import { SettingsPage, SettingsCategory } from "./components/dashboard/pages/SettingsPage";
 import { GuidePage } from "./components/dashboard/pages/GuidePage";
-import { MemoryPage } from "./components/dashboard/pages/MemoryPage";
-import { ResearchPage } from "./components/dashboard/pages/ResearchPage";
+import { KnowledgePage, KnowledgeTab } from "./components/dashboard/pages/KnowledgePage";
+import { TasksProjectsPage, TasksTab } from "./components/dashboard/pages/TasksProjectsPage";
 import { IntegrationsPage } from "./components/dashboard/pages/IntegrationsPage";
 import { ContextualInspector } from "./components/dashboard/ContextualInspector";
 import { CompanionOrb, CompanionVisualState } from "./components/companion/CompanionOrb";
@@ -29,18 +24,68 @@ export default function App() {
   // Navigation & Layout State (restore pending route if main window was rebuilt from tray/companion)
   const [activeRoute, setActiveRoute] = useState<DashboardRoute>(() => {
     try {
-      const pending = localStorage.getItem("caelus_pending_route") as DashboardRoute | null;
+      const pending = localStorage.getItem("caelus_pending_route");
       if (pending) {
         localStorage.removeItem("caelus_pending_route");
-        return pending;
+        if (pending === "knowledge" || pending === "vault" || pending === "memory" || pending === "research") return "knowledge";
+        if (pending === "tasks" || pending === "projects") return "tasks";
+        if (pending === "automations" || pending === "integrations") return "automations";
       }
     } catch {}
-    return "overview";
+    return "chat";
   });
+  const [knowledgeTab, setKnowledgeTab] = useState<KnowledgeTab>("vault");
+  const [tasksTab, setTasksTab] = useState<TasksTab>("planner");
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsCategory, setSettingsCategory] = useState<SettingsCategory>("general");
+  const [guideOpen, setGuideOpen] = useState(false);
+  const [unreadAlerts, setUnreadAlerts] = useState(0);
+  const [proactiveToast, setProactiveToast] = useState<{ title: string; body: string } | null>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [companionVisible, setCompanionVisible] = useState(true);
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+
+  const openSettings = (cat: SettingsCategory = "general") => {
+    setSettingsCategory(cat);
+    setSettingsOpen(true);
+    setGuideOpen(false);
+  };
+
+  const navigateFromString = (rawRoute: string) => {
+    const r = (rawRoute || "").toLowerCase();
+    if (r === "chat" || r === "overview" || r === "conversation") {
+      setActiveRoute("chat");
+    } else if (r === "knowledge" || r === "vault") {
+      setKnowledgeTab("vault");
+      setActiveRoute("knowledge");
+    } else if (r === "research") {
+      setKnowledgeTab("research");
+      setActiveRoute("knowledge");
+    } else if (r === "memory") {
+      setKnowledgeTab("memory");
+      setActiveRoute("knowledge");
+    } else if (r === "tasks") {
+      setTasksTab("planner");
+      setActiveRoute("tasks");
+    } else if (r === "projects") {
+      setTasksTab("files");
+      setActiveRoute("tasks");
+    } else if (r === "automations" || r === "integrations") {
+      setUnreadAlerts(0);
+      setActiveRoute("automations");
+    } else if (r === "models") {
+      openSettings("models");
+    } else if (r === "agents") {
+      openSettings("agents");
+    } else if (r === "observatory") {
+      openSettings("security");
+    } else if (r === "settings") {
+      openSettings("general");
+    } else if (r === "guide") {
+      setGuideOpen(true);
+    }
+  };
 
   // Companion Entity State
   const [companionState, setCompanionState] = useState<CompanionVisualState>("IDLE");
@@ -310,9 +355,9 @@ export default function App() {
       if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
         try {
           const { listen } = await import("@tauri-apps/api/event");
-          const u1 = await listen<{ route: DashboardRoute }>("caelus://navigate", (e) => {
+          const u1 = await listen<{ route: string }>("caelus://navigate", (e) => {
             if (e.payload && e.payload.route) {
-              setActiveRoute(e.payload.route);
+              navigateFromString(e.payload.route);
             }
           });
           if (cancelled) { u1(); return; }
@@ -369,6 +414,14 @@ export default function App() {
           });
           if (cancelled) { uAbort(); return; }
           unlistenAbort = uAbort;
+
+          void listen<{ title?: string; body?: string }>("caelus://proactive-notification", (e) => {
+            if (cancelled) return;
+            const title = e.payload?.title || "Proactive Suggestion";
+            const body = e.payload?.body || "";
+            setUnreadAlerts((n) => n + 1);
+            setProactiveToast({ title, body });
+          });
 
           // Flush any approvals that arrived while main window was closed/booting
           const { invoke } = await import("@tauri-apps/api/core");
@@ -607,6 +660,9 @@ export default function App() {
       } else if (e.ctrlKey && (e.key === "k" || e.key === "K")) {
         e.preventDefault();
         setCommandPaletteOpen((prev) => !prev);
+      } else if (e.ctrlKey && e.key === ",") {
+        e.preventDefault();
+        setSettingsOpen((prev) => !prev);
       } else if (e.ctrlKey && e.key === "\\") {
         e.preventDefault();
         setSidebarCollapsed((prev) => !prev);
@@ -620,6 +676,12 @@ export default function App() {
         if (commandPaletteOpen) {
           e.preventDefault();
           setCommandPaletteOpen(false);
+        } else if (settingsOpen) {
+          e.preventDefault();
+          setSettingsOpen(false);
+        } else if (guideOpen) {
+          e.preventDefault();
+          setGuideOpen(false);
         } else if (isGenerating) {
           handleInterruptStream();
         }
@@ -1000,33 +1062,70 @@ export default function App() {
 
       {/* Main Workspace Chassis */}
       <div className="dashboard-main-body">
-        {/* Persistent 11-Route Collapsible Sidebar + Companion Switcher */}
         <Sidebar
           activeRoute={activeRoute}
-          onRouteChange={setActiveRoute}
+          onRouteChange={(r) => {
+            if (r === "automations") setUnreadAlerts(0);
+            setActiveRoute(r);
+          }}
           collapsed={sidebarCollapsed}
           onToggleCollapse={() => setSidebarCollapsed(!sidebarCollapsed)}
           selectedFamily={characterFamily}
           onSelectFamily={handleSelectFamily}
+          unreadAlerts={unreadAlerts}
+          onOpenSettings={() => openSettings("general")}
+          onOpenGuide={() => setGuideOpen(true)}
         />
 
-        {/* Dynamic Route Viewport */}
+        {/* Dynamic Route Viewport (4 Calm Destinations) */}
         <main className="dashboard-viewport">
-          {activeRoute === "overview" && (
-            <OverviewPage
-              daemonConnected={daemonConnected}
-              userSid={userSid}
-              gatewayPolicy={gatewayPolicy}
-              selectedFamily={characterFamily}
-              onSelectFamily={handleSelectFamily}
-              onNavigate={(route) => setActiveRoute(route)}
-              onNavigateToChat={() => setActiveRoute("conversation")}
-              onNavigateToObservatory={() => setActiveRoute("observatory")}
-              onNavigateToGuide={() => setActiveRoute("guide")}
-            />
+          {proactiveToast && (
+            <div
+              className="card-cockpit"
+              style={{
+                margin: "10px 24px 0",
+                padding: "10px 14px",
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                gap: "12px",
+                borderColor: "rgba(56, 189, 248, 0.45)",
+              }}
+            >
+              <div>
+                <strong style={{ fontSize: "13px" }}>{proactiveToast.title}</strong>
+                {proactiveToast.body && (
+                  <span style={{ fontSize: "12.5px", color: "var(--text-secondary)", marginLeft: "8px" }}>
+                    {proactiveToast.body}
+                  </span>
+                )}
+              </div>
+              <div style={{ display: "flex", gap: "8px" }}>
+                <button
+                  type="button"
+                  className="noir-btn-primary"
+                  style={{ padding: "5px 12px", fontSize: "12px" }}
+                  onClick={() => {
+                    setProactiveToast(null);
+                    setUnreadAlerts(0);
+                    setActiveRoute("automations");
+                  }}
+                >
+                  View
+                </button>
+                <button
+                  type="button"
+                  className="noir-btn-secondary"
+                  style={{ padding: "5px 10px", fontSize: "12px" }}
+                  onClick={() => setProactiveToast(null)}
+                >
+                  Dismiss
+                </button>
+              </div>
+            </div>
           )}
 
-          {activeRoute === "conversation" && (
+          {activeRoute === "chat" && (
             <ConversationPage
               messages={messages}
               onSendMessage={handleSendMessage}
@@ -1049,110 +1148,45 @@ export default function App() {
               workspaceFiles={workspaceFiles}
               pendingFileInsert={pendingFileInsert}
               onConsumePendingFileInsert={() => setPendingFileInsert(null)}
-            />
-          )}
-
-          {activeRoute === "models" && (
-            <ModelsPage
-              gatewayPolicy={gatewayPolicy}
-              onUpdateGatewayPolicy={(p) => setGatewayPolicy(p)}
-            />
-          )}
-
-          {activeRoute === "observatory" && (
-            <ObservatoryPage
               daemonConnected={daemonConnected}
-              userSid={userSid}
               gatewayPolicy={gatewayPolicy}
-              mutexHeld={mutexHeld}
-              auditLocked={auditLocked}
-              shadowRules={shadowRules}
-              onRecheckHealth={checkHealth}
+              onOpenModelsSettings={() => openSettings("models")}
+              onOpenKnowledge={() => setActiveRoute("knowledge")}
+              onOpenTasks={() => setActiveRoute("tasks")}
             />
           )}
 
-          {activeRoute === "tasks" && <TasksPage />}
+          {activeRoute === "knowledge" && (
+            <KnowledgePage
+              daemonConnected={daemonConnected}
+              sessionId={activeThreadId || "desktop-client"}
+              activeTab={knowledgeTab}
+              onSelectTab={setKnowledgeTab}
+              onAskAboutNote={(prompt) => {
+                setActiveRoute("chat");
+                void handleSendMessage(prompt);
+              }}
+            />
+          )}
 
-          {activeRoute === "projects" && (
-            <ProjectsPage
+          {activeRoute === "tasks" && (
+            <TasksProjectsPage
+              activeTab={tasksTab}
+              onSelectTab={setTasksTab}
               workspaceFiles={workspaceFiles}
               onSelectFile={(path) => {
                 setPendingFileInsert(path);
-                setActiveRoute("conversation");
+                setActiveRoute("chat");
               }}
               onRunBuildCommand={(prompt) => {
-                setActiveRoute("conversation");
+                setActiveRoute("chat");
                 void handleSendMessage(prompt);
               }}
             />
           )}
 
-          {activeRoute === "vault" && (
-            <VaultPage
-              onAskAboutNote={(prompt) => {
-                setActiveRoute("conversation");
-                void handleSendMessage(prompt);
-              }}
-            />
-          )}
-
-          {activeRoute === "guide" && <GuidePage onNavigate={setActiveRoute} />}
-
-          {activeRoute === "settings" && (
-            <SettingsPage
-              userSid={userSid}
-              selectedFamily={characterFamily}
-              onSelectFamily={handleSelectFamily}
-              companionOpacity={companionOpacity}
-              onChangeOpacity={setCompanionOpacity}
-              animationIntensity={animationIntensity}
-              onChangeIntensity={setAnimationIntensity}
-              theme={theme}
-              onChangeTheme={setTheme}
-              userName={userName}
-              onOpenOnboarding={() => setShowOnboarding(true)}
-              daemonConnected={daemonConnected}
-              gatewayPolicy={gatewayPolicy}
-              mutexHeld={mutexHeld}
-              auditLocked={auditLocked}
-              shadowRules={shadowRules}
-              onRecheckHealth={checkHealth}
-              onRestored={async () => {
-                try {
-                  if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
-                    const { invoke } = await import("@tauri-apps/api/core");
-                    const res = await invoke<{ quarantine_mode?: boolean; quarantine_reason?: string }>("get_daemon_health");
-                    setQuarantineMode(Boolean(res.quarantine_mode));
-                    setQuarantineReason(res.quarantine_reason || "");
-                  }
-                } catch {}
-              }}
-            />
-          )}
-
-          {activeRoute === "agents" && (
-            <AgentsPage
-              activeCompanion={characterFamily}
-              activeRole={specialistRole}
-              onSelectRole={handleSelectRole}
-              sessionId={activeThreadId || "desktop-client"}
-              daemonConnected={daemonConnected}
-            />
-          )}
-
-          {activeRoute === "memory" && (
-            <MemoryPage daemonConnected={daemonConnected} />
-          )}
-
-          {activeRoute === "research" && (
-            <ResearchPage
-              daemonConnected={daemonConnected}
-              sessionId={activeThreadId || "desktop-client"}
-            />
-          )}
-
-          {activeRoute === "integrations" && (
-            <IntegrationsPage daemonConnected={daemonConnected} />
+          {activeRoute === "automations" && (
+            <IntegrationsPage daemonConnected={daemonConnected} initialTab="proactive" />
           )}
         </main>
 
@@ -1178,7 +1212,7 @@ export default function App() {
             state={companionState}
             characterFamily={characterFamily}
             onClick={handleOrbClick}
-            onDoubleClick={() => setActiveRoute("overview")}
+            onDoubleClick={() => setActiveRoute("chat")}
           />
 
           {showSpeechBubble && (
@@ -1239,13 +1273,15 @@ export default function App() {
         isOpen={commandPaletteOpen}
         onClose={() => setCommandPaletteOpen(false)}
         onNavigate={(r) => setActiveRoute(r)}
+        onOpenSettings={(cat) => openSettings(cat || "general")}
+        onOpenGuide={() => setGuideOpen(true)}
         onSelectFamily={handleSelectFamily}
         onToggleInspector={() => setInspectorOpen(!inspectorOpen)}
         onToggleSidebar={() => setSidebarCollapsed(!sidebarCollapsed)}
         workspaceFiles={workspaceFiles}
         onSelectFile={(filePath) => {
           setPendingFileInsert(filePath);
-          setActiveRoute("conversation");
+          setActiveRoute("chat");
         }}
         onSummonCompanion={async () => {
           if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
@@ -1258,6 +1294,129 @@ export default function App() {
           }
         }}
       />
+
+      {/* Unified Searchable Settings Modal/Drawer (Ctrl+,) */}
+      {settingsOpen && (
+        <div
+          style={{
+            position: "fixed",
+            inset: 0,
+            zIndex: 900,
+            background: "rgba(3, 6, 14, 0.72)",
+            backdropFilter: "blur(10px)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: "24px",
+          }}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setSettingsOpen(false);
+          }}
+        >
+          <div
+            style={{
+              width: "min(1100px, 94vw)",
+              height: "min(780px, 88vh)",
+              background: "var(--bg-deep)",
+              border: "1px solid var(--border-medium)",
+              borderRadius: "16px",
+              overflow: "hidden",
+              boxShadow: "0 24px 64px rgba(0, 0, 0, 0.65)",
+            }}
+          >
+            <SettingsPage
+              userSid={userSid}
+              selectedFamily={characterFamily}
+              onSelectFamily={handleSelectFamily}
+              companionOpacity={companionOpacity}
+              onChangeOpacity={setCompanionOpacity}
+              animationIntensity={animationIntensity}
+              onChangeIntensity={setAnimationIntensity}
+              theme={theme}
+              onChangeTheme={setTheme}
+              userName={userName}
+              onOpenOnboarding={() => {
+                setSettingsOpen(false);
+                setShowOnboarding(true);
+              }}
+              daemonConnected={daemonConnected}
+              gatewayPolicy={gatewayPolicy}
+              onUpdateGatewayPolicy={(p) => setGatewayPolicy(p)}
+              activeRole={specialistRole}
+              onSelectRole={handleSelectRole}
+              sessionId={activeThreadId || "desktop-client"}
+              mutexHeld={mutexHeld}
+              auditLocked={auditLocked}
+              shadowRules={shadowRules}
+              onRecheckHealth={checkHealth}
+              initialCategory={settingsCategory}
+              onClose={() => setSettingsOpen(false)}
+              onRestored={async () => {
+                try {
+                  if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+                    const { invoke } = await import("@tauri-apps/api/core");
+                    const res = await invoke<{ quarantine_mode?: boolean; quarantine_reason?: string }>("get_daemon_health");
+                    setQuarantineMode(Boolean(res.quarantine_mode));
+                    setQuarantineReason(res.quarantine_reason || "");
+                  }
+                } catch {}
+              }}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Help & Guide Drawer */}
+      {guideOpen && (
+        <div
+          style={{
+            position: "fixed",
+            inset: 0,
+            zIndex: 900,
+            background: "rgba(3, 6, 14, 0.72)",
+            backdropFilter: "blur(10px)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: "24px",
+          }}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setGuideOpen(false);
+          }}
+        >
+          <div
+            style={{
+              width: "min(980px, 92vw)",
+              height: "min(760px, 86vh)",
+              background: "var(--bg-deep)",
+              border: "1px solid var(--border-medium)",
+              borderRadius: "16px",
+              overflowY: "auto",
+              position: "relative",
+              boxShadow: "0 24px 64px rgba(0, 0, 0, 0.65)",
+            }}
+          >
+            <button
+              type="button"
+              className="noir-btn-secondary"
+              onClick={() => setGuideOpen(false)}
+              style={{ position: "sticky", top: "14px", float: "right", margin: "14px 16px 0 0", zIndex: 2 }}
+            >
+              Close (Esc)
+            </button>
+            <GuidePage
+              onNavigate={(r) => {
+                setGuideOpen(false);
+                setActiveRoute(r);
+              }}
+              onOpenSettings={(cat) => {
+                setGuideOpen(false);
+                openSettings(cat || "general");
+              }}
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 }

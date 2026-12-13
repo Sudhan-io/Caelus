@@ -43,6 +43,7 @@ interface McpToolInfo {
 
 interface IntegrationsPageProps {
   daemonConnected: boolean;
+  initialTab?: "proactive" | "mcp";
 }
 
 const AUTONOMY_LABELS: Record<number, { short: string; desc: string }> = {
@@ -53,9 +54,15 @@ const AUTONOMY_LABELS: Record<number, { short: string; desc: string }> = {
   5: { short: "Auto-Run (Safe)", desc: "Runs automatically only for read-only rules" },
 };
 
-export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({ daemonConnected }) => {
+export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
+  daemonConnected,
+  initialTab = "proactive",
+}) => {
   const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
-  const [activeTab, setActiveTab] = useState<"proactive" | "mcp">("proactive");
+  const [activeTab, setActiveTab] = useState<"proactive" | "mcp">(initialTab);
+  useEffect(() => {
+    setActiveTab(initialTab);
+  }, [initialTab]);
   const [rules, setRules] = useState<ProactiveRule[]>([]);
   const [notifications, setNotifications] = useState<ProactiveNotification[]>([]);
   const [servers, setServers] = useState<McpServerInfo[]>([]);
@@ -63,6 +70,7 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({ daemonConnec
 
   const [ruleName, setRuleName] = useState("");
   const [triggerType, setTriggerType] = useState("interval");
+  const [triggerIntervalSec, setTriggerIntervalSec] = useState(300);
   const [autonomyLevel, setAutonomyLevel] = useState(2);
 
   const [mcpName, setMcpName] = useState("");
@@ -110,10 +118,10 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({ daemonConnec
           trigger_type: finalTrigger,
           trigger_spec:
             finalTrigger === "interval"
-              ? { interval_seconds: 300 }
+              ? { interval_seconds: Math.max(10, triggerIntervalSec) }
               : finalTrigger === "event"
               ? { topic: "obsidian.note_changed" }
-              : { lead_seconds: 3600 },
+              : { lead_seconds: Math.max(60, triggerIntervalSec) },
           action_type: "notify",
           action_spec: {
             title: finalName,
@@ -287,6 +295,17 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({ daemonConnec
                 <option value="event">When a vault note changes</option>
                 <option value="goal_deadline">Before a task deadline</option>
               </select>
+              {triggerType !== "event" && (
+                <input
+                  type="number"
+                  min={10}
+                  className="onboarding-input"
+                  value={triggerIntervalSec}
+                  onChange={(e) => setTriggerIntervalSec(Number(e.target.value) || 300)}
+                  title={triggerType === "interval" ? "Interval in seconds" : "Lead time in seconds"}
+                  style={{ width: "92px" }}
+                />
+              )}
               <select
                 className="caelus-select"
                 value={autonomyLevel}

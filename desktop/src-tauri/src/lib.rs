@@ -611,13 +611,18 @@ async fn unload_local_model(state: State<'_, AppState>, model: Option<String>) -
 #[tauri::command]
 async fn get_kg_subgraph(
     state: State<'_, AppState>,
-    node_id: String,
+    node_id: Option<String>,
     depth: Option<u32>,
+    limit: Option<u32>,
 ) -> Result<serde_json::Value, String> {
     call_daemon_rpc(
         &state,
         "caelus.get_kg_subgraph",
-        serde_json::json!({ "node_id": node_id, "depth": depth.unwrap_or(2) }),
+        serde_json::json!({
+            "entity": node_id.unwrap_or_default(),
+            "depth": depth.unwrap_or(2),
+            "limit": limit.unwrap_or(40),
+        }),
         15,
     )
     .await
@@ -1602,6 +1607,25 @@ fn trigger_ptt(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+#[tauri::command]
+async fn voice_ptt_start(
+    state: State<'_, AppState>,
+    session_id: Option<String>,
+) -> Result<serde_json::Value, String> {
+    call_daemon_rpc(
+        &state,
+        "caelus.voice_ptt_start",
+        serde_json::json!({ "session_id": session_id.unwrap_or_else(|| "voice-ptt".to_string()) }),
+        10,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn voice_ptt_stop(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    call_daemon_rpc(&state, "caelus.voice_ptt_stop", serde_json::json!({}), 10).await
+}
+
 fn find_valid_daemon_candidates() -> Vec<(std::path::PathBuf, Vec<String>)> {
     let mut candidates: Vec<(std::path::PathBuf, Vec<String>)> = Vec::new();
     if let Ok(cur_exe) = std::env::current_exe() {
@@ -2181,6 +2205,9 @@ pub fn run() {
                                         "voice_state" => {
                                             let _ = app_handle_push.emit("caelus://voice-state", data.clone());
                                         }
+                                        "PROACTIVE_NOTIFICATION" | "proactive_notification" => {
+                                            let _ = app_handle_push.emit("caelus://proactive-notification", data.clone());
+                                        }
                                         _ => {}
                                     }
                                 }
@@ -2303,6 +2330,8 @@ pub fn run() {
             export_memories,
             export_diagnostics,
             trigger_ptt,
+            voice_ptt_start,
+            voice_ptt_stop,
             exit_application
         ])
         .run(tauri::generate_context!())

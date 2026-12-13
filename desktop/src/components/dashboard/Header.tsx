@@ -44,19 +44,10 @@ export const Header: React.FC<HeaderProps> = ({
   onClearQuarantine,
 }) => {
   const routeNames: Record<DashboardRoute, string> = {
-    overview: "Home",
-    conversation: "Chat",
-    projects: "Workspace",
-    vault: "Obsidian Vault",
-    agents: "Agents",
-    tasks: "Task Planner",
-    memory: "Memory",
-    research: "Research",
-    models: "Models & Cloud",
-    integrations: "Integrations",
-    observatory: "Security",
-    guide: "Help & Guide",
-    settings: "Settings",
+    chat: "Chat",
+    knowledge: "Knowledge",
+    tasks: "Tasks & Workspace",
+    automations: "Automation",
   };
 
   const handleHeaderMouseDown = (e: React.MouseEvent<HTMLElement>) => {

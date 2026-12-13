@@ -7,7 +7,6 @@ import {
   OrbitaCharacter,
 } from "../../characters/CelestialCharacters";
 import { CompanionVisualState } from "../../companion/CompanionOrb";
-import { DashboardRoute } from "../Sidebar";
 
 interface OverviewPageProps {
   daemonConnected: boolean;
@@ -15,7 +14,7 @@ interface OverviewPageProps {
   gatewayPolicy: string;
   selectedFamily?: CharacterFamily;
   onSelectFamily?: (fam: CharacterFamily) => void;
-  onNavigate?: (route: DashboardRoute) => void;
+  onNavigate?: (route: string) => void;
   onNavigateToChat: () => void;
   onNavigateToObservatory: () => void;
   onNavigateToGuide?: () => void;

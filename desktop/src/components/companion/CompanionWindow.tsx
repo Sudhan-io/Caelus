@@ -125,9 +125,10 @@ export const CompanionWindow: React.FC = () => {
             setCompanionState("TEXT_STREAMING");
             setStreamingText((prev) => prev + (event.payload?.delta || ""));
           });
-          await reg<{ kind?: string; sessionId?: string }>("caelus://turn-event", (event) => {
+          await reg<{ event?: string; kind?: string; sessionId?: string }>("caelus://turn-event", (event) => {
             if (event.payload?.sessionId && event.payload.sessionId !== "companion-pill") return;
-            if (event.payload?.kind === "reset") {
+            const kind = event.payload?.event || event.payload?.kind;
+            if (kind === "reset") {
               setStreamingText("");
             }
           });
@@ -161,13 +162,21 @@ export const CompanionWindow: React.FC = () => {
             markActivity();
             cycleFamily();
           });
-          await reg("caelus://ptt-triggered", () => {
+          await reg("caelus://ptt-triggered", async () => {
             markActivity();
             setCompanionState("LISTENING");
+            try {
+              const { invoke } = await import("@tauri-apps/api/core");
+              await invoke("voice_ptt_start", { sessionId: "companion-pill" });
+            } catch {}
           });
-          await reg("caelus://ptt-released", () => {
+          await reg("caelus://ptt-released", async () => {
             markActivity();
             setCompanionState((prev) => (prev === "LISTENING" ? "IDLE" : prev));
+            try {
+              const { invoke } = await import("@tauri-apps/api/core");
+              await invoke("voice_ptt_stop");
+            } catch {}
           });
           await reg<{ state?: string }>("caelus://voice-state", (event) => {
             const vs = event.payload?.state;
@@ -419,7 +428,7 @@ export const CompanionWindow: React.FC = () => {
     if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
       try {
         const { invoke } = await import("@tauri-apps/api/core");
-        await invoke("open_dashboard");
+        await invoke("focus_main_dashboard");
       } catch {}
     }
   };

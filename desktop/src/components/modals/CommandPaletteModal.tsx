@@ -4,6 +4,7 @@
 
 import React, { useState, useEffect, useRef } from "react";
 import { DashboardRoute } from "../dashboard/Sidebar";
+import type { SettingsCategory } from "../dashboard/pages/SettingsPage";
 import { CharacterFamily } from "../characters/CelestialCharacters";
 import { searchFilesTimeSliced } from "../../utils/fileIndex";
 import {
@@ -32,6 +33,8 @@ interface CommandPaletteModalProps {
   isOpen: boolean;
   onClose: () => void;
   onNavigate: (route: DashboardRoute) => void;
+  onOpenSettings?: (cat?: SettingsCategory) => void;
+  onOpenGuide?: () => void;
   onSelectFamily: (fam: CharacterFamily) => void;
   onToggleInspector: () => void;
   onToggleSidebar: () => void;
@@ -44,6 +47,8 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   isOpen,
   onClose,
   onNavigate,
+  onOpenSettings,
+  onOpenGuide,
   onSelectFamily,
   onToggleInspector,
   onToggleSidebar,
@@ -82,108 +87,85 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
 
   const items: PaletteItem[] = [
     {
-      id: "r_overview",
-      category: "Route",
-      title: "Home",
-      subtitle: "Your calm welcome dashboard and companion status",
-      icon: <IconOverview size={15} />,
-      action: () => { onNavigate("overview"); onClose(); },
-    },
-    {
-      id: "r_conversation",
+      id: "r_chat",
       category: "Route",
       title: "Chat",
-      subtitle: "Talk with your companion or ask about your files",
+      subtitle: "Talk with your companion, switch roles, or attach @files",
       icon: <IconTerminal size={15} />,
-      action: () => { onNavigate("conversation"); onClose(); },
+      action: () => { onNavigate("chat"); onClose(); },
     },
     {
-      id: "r_projects",
+      id: "r_knowledge",
       category: "Route",
-      title: "Workspace",
-      subtitle: "Browse project files, run build checks, and manage Task Planner",
-      icon: <IconProjects size={15} />,
-      action: () => { onNavigate("projects"); onClose(); },
-    },
-    {
-      id: "r_vault",
-      category: "Route",
-      title: "Obsidian Vault",
-      subtitle: "Browse notes and explore your local Knowledge Graph",
+      title: "Knowledge (Vault, Research & Memory)",
+      subtitle: "Browse Obsidian notes, Scholar research, Knowledge Graph & saved workflows",
       icon: <IconOverview size={15} />,
-      action: () => { onNavigate("vault"); onClose(); },
-    },
-    {
-      id: "r_memory",
-      category: "Route",
-      title: "Memory & Knowledge Graph",
-      subtitle: "Search Continuum Memory, traverse GraphRAG, and replay Procedural Skills",
-      icon: <IconSpark size={15} />,
-      action: () => { onNavigate("memory"); onClose(); },
-    },
-    {
-      id: "r_research",
-      category: "Route",
-      title: "Scholar Research",
-      subtitle: "Run SCHOLAR synthesis with GraphRAG and Obsidian Vault audits",
-      icon: <IconResearch size={15} />,
-      action: () => { onNavigate("research"); onClose(); },
-    },
-    {
-      id: "r_integrations",
-      category: "Route",
-      title: "Integrations & Proactive",
-      subtitle: "Manage 5-level Proactive Rules and Profile A sandboxed MCP servers",
-      icon: <IconProjects size={15} />,
-      action: () => { onNavigate("integrations"); onClose(); },
-    },
-    {
-      id: "r_models",
-      category: "Route",
-      title: "Models & Cloud",
-      subtitle: "Choose local AI or optional cloud providers",
-      icon: <IconModels size={15} />,
-      action: () => { onNavigate("models"); onClose(); },
-    },
-    {
-      id: "r_agents",
-      category: "Route",
-      title: "Agents & Roles",
-      subtitle: "Switch Specialist Role (Scholar, Architect, Advisor) and monitor subagents",
-      icon: <IconSpark size={15} />,
-      action: () => { onNavigate("agents"); onClose(); },
+      action: () => { onNavigate("knowledge"); onClose(); },
     },
     {
       id: "r_tasks",
       category: "Route",
-      title: "Task Planner",
-      subtitle: "Inspect hierarchical plans, crash recovery, and step execution",
+      title: "Tasks & Workspace",
+      subtitle: "Plan multi-step DAGs, browse project files, and run sandboxed checks",
       icon: <IconProjects size={15} />,
       action: () => { onNavigate("tasks"); onClose(); },
     },
     {
-      id: "r_observatory",
+      id: "r_automations",
       category: "Route",
-      title: "Security & Safety",
-      subtitle: "Inspect sandbox profiles, audit ledger, and shadowed rules",
+      title: "Automation & Proactive Rules",
+      subtitle: "Manage background reminders, deadlines, and proactive alerts",
+      icon: <IconSpark size={15} />,
+      action: () => { onNavigate("automations"); onClose(); },
+    },
+    {
+      id: "r_models",
+      category: "Action",
+      title: "Models & Hardware Settings",
+      subtitle: "Choose local AI, VRAM settings, or optional cloud providers",
+      icon: <IconModels size={15} />,
+      action: () => { onOpenSettings?.("models"); onClose(); },
+    },
+    {
+      id: "r_agents",
+      category: "Action",
+      title: "Agents & Role Permissions",
+      subtitle: "Inspect Scholar, Architect, Advisor RBAC and subagent runs",
+      icon: <IconSpark size={15} />,
+      action: () => { onOpenSettings?.("agents"); onClose(); },
+    },
+    {
+      id: "r_mcp",
+      category: "Action",
+      title: "External Tool Servers (MCP)",
+      subtitle: "Connect sandboxed stdio MCP servers and inspect tools",
+      icon: <IconProjects size={15} />,
+      action: () => { onOpenSettings?.("mcp"); onClose(); },
+    },
+    {
+      id: "r_observatory",
+      category: "Action",
+      title: "Security & Observatory",
+      subtitle: "Inspect sandbox profiles, audit ledger, and quarantine controls",
       icon: <IconObservatory size={15} />,
-      action: () => { onNavigate("observatory"); onClose(); },
+      action: () => { onOpenSettings?.("security"); onClose(); },
     },
     {
       id: "r_guide",
-      category: "Route",
+      category: "Action",
       title: "Help & Guide",
       subtitle: "Plain-English guide to every feature and shortcut",
       icon: <IconResearch size={15} />,
-      action: () => { onNavigate("guide"); onClose(); },
+      action: () => { onOpenGuide?.(); onClose(); },
     },
     {
       id: "r_settings",
-      category: "Route",
+      category: "Action",
       title: "Settings",
-      subtitle: "Companion appearance, shortcuts, backups, and security",
+      subtitle: "General preferences, folders, backups, and system controls",
       icon: <IconSettings size={15} />,
-      action: () => { onNavigate("settings"); onClose(); },
+      shortcut: "Ctrl+,",
+      action: () => { onOpenSettings?.("general"); onClose(); },
     },
     {
       id: "c_satura",
@@ -256,7 +238,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       if (onSelectFile) {
         onSelectFile(filePath);
       } else {
-        onNavigate("conversation");
+        onNavigate("chat");
       }
       onClose();
     },

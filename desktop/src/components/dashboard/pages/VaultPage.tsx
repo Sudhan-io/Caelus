@@ -254,7 +254,7 @@ export const VaultPage: React.FC<VaultPageProps> = ({ onAskAboutNote }) => {
         } catch {}
         try {
           await invoke("complete_onboarding", {
-            payload: { obsidian_vault_path: clean, obsidian_enabled: true },
+            payload: { obsidian: { vault_path: clean, enabled: true } },
           });
         } catch {}
       }

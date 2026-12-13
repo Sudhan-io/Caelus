@@ -1,32 +1,16 @@
 import React from "react";
 import { CharacterFamily } from "../characters/CelestialCharacters";
 import {
-  IconOverview,
   IconTerminal,
-  IconModels,
   IconSettings,
   IconResearch,
   IconSpark,
   IconProjects,
-  IconObservatory,
   IconChevronsLeft,
   IconChevronsRight,
 } from "../ui/Icons";
 
-export type DashboardRoute =
-  | "overview"
-  | "conversation"
-  | "projects"
-  | "vault"
-  | "agents"
-  | "tasks"
-  | "memory"
-  | "research"
-  | "models"
-  | "integrations"
-  | "observatory"
-  | "guide"
-  | "settings";
+export type DashboardRoute = "chat" | "knowledge" | "tasks" | "automations";
 
 interface RouteItem {
   id: DashboardRoute;
@@ -34,44 +18,11 @@ interface RouteItem {
   icon: React.ReactNode;
 }
 
-interface RouteGroup {
-  title: string;
-  items: RouteItem[];
-}
-
-const ROUTE_GROUPS: RouteGroup[] = [
-  {
-    title: "Core",
-    items: [
-      { id: "overview", label: "Home", icon: <IconOverview size={16} /> },
-      { id: "conversation", label: "Chat", icon: <IconTerminal size={16} /> },
-      { id: "tasks", label: "Tasks", icon: <IconResearch size={16} /> },
-    ],
-  },
-  {
-    title: "Knowledge",
-    items: [
-      { id: "vault", label: "Vault", icon: <IconOverview size={16} /> },
-      { id: "memory", label: "Memory", icon: <IconSpark size={16} /> },
-      { id: "research", label: "Research", icon: <IconResearch size={16} /> },
-    ],
-  },
-  {
-    title: "Intelligence",
-    items: [
-      { id: "agents", label: "Agents", icon: <IconSpark size={16} /> },
-      { id: "models", label: "Models", icon: <IconModels size={16} /> },
-      { id: "integrations", label: "Automation", icon: <IconProjects size={16} /> },
-    ],
-  },
-  {
-    title: "System",
-    items: [
-      { id: "projects", label: "Workspace", icon: <IconProjects size={16} /> },
-      { id: "observatory", label: "Security", icon: <IconObservatory size={16} /> },
-      { id: "settings", label: "Settings", icon: <IconSettings size={16} /> },
-    ],
-  },
+const PRIMARY_ROUTES: RouteItem[] = [
+  { id: "chat", label: "Chat", icon: <IconTerminal size={16} /> },
+  { id: "knowledge", label: "Knowledge", icon: <IconResearch size={16} /> },
+  { id: "tasks", label: "Tasks", icon: <IconProjects size={16} /> },
+  { id: "automations", label: "Automation", icon: <IconSpark size={16} /> },
 ];
 
 interface SidebarProps {
@@ -81,6 +32,9 @@ interface SidebarProps {
   onToggleCollapse: () => void;
   selectedFamily?: CharacterFamily;
   onSelectFamily?: (fam: CharacterFamily) => void;
+  unreadAlerts?: number;
+  onOpenSettings?: () => void;
+  onOpenGuide?: () => void;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -88,6 +42,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onRouteChange,
   collapsed,
   onToggleCollapse,
+  unreadAlerts = 0,
+  onOpenSettings,
+  onOpenGuide,
 }) => {
   return (
     <aside className={`dashboard-sidebar ${collapsed ? "collapsed" : ""}`}>
@@ -102,34 +59,53 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </button>
       </div>
 
-      <nav className="sidebar-nav" style={{ overflowY: "auto" }}>
-        {ROUTE_GROUPS.map((group) => (
-          <div key={group.title} className="sidebar-group">
-            {!collapsed && <div className="sidebar-group-label">{group.title}</div>}
-            {group.items.map((item) => (
-              <button
-                key={item.id}
-                className={`nav-item-btn ${activeRoute === item.id ? "active" : ""}`}
-                onClick={() => onRouteChange(item.id)}
-                title={item.label}
-              >
-                <span className="nav-glyph">{item.icon}</span>
-                {!collapsed && <span className="nav-label">{item.label}</span>}
-              </button>
-            ))}
-          </div>
+      <nav className="sidebar-nav">
+        {PRIMARY_ROUTES.map((item) => (
+          <button
+            key={item.id}
+            className={`nav-item-btn ${activeRoute === item.id ? "active" : ""}`}
+            onClick={() => onRouteChange(item.id)}
+            title={item.label}
+          >
+            <span className="nav-glyph">{item.icon}</span>
+            {!collapsed && (
+              <span className="nav-label-box">
+                <span className="nav-label">{item.label}</span>
+                {item.id === "automations" && unreadAlerts > 0 && (
+                  <span
+                    className="status-badge operational"
+                    style={{ background: "rgba(56, 189, 248, 0.18)", color: "var(--accent-cyan)" }}
+                  >
+                    {unreadAlerts}
+                  </span>
+                )}
+              </span>
+            )}
+          </button>
         ))}
       </nav>
 
-      <div className="sidebar-footer-links">
-        <button
-          className={`nav-item-btn nav-item-subtle ${activeRoute === "guide" ? "active" : ""}`}
-          onClick={() => onRouteChange("guide")}
-          title="Help & Guide"
-        >
-          <span className="nav-glyph"><IconResearch size={15} /></span>
-          {!collapsed && <span className="nav-label">Help &amp; Guide</span>}
-        </button>
+      <div className="sidebar-footer-links" style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
+        {onOpenSettings && (
+          <button
+            className="nav-item-btn nav-item-subtle"
+            onClick={onOpenSettings}
+            title="Settings (Ctrl+,)"
+          >
+            <span className="nav-glyph"><IconSettings size={15} /></span>
+            {!collapsed && <span className="nav-label">Settings</span>}
+          </button>
+        )}
+        {onOpenGuide && (
+          <button
+            className="nav-item-btn nav-item-subtle"
+            onClick={onOpenGuide}
+            title="Help & Guide"
+          >
+            <span className="nav-glyph"><IconResearch size={15} /></span>
+            {!collapsed && <span className="nav-label">Help &amp; Guide</span>}
+          </button>
+        )}
       </div>
     </aside>
   );

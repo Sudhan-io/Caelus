@@ -82,6 +82,7 @@ export const MemoryPage: React.FC<MemoryPageProps> = ({ daemonConnected }) => {
     try {
       const { invoke } = await import("@tauri-apps/api/core");
       const res = await invoke<{ nodes?: KgNode[]; edges?: KgEdge[] }>("get_kg_subgraph", {
+        nodeId: "",
         limit: 50,
       });
       setKgNodes(res?.nodes || []);

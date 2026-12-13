@@ -70,6 +70,11 @@ interface ConversationPageProps {
   workspaceFiles?: string[];
   pendingFileInsert?: string | null;
   onConsumePendingFileInsert?: () => void;
+  daemonConnected?: boolean;
+  gatewayPolicy?: string;
+  onOpenModelsSettings?: () => void;
+  onOpenKnowledge?: () => void;
+  onOpenTasks?: () => void;
 }
 
 const COMPANION_OPTIONS: { id: CharacterFamily; label: string; tagline: string }[] = [
@@ -113,7 +118,48 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
   workspaceFiles = [],
   pendingFileInsert = null,
   onConsumePendingFileInsert,
+  daemonConnected = false,
+  gatewayPolicy = "local_only",
+  onOpenModelsSettings,
+  onOpenKnowledge,
+  onOpenTasks,
 }) => {
+  const [activeModelName, setActiveModelName] = useState<string>("");
+  const [pttActive, setPttActive] = useState(false);
+
+  useEffect(() => {
+    if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+      import("@tauri-apps/api/core").then(async ({ invoke }) => {
+        try {
+          const mod = await invoke<string>("get_local_model");
+          if (mod) setActiveModelName(mod);
+        } catch {}
+      });
+    }
+  }, [daemonConnected]);
+
+  const toggleVoicePtt = async () => {
+    if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) return;
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      if (!pttActive) {
+        setPttActive(true);
+        await invoke("voice_ptt_start", { sessionId: activeThreadId || "voice-ptt" });
+      } else {
+        setPttActive(false);
+        await invoke("voice_ptt_stop");
+      }
+    } catch {
+      setPttActive(false);
+    }
+  };
+
+  const getTimeGreeting = (): string => {
+    const h = new Date().getHours();
+    if (h < 12) return "Good morning";
+    if (h < 18) return "Good afternoon";
+    return "Good evening";
+  };
   const [inputText, setInputText] = useState("");
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [expandedTraces, setExpandedTraces] = useState<Record<string, boolean>>({});
@@ -365,6 +411,17 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
           </div>
 
           <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
+            {onOpenModelsSettings && (
+              <button
+                type="button"
+                className="caelus-chip"
+                onClick={onOpenModelsSettings}
+                title="Change local/cloud model or privacy policy in Settings"
+              >
+                <span className={`noir-dot ${daemonConnected ? "online" : "offline"}`} />
+                <span>{activeModelName ? activeModelName : gatewayPolicy.replace("_", " ")}</span>
+              </button>
+            )}
             {onSelectRole && (
               <div
                 title="Specialist Role (controls tool permissions & model routing)"
@@ -426,33 +483,46 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
         <div style={{ flex: 1, overflowY: "auto", padding: "24px 28px" }}>
           <div style={{ maxWidth: "740px", margin: "0 auto", display: "flex", flexDirection: "column", gap: "16px" }}>
             {!hasUserMessages && (
-              <div style={{ textAlign: "center", padding: "28px 16px 12px", display: "flex", flexDirection: "column", alignItems: "center", gap: "12px" }}>
-                {renderAvatar(76, false)}
-                <div style={{ fontSize: "20px", fontWeight: 600 }}>
-                  Chat with {activeMeta.label}
+              <div style={{ textAlign: "center", padding: "24px 16px 12px", display: "flex", flexDirection: "column", alignItems: "center", gap: "12px" }}>
+                {renderAvatar(108, pttActive)}
+                <div className="noir-status-pill" style={{ marginBottom: 0 }}>
+                  <span className={`noir-dot ${daemonConnected ? "online" : "offline"}`} />
+                  <span className="font-mono">
+                    {daemonConnected ? "Ready · Private on your PC" : `Standby · ${gatewayPolicy.replace("_", " ")}`}
+                  </span>
                 </div>
-                <p style={{ fontSize: "13.5px", opacity: 0.7, maxWidth: "420px", margin: 0 }}>
-                  {activeMeta.tagline}. Everything stays private on your machine.
+                <div style={{ fontFamily: "var(--font-serif)", fontSize: "28px", fontWeight: 400, lineHeight: 1.15 }}>
+                  {getTimeGreeting()}, <em>welcome back</em>
+                </div>
+                <p style={{ fontSize: "13.5px", color: "var(--text-secondary)", maxWidth: "460px", margin: 0 }}>
+                  {activeMeta.label} ({activeMeta.tagline}) is ready. Press <kbd className="search-kbd">Ctrl+Space</kbd> to summon anywhere, or hold <kbd className="search-kbd">Ctrl+Shift+Space</kbd> to speak.
                 </p>
-                <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", justifyContent: "center", marginTop: "8px" }}>
+                <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", justifyContent: "center", marginTop: "6px" }}>
                   {STARTER_PROMPTS.map((sp, i) => (
                     <button
                       key={i}
                       onClick={() => onSendMessage(sp)}
-                      style={{
-                        padding: "8px 14px",
-                        borderRadius: "999px",
-                        border: "1px solid rgba(255,255,255,0.12)",
-                        background: "rgba(255,255,255,0.03)",
-                        color: "inherit",
-                        fontSize: "12.5px",
-                        cursor: "pointer",
-                      }}
+                      className="caelus-chip"
+                      style={{ padding: "7px 14px", fontSize: "12.5px" }}
                     >
                       {sp}
                     </button>
                   ))}
                 </div>
+                {(onOpenKnowledge || onOpenTasks) && (
+                  <div style={{ display: "flex", gap: "8px", marginTop: "4px" }}>
+                    {onOpenKnowledge && (
+                      <button type="button" className="noir-btn-secondary" onClick={onOpenKnowledge}>
+                        Browse Vault &amp; Memory
+                      </button>
+                    )}
+                    {onOpenTasks && (
+                      <button type="button" className="noir-btn-secondary" onClick={onOpenTasks}>
+                        Open Task Planner
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
             )}
 
@@ -742,6 +812,34 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
               gap: "10px",
             }}
           >
+            <button
+              type="button"
+              className="caelus-chip"
+              title="Attach a workspace file (@)"
+              onClick={() => {
+                const next = inputText.endsWith(" ") || !inputText ? `${inputText}@` : `${inputText} @`;
+                setInputText(next);
+                setCursorPos(next.length);
+                setTimeout(() => textareaRef.current?.focus(), 20);
+              }}
+              style={{ alignSelf: "center", padding: "6px 10px" }}
+            >
+              @ File
+            </button>
+            <button
+              type="button"
+              className="caelus-chip"
+              title="Push-to-talk voice input (Ctrl+Shift+Space)"
+              onClick={() => void toggleVoicePtt()}
+              style={{
+                alignSelf: "center",
+                padding: "6px 10px",
+                borderColor: pttActive ? "rgba(244, 63, 94, 0.55)" : undefined,
+                color: pttActive ? "#fda4af" : undefined,
+              }}
+            >
+              {pttActive ? "Stop Mic" : "Voice"}
+            </button>
             <textarea
               ref={textareaRef}
               placeholder={`Message ${activeMeta.label}...`}

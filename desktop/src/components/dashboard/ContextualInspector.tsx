@@ -61,10 +61,11 @@ export const ContextualInspector: React.FC<ContextualInspectorProps> = ({
     setErrorMsg("");
     try {
       const { invoke } = await import("@tauri-apps/api/core");
-      const list = await invoke<MemoryNodeItem[]>("query_memory", {
+      const res = await invoke<{ memories?: MemoryNodeItem[] } | MemoryNodeItem[]>("query_memory", {
         query: searchQuery,
         limit: 15,
       });
+      const list = Array.isArray(res) ? res : res?.memories || [];
       setRecords(Array.isArray(list) ? list : []);
     } catch (err) {
       setRecords([]);

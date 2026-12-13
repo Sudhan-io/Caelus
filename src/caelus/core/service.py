@@ -1616,7 +1616,40 @@ class CaelusCoreService:
             raise RuntimeError("Knowledge Graph access is disabled while Core Quarantine Mode is active.")
         if self.memory_store is None:
             return {"root": entity, "nodes": [], "edges": []}
-        if self.graph_rag is not None and " " in (entity or "").strip():
+        clean_entity = (entity or "").strip()
+        if not clean_entity:
+            def _fetch_overview() -> Dict[str, Any]:
+                max_items = max(1, min(int(limit), 100))
+                with self.memory_store._reader_conn() as rconn:
+                    cur = rconn.cursor()
+                    try:
+                        cur.execute(
+                            "SELECT id, title, node_type, vault_rel_path, tags FROM kg_nodes ORDER BY updated_at DESC LIMIT ?;",
+                            (max_items,),
+                        )
+                        nodes = [
+                            {
+                                "id": r[0],
+                                "title": r[1],
+                                "node_type": r[2],
+                                "vault_rel_path": r[3],
+                                "tags": json.loads(r[4] or "[]"),
+                            }
+                            for r in cur.fetchall()
+                        ]
+                        cur.execute(
+                            "SELECT source_id, target_id, relation FROM kg_edges WHERE valid_until IS NULL LIMIT ?;",
+                            (max_items,),
+                        )
+                        edges = [
+                            {"source": r[0], "target": r[1], "relation": r[2]}
+                            for r in cur.fetchall()
+                        ]
+                        return {"root": "", "nodes": nodes, "edges": edges}
+                    finally:
+                        cur.close()
+            return await asyncio.to_thread(_fetch_overview)
+        if self.graph_rag is not None and " " in clean_entity:
             res = await self.graph_rag.retrieve_with_graph(entity, limit=5, graph_depth=depth, max_graph_edges=limit)
             return {
                 "root": entity,

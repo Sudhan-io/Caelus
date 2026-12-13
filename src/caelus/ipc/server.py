@@ -1270,7 +1270,7 @@ class NamedPipeServer:
         elif method == "caelus.get_kg_subgraph":
             def _run_kg() -> None:
                 try:
-                    entity = str(params.get("entity") or "") if isinstance(params, dict) else ""
+                    entity = str(params.get("entity") or params.get("node_id") or "") if isinstance(params, dict) else ""
                     depth = int(params.get("depth", 2)) if isinstance(params, dict) else 2
                     limit = int(params.get("limit", 25)) if isinstance(params, dict) else 25
                     loop = self._ensure_loop()

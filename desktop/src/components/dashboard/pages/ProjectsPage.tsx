@@ -4,7 +4,6 @@
 
 import React, { useState } from "react";
 import { IconTerminal } from "../../ui/Icons";
-import { TasksPage } from "./TasksPage";
 
 interface ProjectsPageProps {
   workspaceFiles: string[];
@@ -19,37 +18,12 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({
   onRunBuildCommand,
 }) => {
   const [filterText, setFilterText] = useState("");
-  const [workspaceTab, setWorkspaceTab] = useState<"files" | "tasks">("files");
   const filtered = workspaceFiles
     .filter((f) => !filterText.trim() || f.toLowerCase().includes(filterText.trim().toLowerCase()))
     .slice(0, 120);
 
-  if (workspaceTab === "tasks") {
-    return (
-      <div className="page-container">
-        <div className="noir-subtabs">
-          <button type="button" className="noir-subtab" onClick={() => setWorkspaceTab("files")}>
-            Files
-          </button>
-          <button type="button" className="noir-subtab active" onClick={() => setWorkspaceTab("tasks")}>
-            Task Planner
-          </button>
-        </div>
-        <TasksPage />
-      </div>
-    );
-  }
-
   return (
     <div className="page-container">
-      <div className="noir-subtabs">
-        <button type="button" className="noir-subtab active" onClick={() => setWorkspaceTab("files")}>
-          Files
-        </button>
-        <button type="button" className="noir-subtab" onClick={() => setWorkspaceTab("tasks")}>
-          Task Planner
-        </button>
-      </div>
       <div className="page-header-block flex-between" style={{ gap: "16px", flexWrap: "wrap" }}>
         <div>
           <h2 className="page-title">Project Files &amp; Checks</h2>

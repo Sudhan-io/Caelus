@@ -4,9 +4,11 @@
 
 import React from "react";
 import { DashboardRoute } from "../Sidebar";
+import type { SettingsCategory } from "./SettingsPage";
 
 interface GuidePageProps {
   onNavigate?: (route: DashboardRoute) => void;
+  onOpenSettings?: (cat?: SettingsCategory) => void;
 }
 
 interface GuideCardSpec {
@@ -16,6 +18,7 @@ interface GuideCardSpec {
   howToUse: string;
   example: string;
   route?: DashboardRoute;
+  settingsCategory?: SettingsCategory;
   ctaLabel?: string;
 }
 
@@ -24,28 +27,28 @@ const GUIDE_SECTIONS: GuideCardSpec[] = [
     index: "01 · CHAT",
     title: "Ask, Brainstorm & Reference Files",
     whatItDoes: "Your main space to talk with your chosen companion (Satura, Thena, Luna, or Orbita).",
-    howToUse: "Type naturally, or type @ to attach any file from your project folder. Your chat stays private on your PC.",
+    howToUse: "Type naturally, click @ File to attach any file from your project folder, or click Voice to speak.",
     example: "Try asking: \"Summarize @README.md in 3 simple bullet points\"",
-    route: "conversation",
+    route: "chat",
     ctaLabel: "Open Chat",
   },
   {
-    index: "02 · VAULT & GRAPH",
-    title: "Obsidian Vault & Knowledge Graph",
-    whatItDoes: "Connects CAELUS to your local Obsidian markdown folder so you can browse notes and see how ideas link together.",
-    howToUse: "Select your Obsidian folder once, click any node in the Knowledge Graph to read it, or click \"Ask in Chat\" to discuss a note.",
+    index: "02 · KNOWLEDGE",
+    title: "Obsidian Vault, Research & Memory",
+    whatItDoes: "Connects CAELUS to your local Obsidian markdown folder, Scholar research synthesis, and Continuum Memory.",
+    howToUse: "Select your Obsidian folder once, explore Knowledge Graph connections, or replay saved workflows.",
     example: "Links like [[Project Ideas]] automatically draw constellation connections.",
-    route: "vault",
-    ctaLabel: "Open Vault",
+    route: "knowledge",
+    ctaLabel: "Open Knowledge",
   },
   {
-    index: "03 · WORKSPACE",
-    title: "Project Files & Task Planner",
-    whatItDoes: "Lets you browse project files, run safe build/test checks, or break big goals into step-by-step plans.",
-    howToUse: "Click any file to send it to Chat, or switch to the Task Planner sub-tab to turn a goal into trackable steps.",
+    index: "03 · TASKS",
+    title: "Task Planner & Project Files",
+    whatItDoes: "Lets you break big goals into step-by-step plans, browse project files, or run safe build/test checks.",
+    howToUse: "Enter a goal to create a step-by-step plan, or switch to Workspace Files to reference files in Chat.",
     example: "Use \"Desktop build\" or \"Run pytest\" to verify code safely in a sandbox.",
-    route: "projects",
-    ctaLabel: "Open Workspace",
+    route: "tasks",
+    ctaLabel: "Open Tasks",
   },
   {
     index: "04 · MODELS",
@@ -53,17 +56,17 @@ const GUIDE_SECTIONS: GuideCardSpec[] = [
     whatItDoes: "Controls which AI brain answers you — your private local model on this PC, or optional cloud APIs you add.",
     howToUse: "Keep \"Private Local\" if you never want data leaving your PC, or add OpenRouter / Gemini / NVIDIA keys for larger models.",
     example: "Smart Hybrid tries local first and only uses cloud when needed.",
-    route: "models",
-    ctaLabel: "Open Models",
+    settingsCategory: "models",
+    ctaLabel: "Open Model Settings",
   },
   {
     index: "05 · SAFETY",
     title: "Approvals & Protected Sandbox",
     whatItDoes: "CAELUS never edits files or runs terminal commands behind your back — risky actions pause and ask you first.",
     howToUse: "When a permission prompt pops up, review the exact action and click Approve or Deny.",
-    example: "You can inspect audit logs or run a safety check anytime in Settings → Security & Diagnostics.",
-    route: "settings",
-    ctaLabel: "Open Settings",
+    example: "You can inspect audit logs or run a safety check anytime in Settings → Security & Observatory.",
+    settingsCategory: "security",
+    ctaLabel: "Open Security Settings",
   },
 ];
 
@@ -76,7 +79,7 @@ const SHORTCUTS = [
   { keys: "Ctrl + \\", action: "Collapse or expand the left navigation rail" },
 ];
 
-export const GuidePage: React.FC<GuidePageProps> = ({ onNavigate }) => {
+export const GuidePage: React.FC<GuidePageProps> = ({ onNavigate, onOpenSettings }) => {
   return (
     <div className="page-container">
       <div className="page-header-block">
@@ -109,13 +112,19 @@ export const GuidePage: React.FC<GuidePageProps> = ({ onNavigate }) => {
                 {item.example}
               </div>
             </div>
-            {onNavigate && item.route && item.ctaLabel && (
+            {item.ctaLabel && (item.route || item.settingsCategory) && (
               <div>
                 <button
                   type="button"
                   className="noir-btn-secondary"
                   style={{ padding: "7px 14px", fontSize: "12px" }}
-                  onClick={() => onNavigate(item.route!)}
+                  onClick={() => {
+                    if (item.settingsCategory && onOpenSettings) {
+                      onOpenSettings(item.settingsCategory);
+                    } else if (item.route && onNavigate) {
+                      onNavigate(item.route);
+                    }
+                  }}
                 >
                   {item.ctaLabel} →
                 </button>
