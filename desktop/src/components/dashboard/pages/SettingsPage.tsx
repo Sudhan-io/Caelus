@@ -99,6 +99,58 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const [backupsList, setBackupsList] = useState<Array<{ name: string; path: string; bytes: number }>>([]);
   const [backupStatus, setBackupStatus] = useState<string>("");
   const [backupBusy, setBackupBusy] = useState(false);
+  const [tgEnabled, setTgEnabled] = useState(false);
+  const [tgChatIds, setTgChatIds] = useState("");
+  const [tgToken, setTgToken] = useState("");
+  const [tgConfigured, setTgConfigured] = useState(false);
+  const [tgRunning, setTgRunning] = useState(false);
+  const [tgStatus, setTgStatus] = useState("");
+
+  useEffect(() => {
+    if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window) || !daemonConnected) return;
+    import("@tauri-apps/api/core").then(async ({ invoke }) => {
+      try {
+        const res = await invoke<{
+          telegram_enabled?: boolean;
+          allowed_chat_ids?: number[];
+          token_configured?: boolean;
+          running?: boolean;
+        }>("get_telegram_settings");
+        setTgEnabled(Boolean(res?.telegram_enabled));
+        setTgChatIds((res?.allowed_chat_ids || []).join(", "));
+        setTgConfigured(Boolean(res?.token_configured));
+        setTgRunning(Boolean(res?.running));
+      } catch {}
+    });
+  }, [daemonConnected]);
+
+  const handleSaveTelegram = async () => {
+    if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) return;
+    setTgStatus("Saving...");
+    try {
+      const ids = tgChatIds
+        .split(",")
+        .map((s) => parseInt(s.trim(), 10))
+        .filter((n) => Number.isInteger(n) && n > 0);
+      const { invoke } = await import("@tauri-apps/api/core");
+      const res = await invoke<{
+        telegram_enabled?: boolean;
+        allowed_chat_ids?: number[];
+        token_configured?: boolean;
+        running?: boolean;
+      }>("update_telegram_settings", {
+        telegramEnabled: tgEnabled,
+        allowedChatIds: ids,
+        botToken: tgToken.trim() ? tgToken.trim() : null,
+      });
+      setTgToken("");
+      setTgConfigured(Boolean(res?.token_configured));
+      setTgRunning(Boolean(res?.running));
+      setTgStatus(res?.running ? "Telegram bridge active." : "Saved (fail-closed until enabled + token + allowlist).");
+    } catch (e) {
+      setTgStatus(`Failed: ${String(e)}`);
+    }
+  };
 
   useEffect(() => {
     setCategory(initialCategory);
@@ -440,6 +492,52 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   </div>
                 </div>
               )}
+
+              <div className="card-cockpit setting-group-card">
+                <div className="setting-control-row" style={{ marginBottom: "10px" }}>
+                  <div className="control-label-box">
+                    <span className="control-name">Telegram Remote Bridge (Fail-Closed)</span>
+                    <span className="control-sub">
+                      {tgRunning ? "Polling active" : "Stopped"} · Keyring token: {tgConfigured ? "Configured" : "Not set"}
+                    </span>
+                  </div>
+                  <label style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "13px" }}>
+                    <input
+                      type="checkbox"
+                      checked={tgEnabled}
+                      onChange={(e) => setTgEnabled(e.target.checked)}
+                    />
+                    Enable
+                  </label>
+                </div>
+                <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+                  <input
+                    type="text"
+                    className="onboarding-input"
+                    value={tgChatIds}
+                    onChange={(e) => setTgChatIds(e.target.value)}
+                    placeholder="Allowed integer Telegram chat/user IDs (comma-separated, e.g. 123456789)"
+                  />
+                  <div style={{ display: "flex", gap: "8px" }}>
+                    <input
+                      type="password"
+                      className="onboarding-input"
+                      value={tgToken}
+                      onChange={(e) => setTgToken(e.target.value)}
+                      placeholder={tgConfigured ? "Bot token stored in Windows DPAPI keyring (leave blank to keep)" : "Paste Telegram bot token (stored in Windows keyring)"}
+                      style={{ flex: 1 }}
+                    />
+                    <button
+                      className="noir-btn-primary"
+                      onClick={() => void handleSaveTelegram()}
+                      disabled={!daemonConnected}
+                    >
+                      Save Telegram
+                    </button>
+                  </div>
+                  {tgStatus && <div style={{ fontSize: "12px", color: "var(--text-muted)" }}>{tgStatus}</div>}
+                </div>
+              </div>
             </div>
           </div>
         )}

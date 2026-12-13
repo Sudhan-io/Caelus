@@ -679,6 +679,51 @@ class CaelusREPL:
             self.console.print(Panel(status_text, border_style="blue", title="Status"))
             return False
 
+        if verb == "/screen":
+            if self.client is not None:
+                try:
+                    res = self.client.call("caelus.capture_screen_context", {"monitor_index": 0}) or {}
+                    self.console.print(Panel(f"{res.get('summary', 'Captured screen')}", border_style="cyan", title="Screen Context"))
+                except Exception as exc:
+                    self.console.print(f"[red]Screen capture failed: {exc}[/red]")
+            else:
+                self.console.print("[yellow]/screen requires an active CAELUS Core daemon connection.[/yellow]")
+            return False
+
+        if verb == "/scratchpad":
+            if self.client is not None:
+                try:
+                    if len(parts) >= 3 and parts[1].lower() in ("user", "memory"):
+                        field_key = "user_md" if parts[1].lower() == "user" else "memory_md"
+                        body = cmd.split(None, 2)[2]
+                        res = self.client.call("caelus.update_core_scratchpad", {field_key: body})
+                        self.console.print(f"[green]Updated {parts[1].upper()}.md ({res})[/green]")
+                    else:
+                        res = self.client.call("caelus.get_core_scratchpad", {}) or {}
+                        txt = f"[bold]USER.md:[/bold]\n{res.get('user_md') or '(empty)'}\n\n[bold]MEMORY.md:[/bold]\n{res.get('memory_md') or '(empty)'}"
+                        self.console.print(Panel(txt, border_style="cyan", title="Core Scratchpad"))
+                except Exception as exc:
+                    self.console.print(f"[red]Scratchpad command failed: {exc}[/red]")
+            else:
+                from caelus.memory.core_scratchpad import CoreScratchpad
+                pad = CoreScratchpad(get_config().data_dir)
+                txt = f"[bold]USER.md:[/bold]\n{pad.read_user() or '(empty)'}\n\n[bold]MEMORY.md:[/bold]\n{pad.read_memory() or '(empty)'}"
+                self.console.print(Panel(txt, border_style="cyan", title="Core Scratchpad"))
+            return False
+
+        if verb == "/learnings":
+            if self.client is not None:
+                try:
+                    res = self.client.call("caelus.list_learnings", {"limit": 15}) or {}
+                    items = res.get("learnings") or []
+                    lines = [f"- [{x.get('kind')}] {x.get('summary')}" for x in items] or ["(No Reflexion learnings recorded yet)"]
+                    self.console.print(Panel("\n".join(lines), border_style="magenta", title="Reflexion Learnings"))
+                except Exception as exc:
+                    self.console.print(f"[red]Failed to list learnings: {exc}[/red]")
+            else:
+                self.console.print("[yellow]/learnings requires an active CAELUS Core daemon connection.[/yellow]")
+            return False
+
         if verb == "/model" and len(parts) > 1:
             new_model = parts[1]
             self.local_model = new_model

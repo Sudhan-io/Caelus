@@ -1634,6 +1634,34 @@ class NamedPipeServer:
                 payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": str(exc)}}
             self._write_frame(stream, Frame(frame_type=FrameType.RESPONSE, request_id=req_id, payload=payload))
 
+        elif method == "caelus.get_telegram_settings":
+            try:
+                res = self.core_service.get_telegram_settings()
+                payload = {"jsonrpc": "2.0", "id": req_id, "result": res}
+            except Exception as exc:
+                payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": str(exc)}}
+            self._write_frame(stream, Frame(frame_type=FrameType.RESPONSE, request_id=req_id, payload=payload))
+
+        elif method == "caelus.update_telegram_settings":
+            def _run_tg_update():
+                try:
+                    loop = self._ensure_loop()
+                    p = params if isinstance(params, dict) else {}
+                    res = asyncio.run_coroutine_threadsafe(
+                        self.core_service.update_telegram_settings(
+                            telegram_enabled=p.get("telegram_enabled"),
+                            allowed_chat_ids=p.get("allowed_chat_ids"),
+                            bot_token=p.get("bot_token"),
+                        ),
+                        loop,
+                    ).result(timeout=15.0)
+                    resp_payload = {"jsonrpc": "2.0", "id": req_id, "result": res}
+                except Exception as exc:
+                    resp_payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": str(exc)}}
+                self._write_frame(stream, Frame(frame_type=FrameType.RESPONSE, request_id=req_id, payload=resp_payload))
+
+            threading.Thread(target=_run_tg_update, daemon=True).start()
+
         else:
             err_frame = Frame(
                 frame_type=FrameType.RESPONSE,

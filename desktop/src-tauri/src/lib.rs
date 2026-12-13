@@ -915,6 +915,31 @@ async fn update_core_scratchpad(
 }
 
 #[tauri::command]
+async fn get_telegram_settings(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    call_daemon_rpc(&state, "caelus.get_telegram_settings", serde_json::json!({}), 10).await
+}
+
+#[tauri::command]
+async fn update_telegram_settings(
+    state: State<'_, AppState>,
+    telegram_enabled: Option<bool>,
+    allowed_chat_ids: Option<Vec<i64>>,
+    bot_token: Option<String>,
+) -> Result<serde_json::Value, String> {
+    call_daemon_rpc(
+        &state,
+        "caelus.update_telegram_settings",
+        serde_json::json!({
+            "telegram_enabled": telegram_enabled,
+            "allowed_chat_ids": allowed_chat_ids,
+            "bot_token": bot_token
+        }),
+        15,
+    )
+    .await
+}
+
+#[tauri::command]
 async fn preview_obsidian_vault(path: String) -> Result<serde_json::Value, String> {
     let trimmed = path.trim().to_string();
     if trimmed.is_empty() {
@@ -2388,6 +2413,8 @@ pub fn run() {
             export_trajectories,
             get_core_scratchpad,
             update_core_scratchpad,
+            get_telegram_settings,
+            update_telegram_settings,
             list_task_plans,
             create_task_plan,
             execute_task_plan,

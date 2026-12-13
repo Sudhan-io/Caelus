@@ -59,7 +59,7 @@ interface MemoryPageProps {
 
 export const MemoryPage: React.FC<MemoryPageProps> = ({ daemonConnected }) => {
   const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
-  const [activeTab, setActiveTab] = useState<"memories" | "graph" | "workflows">("memories");
+  const [activeTab, setActiveTab] = useState<"memories" | "graph" | "workflows" | "scratchpad">("memories");
   const [query, setQuery] = useState("");
   const [memories, setMemories] = useState<MemoryItem[]>([]);
   const [kgQuery, setKgQuery] = useState("");
@@ -68,6 +68,8 @@ export const MemoryPage: React.FC<MemoryPageProps> = ({ daemonConnected }) => {
   const [kgEvidence, setKgEvidence] = useState<string[]>([]);
   const [skills, setSkills] = useState<ProceduralSkillItem[]>([]);
   const [learnings, setLearnings] = useState<LearningItem[]>([]);
+  const [userMd, setUserMd] = useState("");
+  const [memoryMd, setMemoryMd] = useState("");
   const [busy, setBusy] = useState(false);
   const [statusMsg, setStatusMsg] = useState("");
   const [errorMsg, setErrorMsg] = useState("");
@@ -129,11 +131,37 @@ export const MemoryPage: React.FC<MemoryPageProps> = ({ daemonConnected }) => {
     }
   };
 
+  const loadScratchpad = async () => {
+    if (!isTauri || !daemonConnected) return;
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      const res = await invoke<{ user_md?: string; memory_md?: string }>("get_core_scratchpad");
+      setUserMd(res?.user_md || "");
+      setMemoryMd(res?.memory_md || "");
+    } catch {}
+  };
+
+  const handleSaveScratchpad = async () => {
+    if (!isTauri || !daemonConnected) return;
+    setBusy(true);
+    setErrorMsg("");
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("update_core_scratchpad", { userMd, memoryMd });
+      setStatusMsg("Saved USER.md & MEMORY.md core scratchpad.");
+    } catch (e) {
+      setErrorMsg(`Could not save scratchpad: ${String(e)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   useEffect(() => {
     if (daemonConnected) {
       void searchMemories("");
       void loadSubgraph();
       void loadSkills();
+      void loadScratchpad();
     }
   }, [daemonConnected]);
 
@@ -309,6 +337,12 @@ export const MemoryPage: React.FC<MemoryPageProps> = ({ daemonConnected }) => {
             onClick={() => setActiveTab("workflows")}
           >
             Saved Workflows ({skills.length})
+          </button>
+          <button
+            className={`caelus-tab-btn ${activeTab === "scratchpad" ? "active" : ""}`}
+            onClick={() => setActiveTab("scratchpad")}
+          >
+            Core Scratchpad
           </button>
         </div>
       </div>
@@ -511,6 +545,49 @@ export const MemoryPage: React.FC<MemoryPageProps> = ({ daemonConnected }) => {
               </div>
             </div>
           )}
+        </div>
+      )}
+
+      {activeTab === "scratchpad" && (
+        <div className="card-cockpit" style={{ padding: "16px", display: "flex", flexDirection: "column", gap: "14px" }}>
+          <div className="flex-between">
+            <div style={{ fontSize: "13px", color: "var(--text-secondary)" }}>
+              Bounded core memory injected into every turn&apos;s private system context (redacted from cloud unless vault consent is enabled).
+            </div>
+            <button className="noir-btn-primary" onClick={() => void handleSaveScratchpad()} disabled={!daemonConnected || busy}>
+              Save Scratchpad
+            </button>
+          </div>
+          <div>
+            <div className="flex-between" style={{ fontSize: "12px", marginBottom: "4px", color: "var(--text-muted)" }}>
+              <span>USER.md (Preferences &amp; Identity)</span>
+              <span>{userMd.length} / 2000</span>
+            </div>
+            <textarea
+              className="onboarding-input"
+              rows={5}
+              maxLength={2000}
+              value={userMd}
+              onChange={(e) => setUserMd(e.target.value)}
+              placeholder="Write concise user preferences (e.g., preferred editor, timezone, style)..."
+              style={{ width: "100%", fontFamily: "monospace", fontSize: "12.5px" }}
+            />
+          </div>
+          <div>
+            <div className="flex-between" style={{ fontSize: "12px", marginBottom: "4px", color: "var(--text-muted)" }}>
+              <span>MEMORY.md (Durable Working Notes)</span>
+              <span>{memoryMd.length} / 3000</span>
+            </div>
+            <textarea
+              className="onboarding-input"
+              rows={7}
+              maxLength={3000}
+              value={memoryMd}
+              onChange={(e) => setMemoryMd(e.target.value)}
+              placeholder="Write durable high-signal facts CAELUS should always remember..."
+              style={{ width: "100%", fontFamily: "monospace", fontSize: "12.5px" }}
+            />
+          </div>
         </div>
       )}
     </div>

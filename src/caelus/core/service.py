@@ -2683,3 +2683,53 @@ class CaelusCoreService:
             "skills": self.procedural_store.export_trajectories(limit=limit) if self.procedural_store is not None else [],
             "learnings": self.learnings_ledger.export_trajectories(limit=limit) if self.learnings_ledger is not None else [],
         }
+
+    def get_telegram_settings(self) -> Dict[str, Any]:
+        from caelus.core.messaging_bridge import load_telegram_bot_token
+
+        msg_cfg = getattr(self.cfg, "messaging", None)
+        return {
+            "telegram_enabled": bool(getattr(msg_cfg, "telegram_enabled", False)),
+            "allowed_chat_ids": list(getattr(msg_cfg, "allowed_chat_ids", []) or []),
+            "token_configured": bool(load_telegram_bot_token()),
+            "running": bool(self.telegram_bridge is not None and getattr(self.telegram_bridge, "_running", False)),
+        }
+
+    async def update_telegram_settings(
+        self,
+        *,
+        telegram_enabled: Optional[bool] = None,
+        allowed_chat_ids: Optional[List[int]] = None,
+        bot_token: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        from caelus.config import MessagingBridgeConfig, delete_api_key, set_api_key
+
+        msg_cfg = getattr(self.cfg, "messaging", None) or MessagingBridgeConfig()
+        if telegram_enabled is not None:
+            msg_cfg.telegram_enabled = bool(telegram_enabled)
+        if allowed_chat_ids is not None:
+            msg_cfg.allowed_chat_ids = [int(x) for x in allowed_chat_ids if isinstance(x, int) and x > 0]
+        self.cfg.messaging = msg_cfg
+
+        if bot_token is not None:
+            clean_tok = bot_token.strip()
+            if clean_tok:
+                set_api_key("telegram_bot", clean_tok)
+            else:
+                delete_api_key("telegram_bot")
+
+        cfg_path = Path(self.cfg.data_dir) / "config.json"
+        try:
+            self.cfg.save_to_file(cfg_path)
+        except Exception as exc:
+            logger.debug("Failed to persist telegram config: %s", exc)
+
+        if self.telegram_bridge is not None:
+            await self.telegram_bridge.stop()
+            self.telegram_bridge = None
+        if msg_cfg.telegram_enabled and not self.safe_mode:
+            from caelus.core.messaging_bridge import TelegramBridge
+            self.telegram_bridge = TelegramBridge(self, msg_cfg)
+            self.telegram_bridge.start()
+
+        return self.get_telegram_settings()
