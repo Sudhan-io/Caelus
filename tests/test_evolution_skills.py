@@ -153,3 +153,161 @@ async def test_core_service_injects_scratchpad_and_skills_into_system_prompt(tmp
         assert "git-sync" not in q_prompt
     finally:
         await svc.stop()
+
+
+def test_reflexion_learnings_ledger_and_secret_scrubbing(tmp_path: Path) -> None:
+    from caelus.memory.learnings import LearningsLedger
+    from caelus.memory.sqlite_store import SQLiteMemoryStore
+
+    data_dir = tmp_path / "data"
+    store = SQLiteMemoryStore(MemoryConfig(db_path=str(data_dir / "memory.db"), embedding_enabled=False))
+    try:
+        ledger = LearningsLedger(store, data_dir=data_dir)
+        err = ledger.record_learning(
+            kind="error",
+            summary="OpenAI call failed with key sk-1234567890abcdef1234567890abcdef",
+            source_tool="shell_run",
+            error_text="Bearer ghp_0123456789abcdefghijklmnopqrstuvwxyz rejected",
+        )
+        assert err.kind == "error"
+        assert "sk-1234567890" not in err.summary
+        assert "ghp_0123456789" not in err.error_text
+
+        corr = ledger.record_learning(
+            kind="correction",
+            summary="Switched to local fallback",
+            resolution="Used ollama model",
+        )
+        ledger.mark_promoted(corr.id, "skill-abc")
+
+        errors_md = (data_dir / ".learnings" / "ERRORS.md").read_text(encoding="utf-8")
+        learnings_md = (data_dir / ".learnings" / "LEARNINGS.md").read_text(encoding="utf-8")
+        assert "sk-1234567890" not in errors_md
+        assert "Switched to local fallback" in learnings_md
+
+        traj = ledger.export_trajectories()
+        assert len(traj) == 2
+        assert any(t["promoted_to_skill"] and t["skill_id"] == "skill-abc" for t in traj)
+    finally:
+        store.close()
+
+
+@pytest.mark.asyncio
+async def test_evolutionary_skill_failure_and_verified_repair(tmp_path: Path) -> None:
+    from caelus.memory.procedural import ProceduralSkillStore
+    from caelus.memory.sqlite_store import SQLiteMemoryStore
+
+    store = SQLiteMemoryStore(MemoryConfig(db_path=str(tmp_path / "memory.db"), embedding_enabled=False))
+    try:
+        proc = ProceduralSkillStore(store)
+        skill = proc.save_skill(
+            trigger_pattern="check workspace status",
+            steps=[{"title": "Bad step", "tool_name": "broken_tool", "arguments": {}}],
+            verified=True,
+        )
+        assert skill.version == 1
+        assert skill.failure_count == 0
+
+        class _MockFirewall:
+            async def execute_tool(self, tool_name: str, arguments: dict, session_id: str = ""):
+                if tool_name == "broken_tool":
+                    raise RuntimeError("broken_tool failed with sk-secret12345678901234567890")
+                return {"ok": True, "tool": tool_name}
+
+        fw = _MockFirewall()
+        with pytest.raises(RuntimeError):
+            await proc.replay_skill(skill.id, firewall=fw)  # type: ignore[arg-type]
+
+        failed_skill = proc.get_skill(skill.id)
+        assert failed_skill is not None
+        assert failed_skill.failure_count == 1
+        assert failed_skill.version == 1
+        assert "sk-secret" not in failed_skill.last_error
+
+        # Unverified repair (still broken) must NOT bump version
+        with pytest.raises(RuntimeError):
+            await proc.repair_skill(
+                skill.id,
+                [{"title": "Still broken", "tool_name": "broken_tool", "arguments": {}}],
+                firewall=fw,  # type: ignore[arg-type]
+            )
+        assert proc.get_skill(skill.id).version == 1  # type: ignore[union-attr]
+
+        # Verified repair promotes version + 1 and clears last_error
+        repaired = await proc.repair_skill(
+            skill.id,
+            [{"title": "Good step", "tool_name": "read_file", "arguments": {"path": "README.md"}}],
+            firewall=fw,  # type: ignore[arg-type]
+        )
+        assert repaired.version == 2
+        assert repaired.last_error == ""
+        assert repaired.steps[0]["tool_name"] == "read_file"
+        assert len(proc.export_trajectories()) == 1
+    finally:
+        store.close()
+
+
+@pytest.mark.asyncio
+async def test_core_service_rebind_updates_procedural_and_learnings(tmp_path: Path) -> None:
+    from caelus.memory.sqlite_store import SQLiteMemoryStore
+
+    data_dir = tmp_path / "caelus_data"
+    cfg = CaelusConfig(
+        workspace_root=tmp_path,
+        data_dir=data_dir,
+        memory=MemoryConfig(db_path=str(data_dir / "memory.db"), embedding_enabled=False),
+        obsidian=ObsidianConfig(enabled=False),
+    )
+    svc = CaelusCoreService(cfg)
+    await svc.start()
+    new_store = SQLiteMemoryStore(MemoryConfig(db_path=str(tmp_path / "restored.db"), embedding_enabled=False))
+    try:
+        assert svc.procedural_store is not None
+        assert svc.learnings_ledger is not None
+        svc._rebind_memory_store(new_store)
+        assert svc.procedural_store.memory_store is new_store
+        assert svc.learnings_ledger.memory_store is new_store
+
+        svc.learnings_ledger.record_learning(kind="feature_gap", summary="Post-restore learning")
+        assert len(svc.list_learnings()) == 1
+        assert len(svc.export_trajectories()["learnings"]) == 1
+    finally:
+        await svc.stop()
+        new_store.close()
+
+
+@pytest.mark.asyncio
+async def test_task_executor_records_reflexion_learning_on_failure(tmp_path: Path) -> None:
+    from caelus.memory.learnings import LearningsLedger
+    from caelus.memory.sqlite_store import SQLiteMemoryStore
+    from caelus.tasks.executor import TaskExecutor
+    from caelus.tasks.models import TaskPlan, TaskStep
+
+    store = SQLiteMemoryStore(MemoryConfig(db_path=str(tmp_path / "memory.db"), embedding_enabled=False))
+    try:
+        ledger = LearningsLedger(store, data_dir=tmp_path)
+
+        class _FailFirewall:
+            workspace_root = tmp_path
+            async def execute_tool(self, tool_name: str, arguments: dict, session_id: str = ""):
+                raise RuntimeError("simulated execution failure")
+
+        executor = TaskExecutor(
+            firewall=_FailFirewall(),  # type: ignore[arg-type]
+            workspace_root=tmp_path,
+            memory_store=store,
+            learnings_ledger=ledger,
+        )
+        plan = TaskPlan(
+            id="plan-learn-1",
+            objective="Test reflexion capture",
+            approved=True,
+            steps=[TaskStep(id="s1", title="Run failing step", tool_name="shell_run", arguments={"cmd": "bad"})],
+        )
+        completed = await executor.execute(plan)
+        assert completed.status.value == "failed"
+        entries = ledger.list_learnings(kind="error")
+        assert len(entries) >= 1
+        assert "Run failing step" in entries[0].summary
+    finally:
+        store.close()

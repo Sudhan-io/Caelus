@@ -257,6 +257,7 @@ class TaskExecutor:
         planner: Optional[Any] = None,
         max_replan_attempts: int = 2,
         procedural_store: Optional[Any] = None,
+        learnings_ledger: Optional[Any] = None,
     ) -> None:
         self.firewall = firewall
         self.storage = storage
@@ -264,6 +265,7 @@ class TaskExecutor:
         self.planner = planner
         self.max_replan_attempts = max(0, min(2, int(max_replan_attempts)))
         self.procedural_store = procedural_store
+        self.learnings_ledger = learnings_ledger
         self.approval_manager = approval_manager or getattr(firewall, "approval_manager", None)
         if approval_manager is not None and hasattr(firewall, "approval_manager"):
             firewall.approval_manager = approval_manager
@@ -696,9 +698,30 @@ class TaskExecutor:
                         plan.execution_log.append(
                             f"[{step.id}] REPLAN #{replan_attempts}: added {[r.id for r in recovery_steps]}"
                         )
+                        if self.learnings_ledger is not None:
+                            try:
+                                self.learnings_ledger.record_learning(
+                                    kind="correction",
+                                    summary=f"Replanned failed step '{step.title}'",
+                                    source_tool=step.tool_name or "",
+                                    error_text=orig_err,
+                                    resolution=f"Added recovery steps: {[r.title for r in recovery_steps]}",
+                                )
+                            except Exception:
+                                pass
                         continue
                 has_failure = True
                 plan.execution_log.append(f"[{step.id}] FAILED: {step.error}")
+                if self.learnings_ledger is not None:
+                    try:
+                        self.learnings_ledger.record_learning(
+                            kind="error",
+                            summary=f"Step '{step.title}' failed during plan '{plan.objective}'",
+                            source_tool=step.tool_name or "",
+                            error_text=orig_err,
+                        )
+                    except Exception:
+                        pass
 
         # Final plan status
         all_completed = len(plan.steps) > 0 and all(

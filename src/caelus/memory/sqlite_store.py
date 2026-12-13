@@ -284,9 +284,36 @@ class SQLiteMemoryStore:
                         success_count INTEGER NOT NULL DEFAULT 0,
                         last_used_at REAL,
                         verified INTEGER NOT NULL DEFAULT 0,
+                        created_at REAL NOT NULL,
+                        failure_count INTEGER NOT NULL DEFAULT 0,
+                        last_error TEXT DEFAULT '',
+                        version INTEGER NOT NULL DEFAULT 1
+                    );
+                """)
+                existing_skill_cols = {r[1] for r in cur.execute("PRAGMA table_info(procedural_skills);").fetchall()}
+                for col_name, col_def in (
+                    ("failure_count", "INTEGER NOT NULL DEFAULT 0"),
+                    ("last_error", "TEXT DEFAULT ''"),
+                    ("version", "INTEGER NOT NULL DEFAULT 1"),
+                ):
+                    if col_name not in existing_skill_cols:
+                        cur.execute(f"ALTER TABLE procedural_skills ADD COLUMN {col_name} {col_def};")
+
+                cur.execute("""
+                    CREATE TABLE IF NOT EXISTS learnings (
+                        id TEXT PRIMARY KEY,
+                        kind TEXT NOT NULL,
+                        summary TEXT NOT NULL,
+                        source_tool TEXT DEFAULT '',
+                        error_text TEXT DEFAULT '',
+                        resolution TEXT DEFAULT '',
+                        skill_id TEXT DEFAULT '',
+                        promoted_to_skill INTEGER NOT NULL DEFAULT 0,
                         created_at REAL NOT NULL
                     );
                 """)
+                cur.execute("CREATE INDEX IF NOT EXISTS idx_learnings_created ON learnings(created_at DESC);")
+                cur.execute("CREATE INDEX IF NOT EXISTS idx_learnings_kind ON learnings(kind);")
 
                 # Check FTS5 availability
                 if self.config.fts_enabled:

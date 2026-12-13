@@ -295,6 +295,7 @@ class CaelusCoreService:
         self.consolidator: Optional[AutoDreamConsolidator] = None
         self.memory_extractor: Optional[Any] = None
         self.procedural_store: Optional[Any] = None
+        self.learnings_ledger: Optional[Any] = None
         self.core_scratchpad: Optional[Any] = None
         self.skill_markdown_registry: Optional[Any] = None
         self.task_storage: Optional[Any] = None
@@ -1122,8 +1123,10 @@ class CaelusCoreService:
 
         if self.memory_store is not None:
             from caelus.memory.extractor import MemoryExtractor
+            from caelus.memory.learnings import LearningsLedger
             from caelus.memory.procedural import ProceduralSkillStore
             self.procedural_store = ProceduralSkillStore(self.memory_store)
+            self.learnings_ledger = LearningsLedger(self.memory_store, data_dir=self.cfg.data_dir)
             self.memory_extractor = MemoryExtractor(
                 store=self.memory_store,
                 embedding_engine=self.embedding_engine,
@@ -1781,6 +1784,10 @@ class CaelusCoreService:
             self.vault_auditor.store = new_store
         if self.graph_rag is not None:
             self.graph_rag.store = new_store
+        if self.procedural_store is not None:
+            self.procedural_store.memory_store = new_store
+        if self.learnings_ledger is not None:
+            self.learnings_ledger.memory_store = new_store
 
     def list_backups(self) -> List[Dict[str, Any]]:
         """Lists .cbak encrypted backups in data_dir/backups sorted newest first."""
@@ -1970,6 +1977,7 @@ class CaelusCoreService:
             planner=planner,
             max_replan_attempts=2,
             procedural_store=plan_proc,
+            learnings_ledger=None if self.quarantine_mode else self.learnings_ledger,
         )
 
         cur_task = asyncio.current_task()
@@ -2563,3 +2571,14 @@ class CaelusCoreService:
             session_id=session_id,
         )
         return {"skill_id": skill_id, "replayed_steps": len(steps_out), "results": steps_out}
+
+    def list_learnings(self, kind: Optional[str] = None, limit: int = 50) -> List[Dict[str, Any]]:
+        if self.learnings_ledger is None:
+            return []
+        return [e.to_dict() for e in self.learnings_ledger.list_learnings(kind=kind, limit=limit)]
+
+    def export_trajectories(self, limit: int = 50) -> Dict[str, Any]:
+        return {
+            "skills": self.procedural_store.export_trajectories(limit=limit) if self.procedural_store is not None else [],
+            "learnings": self.learnings_ledger.export_trajectories(limit=limit) if self.learnings_ledger is not None else [],
+        }

@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Optional
 
 from caelus.memory.sqlite_store import SQLiteMemoryStore
 from caelus.security.firewall import ExecutionFirewall
+from caelus.security.log_scrubber import scrub_secrets_from_string
 from caelus.tasks.models import TaskPlan, TaskStatus
 
 logger = logging.getLogger(__name__)
@@ -30,6 +31,9 @@ class ProceduralSkill:
     last_used_at: Optional[float] = None
     verified: bool = False
     created_at: float = field(default_factory=time.time)
+    failure_count: int = 0
+    last_error: str = ""
+    version: int = 1
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -40,6 +44,9 @@ class ProceduralSkill:
             "last_used_at": self.last_used_at,
             "verified": self.verified,
             "created_at": self.created_at,
+            "failure_count": self.failure_count,
+            "last_error": self.last_error,
+            "version": self.version,
         }
 
 
@@ -57,23 +64,31 @@ class ProceduralSkillStore:
         verified: bool = False,
         success_count: int = 1,
         skill_id: Optional[str] = None,
+        failure_count: int = 0,
+        last_error: str = "",
+        version: int = 1,
     ) -> ProceduralSkill:
         sid = str(skill_id or f"skill-{uuid.uuid4().hex[:10]}")
         now = time.time()
+        clean_err = scrub_secrets_from_string((last_error or "").strip())[:500]
         with self.memory_store._lock:
             cur = self.memory_store._conn.cursor()
             try:
                 cur.execute(
                     """
                     INSERT INTO procedural_skills (
-                        id, trigger_pattern, steps_json, success_count, last_used_at, verified, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                        id, trigger_pattern, steps_json, success_count, last_used_at, verified, created_at,
+                        failure_count, last_error, version
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(id) DO UPDATE SET
                         trigger_pattern = excluded.trigger_pattern,
                         steps_json = excluded.steps_json,
                         success_count = excluded.success_count,
                         last_used_at = excluded.last_used_at,
-                        verified = excluded.verified;
+                        verified = excluded.verified,
+                        failure_count = excluded.failure_count,
+                        last_error = excluded.last_error,
+                        version = excluded.version;
                     """,
                     (
                         sid,
@@ -83,6 +98,9 @@ class ProceduralSkillStore:
                         now,
                         1 if verified else 0,
                         now,
+                        int(failure_count),
+                        clean_err,
+                        max(1, int(version)),
                     ),
                 )
                 self.memory_store._conn.commit()
@@ -96,6 +114,9 @@ class ProceduralSkillStore:
             last_used_at=now,
             verified=verified,
             created_at=now,
+            failure_count=int(failure_count),
+            last_error=clean_err,
+            version=max(1, int(version)),
         )
 
     def get_skill(self, skill_id: str) -> Optional[ProceduralSkill]:
@@ -125,6 +146,7 @@ class ProceduralSkillStore:
 
     @staticmethod
     def _row_to_skill(row: Any) -> ProceduralSkill:
+        keys = row.keys() if hasattr(row, "keys") else ()
         return ProceduralSkill(
             id=row["id"],
             trigger_pattern=row["trigger_pattern"],
@@ -133,6 +155,9 @@ class ProceduralSkillStore:
             last_used_at=float(row["last_used_at"]) if row["last_used_at"] is not None else None,
             verified=bool(row["verified"]),
             created_at=float(row["created_at"]),
+            failure_count=int(row["failure_count"] or 0) if "failure_count" in keys else 0,
+            last_error=str(row["last_error"] or "") if "last_error" in keys else "",
+            version=int(row["version"] or 1) if "version" in keys else 1,
         )
 
     def induce_from_plan(self, plan: TaskPlan) -> Optional[ProceduralSkill]:
@@ -153,12 +178,16 @@ class ProceduralSkillStore:
 
         existing = self.find_matching_skill(plan.objective, min_overlap=0.9)
         if existing is not None:
+            next_version = existing.version + (1 if existing.steps != tool_steps else 0)
             return self.save_skill(
                 skill_id=existing.id,
                 trigger_pattern=existing.trigger_pattern,
                 steps=tool_steps,
                 verified=True,
                 success_count=existing.success_count + 1,
+                failure_count=existing.failure_count,
+                last_error=existing.last_error,
+                version=next_version,
             )
 
         return self.save_skill(
@@ -190,6 +219,74 @@ class ProceduralSkillStore:
                 best_skill = skill
         return best_skill
 
+    def record_failure(self, skill_id: str, error_text: str) -> Optional[ProceduralSkill]:
+        """Increments failure_count and stores scrubbed last_error for a failed skill replay."""
+        clean_err = scrub_secrets_from_string((error_text or "").strip())[:500]
+        with self.memory_store._lock:
+            cur = self.memory_store._conn.cursor()
+            try:
+                cur.execute(
+                    """
+                    UPDATE procedural_skills
+                    SET failure_count = failure_count + 1,
+                        last_error = ?,
+                        last_used_at = ?
+                    WHERE id = ?;
+                    """,
+                    (clean_err, time.time(), skill_id),
+                )
+                self.memory_store._conn.commit()
+            finally:
+                cur.close()
+        return self.get_skill(skill_id)
+
+    async def repair_skill(
+        self,
+        skill_id: str,
+        repaired_steps: List[Dict[str, Any]],
+        *,
+        firewall: ExecutionFirewall,
+        session_id: str = "skill-repair",
+    ) -> ProceduralSkill:
+        """Executes repaired steps through ExecutionFirewall and promotes version+1 only if all succeed."""
+        existing = self.get_skill(skill_id)
+        if existing is None:
+            raise ValueError(f"Unknown procedural skill: '{skill_id}'")
+        if not repaired_steps:
+            raise ValueError("repaired_steps must not be empty")
+
+        for step in repaired_steps:
+            tool_name = str(step.get("tool_name") or "").strip()
+            arguments = dict(step.get("arguments") or {})
+            if not tool_name:
+                continue
+            try:
+                await firewall.execute_tool(tool_name, arguments, session_id=session_id)
+            except Exception as exc:
+                self.record_failure(skill_id, str(exc))
+                raise
+
+        return self.save_skill(
+            skill_id=existing.id,
+            trigger_pattern=existing.trigger_pattern,
+            steps=repaired_steps,
+            verified=True,
+            success_count=existing.success_count + 1,
+            failure_count=existing.failure_count,
+            last_error="",
+            version=existing.version + 1,
+        )
+
+    def export_trajectories(self, limit: int = 50) -> List[Dict[str, Any]]:
+        """Exports secret-scrubbed procedural skill trajectories."""
+        out: List[Dict[str, Any]] = []
+        for s in self.list_skills(limit=limit):
+            d = s.to_dict()
+            d["trigger_pattern"] = scrub_secrets_from_string(str(d.get("trigger_pattern") or ""))
+            d["last_error"] = scrub_secrets_from_string(str(d.get("last_error") or ""))
+            out.append(d)
+        return out
+
     async def replay_skill(
         self,
         skill_id: str,
@@ -203,22 +300,26 @@ class ProceduralSkillStore:
             raise ValueError(f"Unknown procedural skill: '{skill_id}'")
 
         results: List[Dict[str, Any]] = []
-        for idx, step in enumerate(skill.steps):
-            tool_name = str(step.get("tool_name") or "").strip()
-            arguments = dict(step.get("arguments") or {})
-            if not tool_name:
-                continue
-            output = await firewall.execute_tool(
-                tool_name,
-                arguments,
-                session_id=session_id,
-            )
-            results.append({
-                "step_index": idx,
-                "title": step.get("title") or tool_name,
-                "tool_name": tool_name,
-                "output": output,
-            })
+        try:
+            for idx, step in enumerate(skill.steps):
+                tool_name = str(step.get("tool_name") or "").strip()
+                arguments = dict(step.get("arguments") or {})
+                if not tool_name:
+                    continue
+                output = await firewall.execute_tool(
+                    tool_name,
+                    arguments,
+                    session_id=session_id,
+                )
+                results.append({
+                    "step_index": idx,
+                    "title": step.get("title") or tool_name,
+                    "tool_name": tool_name,
+                    "output": output,
+                })
+        except Exception as exc:
+            self.record_failure(skill_id, str(exc))
+            raise
 
         # Update reinforcement counters only after all steps succeed
         now = time.time()
@@ -226,7 +327,7 @@ class ProceduralSkillStore:
             cur = self.memory_store._conn.cursor()
             try:
                 cur.execute(
-                    "UPDATE procedural_skills SET success_count = success_count + 1, last_used_at = ? WHERE id = ?;",
+                    "UPDATE procedural_skills SET success_count = success_count + 1, last_used_at = ?, last_error = '' WHERE id = ?;",
                     (now, skill_id),
                 )
                 self.memory_store._conn.commit()
