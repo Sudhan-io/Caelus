@@ -253,118 +253,124 @@ class ModelGateway(ModelProvider):
         has_images = _messages_contain_image(messages)
 
         cloud_prov = self.openrouter
+        temp_cloud_prov: Optional[Any] = None
         if cloud_provider_override or fallback_model_override:
             base_id = cloud_provider_override or getattr(self.openrouter, "provider_id", None) or getattr(get_config(), "cloud_provider", "openrouter")
-            cloud_prov = build_cloud_provider_from_config(
+            temp_cloud_prov = build_cloud_provider_from_config(
                 get_config(),
                 provider_id=base_id,
                 model_override=fallback_model_override or getattr(self.openrouter, "model", None),
             )
+            cloud_prov = temp_cloud_prov
 
-        if effective_policy == RoutingPolicy.CLOUD_ONLY:
-            if has_images and not allow_cloud_vision:
-                raise CaelusError(
-                    "Cloud vision upload blocked: explicit allow_cloud_vision consent is required before sending screenshots to OpenRouter."
-                )
-            safe_messages = self._apply_cloud_dlp(messages, allow_cloud_vault=allow_cloud_vault)
-            c_pid = str(getattr(cloud_prov, "provider_id", None) or "openrouter")
-            c_model = str(getattr(cloud_prov, "model", None) or "")
-            last_usage = None
-            async for chunk in cloud_prov.stream_chat(safe_messages, tools, temperature, max_tokens):
-                if chunk.usage:
-                    last_usage = chunk.usage
-                yield chunk
-            if last_usage:
-                self._record_usage(c_pid, c_model, last_usage)
-            return
+        try:
+            if effective_policy == RoutingPolicy.CLOUD_ONLY:
+                if has_images and not allow_cloud_vision:
+                    raise CaelusError(
+                        "Cloud vision upload blocked: explicit allow_cloud_vision consent is required before sending screenshots to OpenRouter."
+                    )
+                safe_messages = self._apply_cloud_dlp(messages, allow_cloud_vault=allow_cloud_vault)
+                c_pid = str(getattr(cloud_prov, "provider_id", None) or "openrouter")
+                c_model = str(getattr(cloud_prov, "model", None) or "")
+                last_usage = None
+                async for chunk in cloud_prov.stream_chat(safe_messages, tools, temperature, max_tokens):
+                    if chunk.usage:
+                        last_usage = chunk.usage
+                    yield chunk
+                if last_usage:
+                    self._record_usage(c_pid, c_model, last_usage)
+                return
 
-        local_kwargs = await self._resolve_local_vision_kwargs(has_images)
-        if local_model_override and "model_override" not in local_kwargs:
-            if isinstance(self.ollama, OllamaProvider):
-                local_kwargs["model_override"] = local_model_override
-            else:
+            local_kwargs = await self._resolve_local_vision_kwargs(has_images)
+            if local_model_override and "model_override" not in local_kwargs:
+                if isinstance(self.ollama, OllamaProvider):
+                    local_kwargs["model_override"] = local_model_override
+                else:
+                    import inspect
+                    try:
+                        sig_p = inspect.signature(self.ollama.stream_chat).parameters
+                        if "model_override" in sig_p or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_p.values()):
+                            local_kwargs["model_override"] = local_model_override
+                    except Exception:
+                        pass
+            await self._prepare_local_governor(local_kwargs)
+            if local_kwargs and not isinstance(self.ollama, type):
                 import inspect
                 try:
                     sig_p = inspect.signature(self.ollama.stream_chat).parameters
-                    if "model_override" in sig_p or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_p.values()):
-                        local_kwargs["model_override"] = local_model_override
+                    accepts_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_p.values())
+                    if not accepts_varkw:
+                        local_kwargs = {k: v for k, v in local_kwargs.items() if k in sig_p}
                 except Exception:
                     pass
-        await self._prepare_local_governor(local_kwargs)
-        if local_kwargs and not isinstance(self.ollama, type):
-            import inspect
+
+            if effective_policy == RoutingPolicy.LOCAL_ONLY:
+                l_model = str(local_kwargs.get("model_override") or getattr(self.ollama, "model", "") or "")
+                last_usage = None
+                async for chunk in self.ollama.stream_chat(messages, tools, temperature, max_tokens, **local_kwargs):
+                    if chunk.usage:
+                        last_usage = chunk.usage
+                    yield chunk
+                if last_usage:
+                    self._record_usage("ollama", l_model, last_usage)
+                return
+
+            # AUTO_FALLBACK mode: Attempt local first
+            yielded_any = False
             try:
-                sig_p = inspect.signature(self.ollama.stream_chat).parameters
-                accepts_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_p.values())
-                if not accepts_varkw:
-                    local_kwargs = {k: v for k, v in local_kwargs.items() if k in sig_p}
-            except Exception:
-                pass
+                l_model = str(local_kwargs.get("model_override") or getattr(self.ollama, "model", "") or "")
+                last_usage = None
+                async for chunk in self.ollama.stream_chat(messages, tools, temperature, max_tokens, **local_kwargs):
+                    if chunk.text_delta or chunk.tool_call_delta or chunk.usage:
+                        yielded_any = True
+                    if chunk.usage:
+                        last_usage = chunk.usage
+                    yield chunk
+                if last_usage:
+                    self._record_usage("ollama", l_model, last_usage)
+            except (ProviderUnavailableError, ContextWindowExceededError, CaelusError, Exception) as exc:
+                if has_images and not allow_cloud_vision:
+                    raise CaelusError(
+                        f"Local vision inference failed ({exc}) and cloud vision fallback is blocked without explicit allow_cloud_vision consent."
+                    ) from exc
 
-        if effective_policy == RoutingPolicy.LOCAL_ONLY:
-            l_model = str(local_kwargs.get("model_override") or getattr(self.ollama, "model", "") or "")
-            last_usage = None
-            async for chunk in self.ollama.stream_chat(messages, tools, temperature, max_tokens, **local_kwargs):
-                if chunk.usage:
-                    last_usage = chunk.usage
-                yield chunk
-            if last_usage:
-                self._record_usage("ollama", l_model, last_usage)
-            return
+                if self.on_fallback:
+                    self.on_fallback("Local Ollama failed; failing over to cloud provider.", exc)
 
-        # AUTO_FALLBACK mode: Attempt local first
-        yielded_any = False
-        try:
-            l_model = str(local_kwargs.get("model_override") or getattr(self.ollama, "model", "") or "")
-            last_usage = None
-            async for chunk in self.ollama.stream_chat(messages, tools, temperature, max_tokens, **local_kwargs):
-                if chunk.text_delta or chunk.tool_call_delta or chunk.usage:
-                    yielded_any = True
-                if chunk.usage:
-                    last_usage = chunk.usage
-                yield chunk
-            if last_usage:
-                self._record_usage("ollama", l_model, last_usage)
-        except (ProviderUnavailableError, ContextWindowExceededError, CaelusError, Exception) as exc:
-            if has_images and not allow_cloud_vision:
-                raise CaelusError(
-                    f"Local vision inference failed ({exc}) and cloud vision fallback is blocked without explicit allow_cloud_vision consent."
-                ) from exc
+                if yielded_any and self.ui_bridge:
+                    if hasattr(self.ui_bridge, "turn_reset"):
+                        self.ui_bridge.turn_reset.emit()
+                    if hasattr(self.ui_bridge, "clear_partial"):
+                        self.ui_bridge.clear_partial.emit()
+                    if hasattr(self.ui_bridge, "status_updated"):
+                        self.ui_bridge.status_updated.emit("Failing over to cloud...")
 
-            if self.on_fallback:
-                self.on_fallback("Local Ollama failed; failing over to cloud provider.", exc)
+                notice_text = (
+                    f"\n[Notice: Local model unavailable ({exc}). Failing over to cloud provider...]\n\n"
+                    if self.emit_notice
+                    else ""
+                )
 
-            if yielded_any and self.ui_bridge:
-                if hasattr(self.ui_bridge, "turn_reset"):
-                    self.ui_bridge.turn_reset.emit()
-                if hasattr(self.ui_bridge, "clear_partial"):
-                    self.ui_bridge.clear_partial.emit()
-                if hasattr(self.ui_bridge, "status_updated"):
-                    self.ui_bridge.status_updated.emit("Failing over to cloud...")
+                raw_pid = getattr(cloud_prov, "provider_id", None)
+                cloud_provider_id = raw_pid if isinstance(raw_pid, str) and raw_pid else "openrouter"
+                yield ChatChunk(
+                    reset_turn=yielded_any,
+                    failover_provider=cloud_provider_id,
+                    text_delta=notice_text,
+                )
 
-            notice_text = (
-                f"\n[Notice: Local model unavailable ({exc}). Failing over to cloud provider...]\n\n"
-                if self.emit_notice
-                else ""
-            )
-
-            raw_pid = getattr(cloud_prov, "provider_id", None)
-            cloud_provider_id = raw_pid if isinstance(raw_pid, str) and raw_pid else "openrouter"
-            yield ChatChunk(
-                reset_turn=yielded_any,
-                failover_provider=cloud_provider_id,
-                text_delta=notice_text,
-            )
-
-            safe_messages = self._apply_cloud_dlp(messages, allow_cloud_vault=allow_cloud_vault)
-            c_model = str(getattr(cloud_prov, "model", None) or "")
-            last_cloud_usage = None
-            async for chunk in cloud_prov.stream_chat(safe_messages, tools, temperature, max_tokens):
-                if chunk.usage:
-                    last_cloud_usage = chunk.usage
-                yield chunk
-            if last_cloud_usage:
-                self._record_usage(cloud_provider_id, c_model, last_cloud_usage)
+                safe_messages = self._apply_cloud_dlp(messages, allow_cloud_vault=allow_cloud_vault)
+                c_model = str(getattr(cloud_prov, "model", None) or "")
+                last_cloud_usage = None
+                async for chunk in cloud_prov.stream_chat(safe_messages, tools, temperature, max_tokens):
+                    if chunk.usage:
+                        last_cloud_usage = chunk.usage
+                    yield chunk
+                if last_cloud_usage:
+                    self._record_usage(cloud_provider_id, c_model, last_cloud_usage)
+        finally:
+            if temp_cloud_prov is not None and hasattr(temp_cloud_prov, "aclose"):
+                await temp_cloud_prov.aclose()
 
     async def complete_chat(
         self,

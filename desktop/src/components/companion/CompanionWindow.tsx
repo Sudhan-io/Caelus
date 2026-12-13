@@ -121,7 +121,8 @@ export const CompanionWindow: React.FC = () => {
       if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
         try {
           await reg<{ delta: string; sessionId?: string }>("caelus://stream-delta", (event) => {
-            if (event.payload?.sessionId && event.payload.sessionId !== "companion-pill") return;
+            const sid = event.payload?.sessionId;
+            if (sid && sid !== "companion-pill" && sid !== "voice-ptt") return;
             setCompanionState("TEXT_STREAMING");
             setStreamingText((prev) => prev + (event.payload?.delta || ""));
           });
@@ -162,21 +163,13 @@ export const CompanionWindow: React.FC = () => {
             markActivity();
             cycleFamily();
           });
-          await reg("caelus://ptt-triggered", async () => {
+          await reg("caelus://ptt-triggered", () => {
             markActivity();
             setCompanionState("LISTENING");
-            try {
-              const { invoke } = await import("@tauri-apps/api/core");
-              await invoke("voice_ptt_start", { sessionId: "companion-pill" });
-            } catch {}
           });
-          await reg("caelus://ptt-released", async () => {
+          await reg("caelus://ptt-released", () => {
             markActivity();
             setCompanionState((prev) => (prev === "LISTENING" ? "IDLE" : prev));
-            try {
-              const { invoke } = await import("@tauri-apps/api/core");
-              await invoke("voice_ptt_stop");
-            } catch {}
           });
           await reg<{ state?: string }>("caelus://voice-state", (event) => {
             const vs = event.payload?.state;
@@ -266,7 +259,22 @@ export const CompanionWindow: React.FC = () => {
         cycleFamily();
       } else if (e.ctrlKey && !e.altKey && !e.getModifierState("AltGraph") && (e.key === "l" || e.key === "L")) {
         e.preventDefault();
-        setCompanionState((prev) => (prev === "LISTENING" ? "IDLE" : "LISTENING"));
+        setCompanionState((prev) => {
+          const next = prev === "LISTENING" ? "IDLE" : "LISTENING";
+          if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+            import("@tauri-apps/api/core")
+              .then(({ invoke }) =>
+                next === "LISTENING"
+                  ? invoke("voice_ptt_start", { sessionId: "companion-pill" })
+                  : invoke("voice_ptt_stop")
+              )
+              .catch((err) => {
+                setCompanionState("IDLE");
+                setSpeechBubbleText(`Voice PTT error: ${String(err)}`);
+              });
+          }
+          return next;
+        });
       } else if (!e.altKey && !e.getModifierState("AltGraph") && ((e.ctrlKey && e.code === "Space") || (e.ctrlKey && e.key === "Enter") || (e.ctrlKey && e.shiftKey && (e.key === "c" || e.key === "C")))) {
         e.preventDefault();
         setEntryKey((k) => k + 1);
@@ -590,17 +598,22 @@ export const CompanionWindow: React.FC = () => {
 
   const handleInterrupt = () => {
     if (!isGenerating) return;
+    const partial = streamingText.trim();
     activeRequestIdRef.current += 1;
     setIsGenerating(false);
     setStreamingText("");
     setCompanionState("IDLE");
-    setMessages((prev) => {
-      const updated = [...prev];
-      if (updated.length > 0 && updated[updated.length - 1].role === "assistant") {
-        updated[updated.length - 1].isInterrupted = true;
-      }
-      return updated;
-    });
+    setMessages((prev) => [
+      ...prev,
+      {
+        id: `asst_int_${Date.now()}`,
+        role: "assistant",
+        content: partial || "Turn cancelled by operator.",
+        timestamp: "HALTED",
+        isInterrupted: true,
+      },
+    ]);
+    setLastResponse(partial || "Stream halted.");
     setSpeechBubbleText("Stream halted.");
     if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
       import("@tauri-apps/api/core")
@@ -633,7 +646,7 @@ export const CompanionWindow: React.FC = () => {
       case "IDLE":
         return "IDLE";
       case "LISTENING":
-        return "LISTENING [PROTOTYPE]";
+        return "LISTENING";
       case "THINKING":
         return "THINKING";
       case "TEXT_STREAMING":
@@ -949,12 +962,12 @@ export const CompanionWindow: React.FC = () => {
             </div>
           </div>
         ))}
-        {isGenerating && streamingText && (
+        {isGenerating && (
           <div className="cockpit-msg-bubble assistant streaming">
             <div className="msg-meta">
               <span className="msg-role">CAELUS (STREAMING) ›</span>
             </div>
-            <div className="msg-text">{streamingText}</div>
+            <div className="msg-text">{streamingText || "Synthesizing..."}</div>
           </div>
         )}
         <div ref={messagesEndRef} />

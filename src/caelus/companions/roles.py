@@ -361,22 +361,13 @@ def compose_system_prompt(
 ) -> str:
     """Composes layered system prompt separating Companion Identity from Specialist Role."""
     identity_block = companion.build_system_prompt()
-    scope_desc = (
-        f"Permitted tools ({len(role.allowed_tools)}): " + ", ".join(sorted(role.allowed_tools))
-        if role.allowed_tools is not None
-        else "Permitted tools: full authorized engineering toolset"
-    )
-    if role.denied_tools:
-        scope_desc += " | Denied tools: " + ", ".join(sorted(role.denied_tools))
-
     sections = [
         identity_block,
         (
             f"[SPECIALIST ROLE — {role.id.value.upper()}]\n"
             f"{role.system_instructions}\n"
             f"Max permission tier: {role.max_permission_tier.canonical().value} | "
-            f"Delegation allowed: {'Yes' if role.can_delegate else 'No'}\n"
-            f"{scope_desc}"
+            f"Delegation allowed: {'Yes' if role.can_delegate else 'No'}"
         ),
     ]
     clean_user = (user_name or "").strip()

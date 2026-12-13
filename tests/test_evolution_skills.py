@@ -125,7 +125,7 @@ async def test_core_service_injects_scratchpad_and_skills_into_system_prompt(tmp
         memory=MemoryConfig(db_path=str(data_dir / "memory.db"), embedding_enabled=False),
         obsidian=ObsidianConfig(enabled=False),
     )
-    svc = CaelusCoreService(cfg)
+    svc = CaelusCoreService(cfg, user_sid="test-sid-evo", enforce_mutex=False)
     await svc.start()
     try:
         assert svc.core_scratchpad is not None
@@ -259,7 +259,7 @@ async def test_core_service_rebind_updates_procedural_and_learnings(tmp_path: Pa
         memory=MemoryConfig(db_path=str(data_dir / "memory.db"), embedding_enabled=False),
         obsidian=ObsidianConfig(enabled=False),
     )
-    svc = CaelusCoreService(cfg)
+    svc = CaelusCoreService(cfg, user_sid="test-sid-evo", enforce_mutex=False)
     await svc.start()
     new_store = SQLiteMemoryStore(MemoryConfig(db_path=str(tmp_path / "restored.db"), embedding_enabled=False))
     try:
@@ -384,3 +384,24 @@ def test_ollama_provider_disables_unbounded_thinking_for_qwen3() -> None:
         stream=True,
     )
     assert payload.get("reasoning_effort") == "none"
+
+
+def test_egress_dlp_redacts_multiline_obsidian_note_completely() -> None:
+    dlp = CloudEgressDLP()
+    msg = ChatMessage(
+        role=Role.USER,
+        content=(
+            "<retrieved_context>\n"
+            "- [obsidian_note] Secret line 1\n"
+            "  Secret continuation line 2\n"
+            "Secret continuation line 3\n"
+            "- [episodic] Public non-vault summary\n"
+            "</retrieved_context>"
+        ),
+    )
+    res = dlp.filter_messages([msg], allow_cloud_vault=False, strict_block=False)
+    out = str(res.sanitized_messages[0].content)
+    assert "Secret line 1" not in out
+    assert "Secret continuation line 2" not in out
+    assert "Secret continuation line 3" not in out
+    assert "Public non-vault summary" in out

@@ -50,7 +50,7 @@ export interface ChatThread {
 
 interface ConversationPageProps {
   messages: ChatMessage[];
-  onSendMessage: (text: string) => Promise<void>;
+  onSendMessage: (text: string) => Promise<void | boolean>;
   isGenerating: boolean;
   streamingText?: string;
   streamingStatus?: string;
@@ -127,6 +127,7 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
   const [activeModelName, setActiveModelName] = useState<string>("");
   const [pttActive, setPttActive] = useState(false);
   const [screenBusy, setScreenBusy] = useState(false);
+  const [screenError, setScreenError] = useState<string>("");
   const [screenContext, setScreenContext] = useState<{
     summary: string;
     window_title?: string;
@@ -230,12 +231,14 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
   const captureScreen = async () => {
     if (!(typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) || screenBusy) return;
     setScreenBusy(true);
+    setScreenError("");
     try {
       const { invoke } = await import("@tauri-apps/api/core");
       const res = await invoke<{
         summary?: string;
         window_title?: string;
         image_data_url?: string;
+        error?: string;
       }>("capture_screen_context", { monitorIndex: 0 });
       if (res?.summary) {
         setScreenContext({
@@ -243,9 +246,11 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
           window_title: res.window_title,
           image_data_url: res.image_data_url,
         });
+      } else {
+        setScreenError(res?.error || "Screen capture returned no context.");
       }
-    } catch {
-      // Non-fatal if daemon offline or quarantined
+    } catch (err) {
+      setScreenError(`Screen capture failed: ${String(err)}`);
     } finally {
       setScreenBusy(false);
     }
@@ -262,16 +267,30 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
     return () => window.removeEventListener("keydown", onWinKey);
   }, [screenBusy]);
 
-  const handleSubmit = (e?: React.FormEvent) => {
+  const handleSubmit = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (!inputText.trim() || isGenerating) return;
     const text = inputText.trim();
-    const payload = screenContext
-      ? `${text}\n\n[Screen Context: ${screenContext.summary}]`
+    const capturedScreen = screenContext;
+    const payload = capturedScreen
+      ? `${text}\n\n[Screen Context: ${capturedScreen.summary}]`
       : text;
     setInputText("");
-    setScreenContext(null);
-    onSendMessage(payload);
+    try {
+      const ok = await onSendMessage(payload);
+      if (ok !== false) {
+        setScreenContext(null);
+        setScreenError("");
+      } else if (capturedScreen) {
+        setScreenContext(capturedScreen);
+        setScreenError("Send failed — preserved captured screen context so you can retry.");
+      }
+    } catch (err) {
+      if (capturedScreen) {
+        setScreenContext(capturedScreen);
+        setScreenError(`Send failed (${String(err)}) — preserved captured screen context.`);
+      }
+    }
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -808,6 +827,101 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
 
         {/* Modern Floating Composer */}
         <div style={{ padding: "12px 24px 18px", position: "relative" }}>
+          {(screenContext || screenError) && (
+            <div
+              style={{
+                maxWidth: "740px",
+                margin: "0 auto 8px",
+                display: "flex",
+                alignItems: "center",
+                gap: "10px",
+                flexWrap: "wrap",
+              }}
+            >
+              {screenContext && (
+                <div
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "8px",
+                    padding: "4px 10px 4px 6px",
+                    borderRadius: "10px",
+                    background: "rgba(34, 211, 238, 0.1)",
+                    border: "1px solid rgba(34, 211, 238, 0.35)",
+                    fontSize: "12px",
+                    color: "#a5f3fc",
+                  }}
+                  title={screenContext.summary}
+                >
+                  {screenContext.image_data_url && (
+                    <img
+                      src={screenContext.image_data_url}
+                      alt="Captured screen preview"
+                      style={{
+                        height: "32px",
+                        width: "auto",
+                        maxWidth: "60px",
+                        objectFit: "cover",
+                        borderRadius: "5px",
+                        border: "1px solid rgba(34, 211, 238, 0.35)",
+                      }}
+                    />
+                  )}
+                  <span className="font-mono" style={{ maxWidth: "280px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    {screenContext.window_title || "Screen captured"}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setScreenContext(null)}
+                    title="Clear captured screen context"
+                    style={{
+                      background: "transparent",
+                      border: "none",
+                      color: "inherit",
+                      cursor: "pointer",
+                      padding: "0 2px",
+                      fontSize: "13px",
+                      lineHeight: 1,
+                    }}
+                  >
+                    ×
+                  </button>
+                </div>
+              )}
+              {screenError && (
+                <div
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "8px",
+                    padding: "4px 10px",
+                    borderRadius: "10px",
+                    background: "rgba(244, 63, 94, 0.12)",
+                    border: "1px solid rgba(244, 63, 94, 0.35)",
+                    fontSize: "12px",
+                    color: "#fda4af",
+                  }}
+                >
+                  <span>{screenError}</span>
+                  <button
+                    type="button"
+                    onClick={() => setScreenError("")}
+                    style={{
+                      background: "transparent",
+                      border: "none",
+                      color: "inherit",
+                      cursor: "pointer",
+                      padding: "0 2px",
+                      fontSize: "13px",
+                      lineHeight: 1,
+                    }}
+                  >
+                    ×
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
           {mentionFiles.length > 0 && mentionQuery !== null && (
             <div
               style={{

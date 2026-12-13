@@ -63,7 +63,7 @@ class VoiceCommandRouter:
             return None
         m_focus = cls._OPEN_FOCUS_RE.match(text)
         if m_focus:
-            return ("focus_application", {"app_name": m_focus.group(1).strip()})
+            return ("focus_application", {"window_title": m_focus.group(1).strip()})
         m_scroll = cls._SCROLL_RE.match(text)
         if m_scroll:
             return ("uia_scroll", {"x": 500, "y": 500, "direction": m_scroll.group(1).lower(), "clicks": 3})

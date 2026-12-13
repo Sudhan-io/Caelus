@@ -240,6 +240,7 @@ export const VaultPage: React.FC<VaultPageProps> = ({ onAskAboutNote }) => {
 
   const handlePickVault = async () => {
     if (!isTauri) return;
+    setErrorMsg("");
     try {
       const { invoke } = await import("@tauri-apps/api/core");
       const picked = await invoke<string | null>("pick_folder", {
@@ -252,14 +253,12 @@ export const VaultPage: React.FC<VaultPageProps> = ({ onAskAboutNote }) => {
         try {
           localStorage.setItem(VAULT_STORAGE_KEY, clean);
         } catch {}
-        try {
-          await invoke("complete_onboarding", {
-            payload: { obsidian: { vault_path: clean, enabled: true } },
-          });
-        } catch {}
+        await invoke("complete_onboarding", {
+          payload: { obsidian: { vault_path: clean, enabled: true }, terms_accepted: true },
+        });
       }
     } catch (err) {
-      setErrorMsg(String(err));
+      setErrorMsg(`Could not update Obsidian vault: ${String(err)}`);
     }
   };
 

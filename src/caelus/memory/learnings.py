@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -55,6 +56,7 @@ class LearningsLedger:
     ) -> None:
         self.memory_store = memory_store
         self.learnings_dir: Optional[Path] = (Path(data_dir) / ".learnings") if data_dir is not None else None
+        self._md_lock = threading.Lock()
 
     def record_learning(
         self,
@@ -77,7 +79,10 @@ class LearningsLedger:
         clean_skill = str(skill_id or "").strip()
 
         with self.memory_store._lock:
-            cur = self.memory_store._conn.cursor()
+            conn = self.memory_store._conn
+            if conn is None:
+                raise RuntimeError("Database connection is closed.")
+            cur = conn.cursor()
             try:
                 cur.execute(
                     """
@@ -97,7 +102,7 @@ class LearningsLedger:
                         now,
                     ),
                 )
-                self.memory_store._conn.commit()
+                conn.commit()
             finally:
                 cur.close()
 
@@ -119,24 +124,28 @@ class LearningsLedger:
         if self.learnings_dir is None:
             return
         try:
-            self.learnings_dir.mkdir(parents=True, exist_ok=True)
-            filename = "ERRORS.md" if entry.kind == "error" else "LEARNINGS.md"
-            target = self.learnings_dir / filename
-            block = (
-                f"\n## [{entry.kind.upper()}] {entry.id}\n"
-                f"- **Summary:** {entry.summary}\n"
-                + (f"- **Tool:** `{entry.source_tool}`\n" if entry.source_tool else "")
-                + (f"- **Error:** {entry.error_text}\n" if entry.error_text else "")
-                + (f"- **Resolution:** {entry.resolution}\n" if entry.resolution else "")
-            )
-            with target.open("a", encoding="utf-8", newline="\n") as handle:
-                handle.write(block)
+            with self._md_lock:
+                self.learnings_dir.mkdir(parents=True, exist_ok=True)
+                filename = "ERRORS.md" if entry.kind == "error" else "LEARNINGS.md"
+                target = self.learnings_dir / filename
+                block = (
+                    f"\n## [{entry.kind.upper()}] {entry.id}\n"
+                    f"- **Summary:** {entry.summary}\n"
+                    + (f"- **Tool:** `{entry.source_tool}`\n" if entry.source_tool else "")
+                    + (f"- **Error:** {entry.error_text}\n" if entry.error_text else "")
+                    + (f"- **Resolution:** {entry.resolution}\n" if entry.resolution else "")
+                )
+                with target.open("a", encoding="utf-8", newline="\n") as handle:
+                    handle.write(block)
         except Exception as exc:
             logger.debug("Failed to mirror learning to markdown: %s", exc)
 
     def list_learnings(self, kind: Optional[str] = None, limit: int = 50) -> List[LearningEntry]:
         with self.memory_store._lock:
-            cur = self.memory_store._conn.cursor()
+            conn = self.memory_store._conn
+            if conn is None:
+                raise RuntimeError("Database connection is closed.")
+            cur = conn.cursor()
             try:
                 if kind:
                     cur.execute(
@@ -168,13 +177,16 @@ class LearningsLedger:
 
     def mark_promoted(self, learning_id: str, skill_id: str) -> None:
         with self.memory_store._lock:
-            cur = self.memory_store._conn.cursor()
+            conn = self.memory_store._conn
+            if conn is None:
+                raise RuntimeError("Database connection is closed.")
+            cur = conn.cursor()
             try:
                 cur.execute(
                     "UPDATE learnings SET promoted_to_skill = 1, skill_id = ? WHERE id = ?;",
                     (skill_id, learning_id),
                 )
-                self.memory_store._conn.commit()
+                conn.commit()
             finally:
                 cur.close()
 

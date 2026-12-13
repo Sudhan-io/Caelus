@@ -480,20 +480,38 @@ mod win32_pipe {
                 .chain(std::iter::once(0))
                 .collect();
             unsafe {
-                let handle = CreateFileW(
-                    wide.as_ptr(),
-                    GENERIC_READ | GENERIC_WRITE,
-                    0,
-                    ptr::null_mut(),
-                    OPEN_EXISTING,
-                    FILE_FLAG_OVERLAPPED,
-                    ptr::null_mut(),
-                );
-                if handle == INVALID_HANDLE_VALUE || handle.is_null() {
-                    let err = GetLastError();
+                let mut handle = INVALID_HANDLE_VALUE;
+                let mut last_err: DWORD = 0;
+                for attempt in 0..20 {
+                    handle = CreateFileW(
+                        wide.as_ptr(),
+                        GENERIC_READ | GENERIC_WRITE,
+                        0,
+                        ptr::null_mut(),
+                        OPEN_EXISTING,
+                        FILE_FLAG_OVERLAPPED,
+                        ptr::null_mut(),
+                    );
+                    if handle != INVALID_HANDLE_VALUE && !handle.is_null() {
+                        break;
+                    }
+                    last_err = GetLastError();
+                    if last_err == super::win32_identity::ERROR_PIPE_BUSY && attempt < 19 {
+                        let waited = super::win32_identity::WaitNamedPipeW(wide.as_ptr(), 150);
+                        if waited == 0 {
+                            std::thread::sleep(std::time::Duration::from_millis(25));
+                        }
+                        continue;
+                    }
                     return Err((
-                        Some(err as i32),
-                        format!("CreateFileW failed with Windows error {}", err),
+                        Some(last_err as i32),
+                        format!("CreateFileW failed with Windows error {}", last_err),
+                    ));
+                }
+                if handle == INVALID_HANDLE_VALUE || handle.is_null() {
+                    return Err((
+                        Some(last_err as i32),
+                        format!("CreateFileW failed with Windows error {}", last_err),
                     ));
                 }
                 let shutdown_event = CreateEventW(ptr::null_mut(), 1, 0, ptr::null());

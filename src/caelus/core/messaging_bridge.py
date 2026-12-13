@@ -45,6 +45,8 @@ class TelegramBridge:
         self._pending_approvals: Dict[str, asyncio.Future[ApprovalResponse]] = {}
         self._pending_meta: Dict[str, Dict[str, Any]] = {}
         self._task: Optional[asyncio.Task[None]] = None
+        self._dispatch_tasks: Set[asyncio.Task[Any]] = set()
+        self._dispatch_sem: asyncio.Semaphore = asyncio.Semaphore(8)
         self._running: bool = False
         self._offset: int = 0
 
@@ -159,7 +161,25 @@ class TelegramBridge:
                     for upd in data.get("result") or []:
                         upd_id = int(upd.get("update_id", 0))
                         self._offset = max(self._offset, upd_id + 1)
-                        await self.handle_update(upd, client=client, base_url=base_url)
+
+                        async def _run_update(update: Dict[str, Any]) -> None:
+                            try:
+                                if "callback_query" in update:
+                                    await self.handle_update(update, client=client, base_url=base_url)
+                                else:
+                                    async with self._dispatch_sem:
+                                        await self.handle_update(update, client=client, base_url=base_url)
+                            except asyncio.CancelledError:
+                                raise
+                            except Exception as exc:
+                                logger.debug(
+                                    "TelegramBridge update error: %s",
+                                    scrub_secrets_from_string(str(exc)),
+                                )
+
+                        task = asyncio.create_task(_run_update(upd))
+                        self._dispatch_tasks.add(task)
+                        task.add_done_callback(self._dispatch_tasks.discard)
                 except asyncio.CancelledError:
                     break
                 except Exception as exc:
@@ -191,6 +211,17 @@ class TelegramBridge:
             except asyncio.CancelledError:
                 pass
         self._task = None
+        for task in list(self._dispatch_tasks):
+            if not task.done():
+                task.cancel()
+        for task in list(self._dispatch_tasks):
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+            except Exception:
+                pass
+        self._dispatch_tasks.clear()
         for req_id, fut in list(self._pending_approvals.items()):
             if not fut.done():
                 fut.set_result(ApprovalResponse(request_id=req_id, approved=False, double_confirmed=False))

@@ -11,7 +11,9 @@ from __future__ import annotations
 import asyncio
 from enum import Enum
 import logging
-from typing import Any, Awaitable, Callable, Dict, List, Optional
+import threading
+import time
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 from pydantic import BaseModel, Field
 
@@ -60,6 +62,7 @@ class ResourceGovernor:
         max_browser_instances: int = 1,
         max_local_subagents: int = 1,
         max_cloud_subagents: int = 3,
+        snapshot_cache_ttl_sec: float = 5.0,
     ) -> None:
         self.single_gpu_model_policy = bool(single_gpu_model_policy)
         self.ram_elevated_pct = float(ram_elevated_pct)
@@ -71,8 +74,11 @@ class ResourceGovernor:
         self.max_browser_instances = max(1, int(max_browser_instances))
         self.max_local_subagents = max(1, int(max_local_subagents))
         self.max_cloud_subagents = max(1, int(max_cloud_subagents))
+        self.snapshot_cache_ttl_sec = max(0.0, float(snapshot_cache_ttl_sec))
         self._active_gpu_model: Optional[str] = None
         self._swap_lock = asyncio.Lock()
+        self._snapshot_lock = threading.Lock()
+        self._snapshot_cache: Dict[Optional[str], Tuple[float, ResourceSnapshot]] = {}
 
     @property
     def active_gpu_model(self) -> Optional[str]:
@@ -96,8 +102,19 @@ class ResourceGovernor:
         default_ctx = 8192 if vram_total_gb >= 5.5 else 4096
         return ResourcePressureLevel.NORMAL, default_ctx
 
-    def get_snapshot(self, ollama_url: Optional[str] = None) -> ResourceSnapshot:
+    def get_snapshot(
+        self,
+        ollama_url: Optional[str] = None,
+        use_cache: bool = True,
+    ) -> ResourceSnapshot:
         """Collects synchronous RAM, NVIDIA VRAM, and optional Ollama /api/ps telemetry."""
+        if use_cache and self.snapshot_cache_ttl_sec > 0.0:
+            now = time.monotonic()
+            with self._snapshot_lock:
+                cached = self._snapshot_cache.get(ollama_url)
+                if cached is not None and (now - cached[0]) < self.snapshot_cache_ttl_sec:
+                    return cached[1]
+
         total_ram, avail_ram = get_system_ram_gb()
         used_pct = round(((total_ram - avail_ram) / total_ram) * 100.0, 2) if total_ram > 0 else 0.0
         used_pct = max(0.0, min(100.0, used_pct))
@@ -108,7 +125,7 @@ class ResourceGovernor:
         running = get_ollama_running_models(ollama_url) if ollama_url else []
 
         pressure, max_ctx = self._classify_pressure(used_pct, vram_total, vram_free)
-        return ResourceSnapshot(
+        snap = ResourceSnapshot(
             ram_total_gb=total_ram,
             ram_available_gb=avail_ram,
             ram_used_percent=used_pct,
@@ -118,6 +135,10 @@ class ResourceGovernor:
             pressure_level=pressure,
             recommended_max_ctx=max_ctx,
         )
+        if self.snapshot_cache_ttl_sec > 0.0:
+            with self._snapshot_lock:
+                self._snapshot_cache[ollama_url] = (time.monotonic(), snap)
+        return snap
 
     async def aget_snapshot(self, ollama_url: Optional[str] = None) -> ResourceSnapshot:
         """Non-blocking snapshot collection for asyncio loops."""

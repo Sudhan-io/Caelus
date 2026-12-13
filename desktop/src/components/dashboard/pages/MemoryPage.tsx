@@ -213,9 +213,14 @@ export const MemoryPage: React.FC<MemoryPageProps> = ({ daemonConnected }) => {
     setStatusMsg("Organizing and merging duplicate memories...");
     try {
       const { invoke } = await import("@tauri-apps/api/core");
-      const res = await invoke<Record<string, unknown>>("run_memory_consolidation");
-      const merged = Number(res?.merged ?? res?.consolidated ?? 0);
-      const decayed = Number(res?.decayed ?? 0);
+      const res = await invoke<{
+        result?: { merged?: number; decayed?: number };
+        merged?: number;
+        consolidated?: number;
+        decayed?: number;
+      }>("run_memory_consolidation");
+      const merged = Number(res?.result?.merged ?? res?.merged ?? res?.consolidated ?? 0);
+      const decayed = Number(res?.result?.decayed ?? res?.decayed ?? 0);
       setStatusMsg(
         `Memory cleanup finished (${merged} merged, ${decayed} expired entries tidied).`
       );

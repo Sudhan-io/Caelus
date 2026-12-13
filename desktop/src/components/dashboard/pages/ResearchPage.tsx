@@ -76,7 +76,7 @@ export const ResearchPage: React.FC<ResearchPageProps> = ({ daemonConnected, ses
             },
           ],
           parentSessionId: sessionId || "desktop-research",
-          parentRoleId: "scholar",
+          parentRoleId: "advisor",
         }),
       ]);
       const ev = (kg?.evidence || [])

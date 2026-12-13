@@ -204,11 +204,13 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       const clean = picked.trim();
       if (kind === "workspace") {
         setWorkspacePath(clean);
-        await invoke("complete_onboarding", { payload: { workspace_root: clean } });
+        await invoke("complete_onboarding", { payload: { workspace_root: clean, terms_accepted: true } });
         setPathStatus(`Workspace folder updated: ${clean}`);
       } else {
         setVaultPath(clean);
-        await invoke("complete_onboarding", { payload: { obsidian: { vault_path: clean, enabled: true } } });
+        await invoke("complete_onboarding", {
+          payload: { obsidian: { vault_path: clean, enabled: true }, terms_accepted: true },
+        });
         setPathStatus(`Obsidian vault updated: ${clean}`);
       }
     } catch (e) {

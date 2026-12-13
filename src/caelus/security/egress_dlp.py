@@ -15,6 +15,7 @@ _PRIVATE_RETRIEVED_LINE_RE = re.compile(
     r"^\s*-\s*\[(?:obsidian_note|private|personal_vault)\b[^\]]*\].*$",
     re.IGNORECASE,
 )
+_RETRIEVED_ITEM_HEADER_RE = re.compile(r"^\s*-\s*\[")
 _CAVEAT_LINE_RE = re.compile(r"^\s*<system-reminder>.*</system-reminder>\s*$", re.IGNORECASE)
 _PRIVATE_ENVELOPE_RE = re.compile(
     r'(<retrieved_context\b[^>]*>)(.*?)(</retrieved_context>)',
@@ -46,16 +47,17 @@ class CloudEgressDLP:
         lines = inner.splitlines()
         kept: List[str] = []
         redacted = 0
-        skip_next_caveat = False
+        in_private_item = False
         for line in lines:
             if _PRIVATE_RETRIEVED_LINE_RE.match(line):
                 redacted += 1
-                skip_next_caveat = True
+                in_private_item = True
                 continue
-            if skip_next_caveat and _CAVEAT_LINE_RE.match(line):
-                skip_next_caveat = False
-                continue
-            skip_next_caveat = False
+            if in_private_item:
+                if _RETRIEVED_ITEM_HEADER_RE.match(line):
+                    in_private_item = False
+                else:
+                    continue
             kept.append(line)
         if redacted:
             kept.append(f"- [redacted] {CloudEgressDLP.REDACTED_VAULT_PLACEHOLDER}")

@@ -695,7 +695,7 @@ export default function App() {
   const turnCancelledRef = useRef(false);
 
   // Turn Dispatch over Named Pipe
-  const handleSendMessage = async (text: string) => {
+  const handleSendMessage = async (text: string, roleOverride?: SpecialistRoleId): Promise<boolean> => {
     const targetThreadId = activeThreadIdRef.current;
     activeTurnThreadIdRef.current = targetThreadId;
     turnCancelledRef.current = false;
@@ -813,14 +813,15 @@ export default function App() {
           }
         });
         setCompanionState("TEXT_STREAMING");
+        const effectiveRole = roleOverride ?? specialistRole;
         const reply = await invoke<string>("send_prompt", {
           prompt: text,
           companionId: characterFamily,
-          roleId: specialistRole,
+          roleId: effectiveRole,
           sessionId: targetThreadId,
           ephemeral: false,
         });
-        if (activeTurnSeqRef.current !== myTurnSeq) return;
+        if (activeTurnSeqRef.current !== myTurnSeq) return false;
         const wasCancelled = turnCancelledRef.current;
         setCompanionState(wasCancelled ? "IDLE" : "SUCCESS");
         const asstMsg: ChatMessage = {
@@ -865,8 +866,9 @@ export default function App() {
           setTimeout(() => setCompanionState("IDLE"), 2500);
         }, 1200);
       }
+      return true;
     } catch (err) {
-      if (activeTurnSeqRef.current !== myTurnSeq) return;
+      if (activeTurnSeqRef.current !== myTurnSeq) return false;
       const errText = `Could not complete response: ${String(err)}`;
       setCompanionState("ERROR");
       setSpeechBubbleText(errText);
@@ -885,6 +887,7 @@ export default function App() {
         persistThreads(nextThreads);
         return nextThreads;
       });
+      return false;
     } finally {
       if (unlistenTurnEvent) unlistenTurnEvent();
       if (unlistenStreamDelta) unlistenStreamDelta();
@@ -950,12 +953,13 @@ export default function App() {
     setSpeechBubbleText(speechMap[nextState]);
     setShowSpeechBubble(true);
 
-    if (nextState === "APPROVAL") {
+    if (import.meta.env.DEV && nextState === "APPROVAL") {
       triggerSampleApproval();
     }
   };
 
   const triggerSampleApproval = () => {
+    if (!import.meta.env.DEV) return;
     const sample: ApprovalRequest = {
       id: "req_sec_8019",
       tool_name: "caelus.security.filesystem.write_restricted",
@@ -1179,8 +1183,9 @@ export default function App() {
                 setActiveRoute("chat");
               }}
               onRunBuildCommand={(prompt) => {
+                handleSelectRole("architect");
                 setActiveRoute("chat");
-                void handleSendMessage(prompt);
+                void handleSendMessage(prompt, "architect");
               }}
             />
           )}
@@ -1230,7 +1235,7 @@ export default function App() {
           activeState={companionState}
           onSelectState={(s) => {
             setCompanionState(s);
-            if (s === "APPROVAL") triggerSampleApproval();
+            if (import.meta.env.DEV && s === "APPROVAL") triggerSampleApproval();
           }}
         />
       )}

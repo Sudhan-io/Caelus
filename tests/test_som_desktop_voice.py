@@ -148,7 +148,7 @@ async def test_voice_stop_guard_command_router_ptt_flush_and_spoken_confirm() ->
     assert vp.interrupted is True
 
     # Fast-path OS command router
-    assert VoiceCommandRouter.match("open notepad") == ("focus_application", {"app_name": "notepad"})
+    assert VoiceCommandRouter.match("open notepad") == ("focus_application", {"window_title": "notepad"})
     assert VoiceCommandRouter.match("scroll down") == ("uia_scroll", {"x": 500, "y": 500, "direction": "down", "clicks": 3})
     assert VoiceCommandRouter.match("look at my screen") == ("screen_som_annotate", {"monitor_index": 0, "max_marks": 30})
     assert VoiceCommandRouter.match("tell me a joke") is None

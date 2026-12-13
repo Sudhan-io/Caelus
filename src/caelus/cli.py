@@ -13,7 +13,7 @@ from rich.text import Text
 from rich.markdown import Markdown
 
 from caelus import __version__
-from caelus.config import get_config, set_api_key, get_api_key
+from caelus.config import CaelusConfig, get_config, set_api_key, get_api_key
 from caelus.types import ChatMessage, Role, ToolCall
 from caelus.protocols import CaelusError, PermissionDeniedError, ProviderUnavailableError
 from caelus.gateway.ollama_provider import OllamaProvider
@@ -1291,7 +1291,7 @@ async def async_main(args: Optional[argparse.Namespace] = None):
         memory_store=memory_store,
         retriever=retriever,
         local_model=getattr(args, "model", None),
-        fallback_model=getattr(args, "fallback_model", None),
+        fallback_model=getattr(args, "fallback", None),
         cloud_provider=getattr(args, "provider", None),
     )
     await repl.run()

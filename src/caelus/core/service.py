@@ -11,6 +11,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
 import time
@@ -298,6 +299,7 @@ class CaelusCoreService:
         self.learnings_ledger: Optional[Any] = None
         self.core_scratchpad: Optional[Any] = None
         self.skill_markdown_registry: Optional[Any] = None
+        self._ui_som_engine: Optional[Any] = None
         self.task_storage: Optional[Any] = None
         from caelus.core.event_bus import EventBus
         self.event_bus = EventBus()
@@ -1192,7 +1194,7 @@ class CaelusCoreService:
                 if self.resource_governor is not None and self.resource_governor.should_throttle_background():
                     return True
                 try:
-                    snap = self.resource_governor.snapshot() if self.resource_governor is not None else None
+                    snap = self.resource_governor.get_snapshot() if self.resource_governor is not None else None
                     if snap is not None and getattr(snap, "ram_percent", 0.0) > max_ram:
                         return True
                 except Exception:
@@ -1313,13 +1315,13 @@ class CaelusCoreService:
             if self.retriever is not None and hasattr(self.retriever, "reset_session_dedup"):
                 self.retriever.reset_session_dedup(session_id)
             from caelus.memory.core_scratchpad import CoreScratchpad
-        from caelus.memory.skill_markdown import SkillMarkdownRegistry
-        self.core_scratchpad = CoreScratchpad(self.cfg.data_dir)
-        self.core_scratchpad.ensure_dir()
-        self.skill_markdown_registry = SkillMarkdownRegistry(self.cfg.data_dir / "skills")
-        self.skill_markdown_registry.ensure_dir()
+            from caelus.memory.skill_markdown import SkillMarkdownRegistry
+            self.core_scratchpad = CoreScratchpad(self.cfg.data_dir)
+            self.core_scratchpad.ensure_dir()
+            self.skill_markdown_registry = SkillMarkdownRegistry(self.cfg.data_dir / "skills")
+            self.skill_markdown_registry.ensure_dir()
 
-        if self.memory_store is not None:
+            if self.memory_store is not None:
                 await self.memory_store.clear_session(session_id)
 
     async def dispatch_turn(
@@ -1377,7 +1379,7 @@ class CaelusCoreService:
                         parts.append(env)
                 except Exception as exc:
                     logger.debug("CoreScratchpad injection skipped: %s", exc)
-            if self.skill_markdown_registry is not None:
+            if self.skill_markdown_registry is not None and bool(getattr(self.cfg, "enable_tools_in_chat", True)):
                 try:
                     index_block = self.skill_markdown_registry.build_index_prompt()
                     if index_block:
@@ -1389,6 +1391,15 @@ class CaelusCoreService:
                 except Exception as exc:
                     logger.debug("SkillMarkdownRegistry injection skipped: %s", exc)
         return "\n\n".join(parts)
+
+    @staticmethod
+    def _is_trivial_greeting(query: str) -> bool:
+        """Return True for simple 1-2 word greetings/acknowledgements without workspace/memory cues."""
+        cleaned = re.sub(r"[^\w\s]", "", (query or "").strip().lower()).strip()
+        words = cleaned.split()
+        if not (1 <= len(words) <= 2):
+            return False
+        return " ".join(words) in {"hi", "hello", "hey", "ok", "okay", "thanks", "thank you", "bye"}
 
     async def _dispatch_turn_inner(
         self,
@@ -1476,7 +1487,7 @@ class CaelusCoreService:
 
             query = extract_user_query(prompt)
             augmented_prompt = prompt
-            if not self.quarantine_mode and self.retriever and query:
+            if not self.quarantine_mode and self.retriever and query and not self._is_trivial_greeting(query):
                 try:
                     try:
                         retrieved = await self.retriever.retrieve(query, session_id=None, dedup_session=False)
@@ -1510,6 +1521,7 @@ class CaelusCoreService:
                 gateway=turn_gateway,
                 firewall=self.firewall,
                 compactor=eph_compactor,
+                critique_gate=self.critique_gate,
                 temperature=getattr(inf_cfg, "temperature", None) if inf_cfg else None,
                 max_tokens=getattr(inf_cfg, "max_tokens", None) if inf_cfg else None,
             )
@@ -1528,6 +1540,11 @@ class CaelusCoreService:
             finally:
                 with self.telemetry._lock:
                     self.telemetry._active_turns.pop(tt_btw.turn_id, None)
+                if self.firewall is not None and hasattr(self.firewall, "authorizer"):
+                    try:
+                        self.firewall.authorizer.clear_session_scope(f"{session_id}:btw")
+                    except Exception:
+                        pass
             return
 
         async with self._get_session_lock(session_id):
@@ -1558,7 +1575,7 @@ class CaelusCoreService:
             query = extract_user_query(prompt)
             augmented_prompt = prompt
             retrieved = []
-            if not self.quarantine_mode and self.retriever and query:
+            if not self.quarantine_mode and self.retriever and query and not self._is_trivial_greeting(query):
                 try:
                     try:
                         retrieved = await self.retriever.retrieve(query, session_id=session_id, dedup_session=True)
@@ -1598,6 +1615,7 @@ class CaelusCoreService:
                     gateway=turn_gateway,
                     firewall=self.firewall,
                     compactor=turn_compactor,
+                    critique_gate=self.critique_gate,
                     temperature=getattr(inf_cfg, "temperature", None) if inf_cfg else None,
                     max_tokens=getattr(inf_cfg, "max_tokens", None) if inf_cfg else None,
                 )
@@ -2171,7 +2189,7 @@ class CaelusCoreService:
         target = model or getattr(ollama, "model", None) or getattr(self.cfg, "local_model", "llama3.2:3b")
         unloaded = False
         if ollama is not None and hasattr(ollama, "unload_model"):
-            unloaded = bool(await ollama.unload_model(model=target))
+            unloaded = bool(await ollama.unload_model(model_name=target))
         if self.resource_governor is not None and hasattr(self.resource_governor, "_active_gpu_model"):
             self.resource_governor._active_gpu_model = None
         return {"model": target, "unloaded": unloaded}
@@ -2386,7 +2404,18 @@ class CaelusCoreService:
             cap = capture_screen(int(monitor_index))
             b64 = cap.get("image_base64") or ""
             png_bytes = base64.b64decode(b64)
-            uia_res = uia_inspect_window(max_elements=25)
+            raw_uia = uia_inspect_window(max_elements=25)
+            if isinstance(raw_uia, str):
+                try:
+                    uia_res = json.loads(raw_uia)
+                except Exception:
+                    uia_res = {}
+            elif isinstance(raw_uia, dict):
+                uia_res = raw_uia
+            else:
+                uia_res = {}
+            if not isinstance(uia_res, dict):
+                uia_res = {}
             uia_els = uia_res.get("elements") or []
             ocr = WindowsOcrEngine()
             ocr_boxes: List[Dict[str, Any]] = []
@@ -2400,11 +2429,10 @@ class CaelusCoreService:
                     tmp_path.unlink(missing_ok=True)
                 except OSError:
                     pass
-            som_engine = (
-                self.firewall.executor.get_som_engine()
-                if (self.firewall is not None and hasattr(self.firewall, "executor"))
-                else SomGroundingEngine()
-            )
+            som_engine = getattr(self, "_ui_som_engine", None)
+            if som_engine is None:
+                som_engine = SomGroundingEngine()
+                self._ui_som_engine = som_engine
             transform = cap.get("transform") or {}
             som = som_engine.annotate(
                 png_bytes,
@@ -2445,10 +2473,24 @@ class CaelusCoreService:
     async def voice_ptt_stop(self) -> Dict[str, Any]:
         """Ends active Push-to-Talk capture / stops active voice playback."""
         self._ptt_active = False
+        vp = getattr(self, "_voice_pipeline", None)
+        if vp is not None:
+            capture = getattr(vp, "capture", None)
+            if capture is not None and hasattr(capture, "stop_and_flush"):
+                try:
+                    capture.stop_and_flush()
+                except Exception as exc:
+                    logger.debug("voice_ptt_stop capture flush error: %s", exc)
         task = getattr(self, "_ptt_task", None)
         if task is not None and not task.done():
             task.cancel()
-        vp = getattr(self, "_voice_pipeline", None)
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+            except Exception as exc:
+                logger.debug("voice_ptt_stop task await error: %s", exc)
+        self._ptt_task = None
         if vp is not None:
             try:
                 res = vp.interrupt()
@@ -2633,27 +2675,33 @@ class CaelusCoreService:
         if self.graph_rag is None:
             return {"query": query, "entities": [], "edges": [], "evidence": [], "summary": ""}
         res = await self.graph_rag.retrieve_with_graph(query, limit=limit, graph_depth=max_hops)
-        if hasattr(res, "to_dict"):
-            return res.to_dict()
         if isinstance(res, dict):
             return res
-        edges = list(getattr(res, "graph_edges", []) or [])
-        memories = list(getattr(res, "memories", []) or [])
+        nodes = list(getattr(res, "nodes", None) or [])
+        raw_edges = list(getattr(res, "edges", None) or [])
+        memories = list(getattr(res, "memories", None) or [])
         evidence = [getattr(m, "content", str(m)) for m in memories]
+        entities = nodes if nodes else [
+            {"id": e.get("source") or e.get("source_id", "")}
+            for e in raw_edges
+            if isinstance(e, dict)
+        ]
+        edges = [
+            {
+                "source": e.get("source") if e.get("source") is not None else e.get("source_id"),
+                "target": e.get("target") if e.get("target") is not None else e.get("target_id"),
+                "relation": e.get("relation"),
+            }
+            for e in raw_edges
+            if isinstance(e, dict)
+        ]
+        summary = getattr(res, "formatted_context", None) or ""
         return {
             "query": query,
-            "entities": [{"id": e.get("source_id", "")} for e in edges if isinstance(e, dict)],
-            "edges": [
-                {
-                    "source": e.get("source_id"),
-                    "target": e.get("target_id"),
-                    "relation": e.get("relation"),
-                }
-                for e in edges
-                if isinstance(e, dict)
-            ],
+            "entities": entities,
+            "edges": edges,
             "evidence": evidence,
-            "summary": getattr(res, "grounded_context", "") or "",
+            "summary": summary,
         }
 
     def list_procedural_skills(self, limit: int = 50) -> List[Dict[str, Any]]:
@@ -2670,6 +2718,7 @@ class CaelusCoreService:
             skill_id,
             firewall=self.firewall,
             session_id=session_id,
+            role_id=self.active_role_id,
         )
         return {"skill_id": skill_id, "replayed_steps": len(steps_out), "results": steps_out}
 

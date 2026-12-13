@@ -1519,6 +1519,7 @@ class ToolExecutor:
             from caelus.tools.uia import uia_inspect_window
             from caelus.tools.vision_capture import capture_screen
             import base64
+            import json
             import tempfile
             mon_idx = int(arguments.get("monitor_index", 0))
             max_marks = int(arguments.get("max_marks", 40))
@@ -1528,7 +1529,12 @@ class ToolExecutor:
                 b64 = cap.get("image_base64") or ""
                 png_bytes = base64.b64decode(b64)
                 uia_res = uia_inspect_window(max_elements=max_marks)
-                uia_els = uia_res.get("elements") or []
+                if isinstance(uia_res, str):
+                    try:
+                        uia_res = json.loads(uia_res)
+                    except json.JSONDecodeError:
+                        uia_res = {}
+                uia_els = uia_res.get("elements") or [] if isinstance(uia_res, dict) else []
                 ocr_boxes: List[Dict[str, Any]] = []
                 ocr = self.get_ocr_engine()
                 with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tf:
@@ -1778,9 +1784,23 @@ class ExecutionFirewall:
         """Clears ephemeral session RBAC/ceiling/denial state."""
         self.authorizer.clear_session_scope(session_id)
 
-    def get_tool_definitions(self, session_id: Optional[str] = None, role_id: Optional[str] = None):
-        """Returns authorized ToolDefinitions filtered by quarantine mode and active SpecialistRole RBAC."""
+    def get_tool_definitions(
+        self,
+        session_id: Optional[str] = None,
+        role_id: Optional[str] = None,
+        include_deferred: bool = False,
+    ):
+        """Returns authorized ToolDefinitions filtered by deferred status, quarantine mode, and active SpecialistRole RBAC."""
         defs = self.registry.get_tool_definitions()
+        if not include_deferred:
+            defs = [
+                d
+                for d in defs
+                if (
+                    getattr(d, "name", "") in ("tool_search", "call_deferred_tool")
+                    or not getattr(self.registry.get(getattr(d, "name", "")), "deferred", False)
+                )
+            ]
         q_active = bool(
             getattr(self, "quarantine_mode", False)
             or getattr(getattr(self, "authorizer", None), "quarantine_mode", False)

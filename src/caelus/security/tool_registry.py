@@ -17,6 +17,7 @@ class ToolCapability(BaseModel):
     command_arg_name: Optional[str] = Field(default=None, description="Argument name representing a shell command")
     requires_double_confirmation: bool = Field(default=False, description="Mandates explicit double confirmation")
     is_prohibited: bool = Field(default=False, description="Whether this action is permanently banned")
+    deferred: bool = Field(default=False, description="Whether schema is deferred from default payload['tools'] and discovered via tool_search")
 
     def to_tool_definition(self):
         """Convert capability to OpenAI-compatible ToolDefinition."""
@@ -52,12 +53,19 @@ class ToolRegistry:
         """Returns all registered capabilities."""
         return list(self._capabilities.values())
 
-    def get_tool_definitions(self):
-        """Returns ToolDefinitions only for authorized, non-prohibited capabilities."""
+    def get_tool_definitions(self, include_deferred: bool = False):
+        """Returns ToolDefinitions only for authorized, non-prohibited capabilities.
+
+        Excludes ``deferred=True`` capabilities by default so they are omitted
+        from ``payload["tools"]`` while remaining searchable via ``tool_search``
+        and callable via ``call_deferred_tool``.
+        """
         return [
             cap.to_tool_definition()
             for cap in self._capabilities.values()
-            if not cap.is_prohibited and cap.tier != PermissionTier.PROHIBITED
+            if not cap.is_prohibited
+            and cap.tier != PermissionTier.PROHIBITED
+            and (include_deferred or not cap.deferred)
         ]
 
     def _register_builtins(self) -> None:
@@ -338,6 +346,7 @@ class ToolRegistry:
                 "properties": {"max_elements": {"type": "integer"}},
                 "additionalProperties": False,
             },
+            deferred=True,
         ))
 
         self.register(ToolCapability(
@@ -349,6 +358,7 @@ class ToolRegistry:
                 "properties": {"monitor_index": {"type": "integer"}},
                 "additionalProperties": False,
             },
+            deferred=True,
         ))
 
         self.register(ToolCapability(
@@ -381,6 +391,7 @@ class ToolRegistry:
                 "additionalProperties": False,
             },
             requires_double_confirmation=True,
+            deferred=True,
         ))
 
         self.register(ToolCapability(
@@ -398,6 +409,7 @@ class ToolRegistry:
                 "additionalProperties": False,
             },
             requires_double_confirmation=True,
+            deferred=True,
         ))
 
         self.register(ToolCapability(
@@ -416,6 +428,7 @@ class ToolRegistry:
                 "additionalProperties": False,
             },
             requires_double_confirmation=True,
+            deferred=True,
         ))
 
         self.register(ToolCapability(
@@ -435,6 +448,7 @@ class ToolRegistry:
                 "additionalProperties": False,
             },
             requires_double_confirmation=True,
+            deferred=True,
         ))
 
         self.register(ToolCapability(
@@ -450,6 +464,7 @@ class ToolRegistry:
                 "additionalProperties": False,
             },
             requires_double_confirmation=True,
+            deferred=True,
         ))
 
         self.register(ToolCapability(
@@ -461,6 +476,7 @@ class ToolRegistry:
                 "properties": {"max_chars": {"type": "integer"}},
                 "additionalProperties": False,
             },
+            deferred=True,
         ))
 
         self.register(ToolCapability(
@@ -473,6 +489,7 @@ class ToolRegistry:
                 "properties": {"text": {"type": "string"}},
                 "additionalProperties": False,
             },
+            deferred=True,
         ))
 
         self.register(ToolCapability(
@@ -487,6 +504,7 @@ class ToolRegistry:
                 },
                 "additionalProperties": False,
             },
+            deferred=True,
         ))
 
         self.register(ToolCapability(
@@ -505,6 +523,7 @@ class ToolRegistry:
                 "additionalProperties": False,
             },
             requires_double_confirmation=True,
+            deferred=True,
         ))
 
         self.register(ToolCapability(
@@ -565,6 +584,7 @@ class ToolRegistry:
                 },
                 "additionalProperties": False,
             },
+            deferred=True,
         ))
 
         self.register(ToolCapability(
@@ -601,6 +621,7 @@ class ToolRegistry:
                 },
                 "additionalProperties": False,
             },
+            deferred=True,
         ))
 
         self.register(ToolCapability(
@@ -615,6 +636,7 @@ class ToolRegistry:
                 },
                 "additionalProperties": False,
             },
+            deferred=True,
         ))
 
         self.register(ToolCapability(
@@ -629,6 +651,7 @@ class ToolRegistry:
                 },
                 "additionalProperties": False,
             },
+            deferred=True,
         ))
 
         self.register(ToolCapability(
@@ -645,6 +668,7 @@ class ToolRegistry:
                 },
                 "additionalProperties": False,
             },
+            deferred=True,
         ))
 
         self.register(ToolCapability(
@@ -663,6 +687,7 @@ class ToolRegistry:
                 },
                 "additionalProperties": False,
             },
+            deferred=True,
         ))
 
         self.register(ToolCapability(
@@ -674,6 +699,7 @@ class ToolRegistry:
                 "properties": {},
                 "additionalProperties": False,
             },
+            deferred=True,
         ))
 
         self.register(ToolCapability(
@@ -691,6 +717,7 @@ class ToolRegistry:
                 },
                 "additionalProperties": False,
             },
+            deferred=True,
         ))
 
         # Prohibited Tools (Hard Deny)

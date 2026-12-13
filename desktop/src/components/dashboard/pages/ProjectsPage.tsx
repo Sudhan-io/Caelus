@@ -28,7 +28,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({
         <div>
           <h2 className="page-title">Project Files &amp; Checks</h2>
           <p className="page-subtitle">
-            Click any file to reference it in Chat, or run safe build and test checks inside the isolated sandbox
+            Click any file to reference it in Chat, or run safe build and test checks inside the isolated sandbox (runs as Architect role)
           </p>
         </div>
         <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
@@ -42,11 +42,22 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({
               key={btn.action}
               type="button"
               className="provider-action-btn"
-              onClick={() =>
+              onClick={async () => {
+                if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+                  try {
+                    const { invoke } = await import("@tauri-apps/api/core");
+                    await invoke("set_active_role", {
+                      roleId: "architect",
+                      sessionId: "desktop-client",
+                    });
+                  } catch {
+                    // App.tsx also switches to architect when dispatching build checks
+                  }
+                }
                 onRunBuildCommand?.(
                   `Use run_build_tests with action="${btn.action}" and summarize the results.`
-                )
-              }
+                );
+              }}
             >
               {btn.label}
             </button>

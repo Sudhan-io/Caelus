@@ -118,6 +118,7 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
     estimated_cost_usd: number;
   } | null>(null);
   const [unloadingModel, setUnloadingModel] = useState(false);
+  const [unloadError, setUnloadError] = useState("");
 
   const [installedModels, setInstalledModels] = useState<string[]>([]);
   const [selectedModel, setSelectedModel] = useState<string>("llama3.2:3b");
@@ -499,11 +500,14 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
                   onClick={async () => {
                     if (!isTauri) return;
                     setUnloadingModel(true);
+                    setUnloadError("");
                     try {
                       const { invoke } = await import("@tauri-apps/api/core");
                       await invoke("unload_local_model", { model: selectedModel });
                       await refreshHardwareAndState();
-                    } catch {} finally {
+                    } catch (err) {
+                      setUnloadError(`Unload failed: ${String(err)}`);
+                    } finally {
                       setUnloadingModel(false);
                     }
                   }}
@@ -511,6 +515,11 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
                   {unloadingModel ? "Unloading..." : "Unload VRAM"}
                 </button>
               </div>
+              {unloadError && (
+                <div className="sub-caption" style={{ color: "#fb7185", marginTop: "6px" }}>
+                  {unloadError}
+                </div>
+              )}
             </div>
           )}
           {usageSummary && (

@@ -45,6 +45,16 @@ from caelus.security.log_scrubber import scrub_secrets_from_string
 
 logger = logging.getLogger(__name__)
 
+
+def _safe_int(val: Any, default: int) -> int:
+    """Safely coerce an RPC parameter value to int, returning default on None/invalid input."""
+    if val is None or isinstance(val, bool):
+        return default
+    try:
+        return int(val)
+    except (TypeError, ValueError):
+        return default
+
 # Win32 Named Pipe Constants
 PIPE_ACCESS_DUPLEX = 0x00000003
 FILE_FLAG_OVERLAPPED = 0x40000000
@@ -779,7 +789,7 @@ class NamedPipeServer:
             self._handle_dispatch_turn(stream, req_id, params)
 
         elif method == "caelus.set_companion":
-            cid = params.get("companion_id", "satura")
+            cid = (params.get("companion_id") or "satura") if isinstance(params, dict) else "satura"
             comp = self.core_service.set_active_companion(cid)
             resp_frame = Frame(
                 frame_type=FrameType.RESPONSE,
@@ -840,7 +850,7 @@ class NamedPipeServer:
 
         elif method == "caelus.list_subagent_runs":
             try:
-                lim = int(params.get("limit", 50)) if isinstance(params, dict) else 50
+                lim = _safe_int(params.get("limit"), 50) if isinstance(params, dict) else 50
                 psid = params.get("parent_session_id") if isinstance(params, dict) else None
                 runs = self.core_service.list_subagent_runs(limit=lim, parent_session_id=psid)
                 payload = {"jsonrpc": "2.0", "id": req_id, "result": {"runs": runs}}
@@ -880,7 +890,7 @@ class NamedPipeServer:
             self._write_frame(stream, resp_frame)
 
         elif method == "caelus.set_model":
-            model_name = params.get("model", "")
+            model_name = (params.get("model") or "") if isinstance(params, dict) else ""
             try:
                 active = self.core_service.set_local_model(model_name)
                 payload = {"jsonrpc": "2.0", "id": req_id, "result": {"active_model": active}}
@@ -893,11 +903,8 @@ class NamedPipeServer:
             from pathlib import Path
             from caelus.tools.ripgrep import list_workspace_files_safe
 
-            raw_max = params.get("max_results", 1000)
-            try:
-                max_results = max(1, min(int(raw_max), 2000))
-            except (TypeError, ValueError):
-                max_results = 1000
+            raw_max = params.get("max_results", 1000) if isinstance(params, dict) else 1000
+            max_results = max(1, min(_safe_int(raw_max, 1000), 2000))
             cfg = getattr(self.core_service, "cfg", None)
             fw = getattr(self.core_service, "firewall", None)
             ws_root = getattr(cfg, "workspace_root", None) or getattr(fw, "workspace_root", None) or Path.cwd()
@@ -1090,7 +1097,7 @@ class NamedPipeServer:
 
         elif method == "caelus.list_plans":
             try:
-                limit = int(params.get("limit", 50)) if isinstance(params, dict) else 50
+                limit = _safe_int(params.get("limit"), 50) if isinstance(params, dict) else 50
                 res = self.core_service.list_plans(limit=limit)
                 payload = {"jsonrpc": "2.0", "id": req_id, "result": res}
             except Exception as exc:
@@ -1175,7 +1182,7 @@ class NamedPipeServer:
 
         elif method == "caelus.get_security_telemetry":
             try:
-                limit = int(params.get("limit", 30)) if isinstance(params, dict) else 30
+                limit = _safe_int(params.get("limit"), 30) if isinstance(params, dict) else 30
                 res = self.core_service.get_security_telemetry(limit=limit)
                 payload = {"jsonrpc": "2.0", "id": req_id, "result": res}
             except Exception as exc:
@@ -1187,7 +1194,7 @@ class NamedPipeServer:
                 try:
                     query = str(params.get("query") or "") if isinstance(params, dict) else ""
                     category = params.get("category") if isinstance(params, dict) else None
-                    limit = int(params.get("limit", 20)) if isinstance(params, dict) else 20
+                    limit = _safe_int(params.get("limit"), 20) if isinstance(params, dict) else 20
                     loop = self._ensure_loop()
                     res = asyncio.run_coroutine_threadsafe(
                         self.core_service.query_memory(query=query, category=category, limit=limit),
@@ -1271,8 +1278,8 @@ class NamedPipeServer:
             def _run_kg() -> None:
                 try:
                     entity = str(params.get("entity") or params.get("node_id") or "") if isinstance(params, dict) else ""
-                    depth = int(params.get("depth", 2)) if isinstance(params, dict) else 2
-                    limit = int(params.get("limit", 25)) if isinstance(params, dict) else 25
+                    depth = _safe_int(params.get("depth"), 2) if isinstance(params, dict) else 2
+                    limit = _safe_int(params.get("limit"), 25) if isinstance(params, dict) else 25
                     loop = self._ensure_loop()
                     res = asyncio.run_coroutine_threadsafe(
                         self.core_service.get_kg_subgraph(entity, depth=depth, limit=limit),
@@ -1402,8 +1409,8 @@ class NamedPipeServer:
                     trigger_spec=p.get("trigger_spec") if isinstance(p.get("trigger_spec"), dict) else {},
                     action_type=str(p.get("action_type") or "notify"),
                     action_spec=p.get("action_spec") if isinstance(p.get("action_spec"), dict) else {},
-                    autonomy_level=int(p.get("autonomy_level", 2)),
-                    permission_tier=int(p.get("permission_tier", 1)),
+                    autonomy_level=_safe_int(p.get("autonomy_level"), 2),
+                    permission_tier=_safe_int(p.get("permission_tier"), 1),
                     user_signed=bool(p.get("user_signed", False)),
                     enabled=bool(p.get("enabled", True)),
                 )
@@ -1437,7 +1444,7 @@ class NamedPipeServer:
             try:
                 p = params if isinstance(params, dict) else {}
                 notifs = self.core_service.list_proactive_notifications(
-                    limit=int(p.get("limit", 50)),
+                    limit=_safe_int(p.get("limit"), 50),
                     status=p.get("status"),
                 )
                 payload = {"jsonrpc": "2.0", "id": req_id, "result": {"notifications": notifs}}
@@ -1529,8 +1536,8 @@ class NamedPipeServer:
                     res = asyncio.run_coroutine_threadsafe(
                         self.core_service.query_knowledge_graph(
                             str(p.get("query") or ""),
-                            max_hops=int(p.get("max_hops", 2)),
-                            limit=int(p.get("limit", 12)),
+                            max_hops=_safe_int(p.get("max_hops"), 2),
+                            limit=_safe_int(p.get("limit"), 12),
                         ),
                         loop,
                     ).result(timeout=20.0)
@@ -1543,7 +1550,7 @@ class NamedPipeServer:
 
         elif method == "caelus.list_procedural_skills":
             try:
-                lim = int(params.get("limit", 50)) if isinstance(params, dict) else 50
+                lim = _safe_int(params.get("limit"), 50) if isinstance(params, dict) else 50
                 skills = self.core_service.list_procedural_skills(limit=lim)
                 payload = {"jsonrpc": "2.0", "id": req_id, "result": {"skills": skills}}
             except Exception as exc:
@@ -1575,7 +1582,7 @@ class NamedPipeServer:
                     loop = self._ensure_loop()
                     p = params if isinstance(params, dict) else {}
                     res = asyncio.run_coroutine_threadsafe(
-                        self.core_service.capture_screen_context(int(p.get("monitor_index", 0))),
+                        self.core_service.capture_screen_context(_safe_int(p.get("monitor_index"), 0)),
                         loop,
                     ).result(timeout=20.0)
                     resp_payload = {"jsonrpc": "2.0", "id": req_id, "result": res}
@@ -1590,7 +1597,7 @@ class NamedPipeServer:
                 p = params if isinstance(params, dict) else {}
                 entries = self.core_service.list_learnings(
                     kind=p.get("kind"),
-                    limit=int(p.get("limit", 50)),
+                    limit=_safe_int(p.get("limit"), 50),
                 )
                 payload = {"jsonrpc": "2.0", "id": req_id, "result": {"learnings": entries}}
             except Exception as exc:
@@ -1600,7 +1607,7 @@ class NamedPipeServer:
         elif method == "caelus.export_trajectories":
             try:
                 p = params if isinstance(params, dict) else {}
-                data = self.core_service.export_trajectories(limit=int(p.get("limit", 50)))
+                data = self.core_service.export_trajectories(limit=_safe_int(p.get("limit"), 50))
                 payload = {"jsonrpc": "2.0", "id": req_id, "result": data}
             except Exception as exc:
                 payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": str(exc)}}

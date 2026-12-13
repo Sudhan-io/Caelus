@@ -72,7 +72,10 @@ class ProceduralSkillStore:
         now = time.time()
         clean_err = scrub_secrets_from_string((last_error or "").strip())[:500]
         with self.memory_store._lock:
-            cur = self.memory_store._conn.cursor()
+            conn = self.memory_store._conn
+            if conn is None:
+                raise RuntimeError("Database connection is closed.")
+            cur = conn.cursor()
             try:
                 cur.execute(
                     """
@@ -103,7 +106,7 @@ class ProceduralSkillStore:
                         max(1, int(version)),
                     ),
                 )
-                self.memory_store._conn.commit()
+                conn.commit()
             finally:
                 cur.close()
         return self.get_skill(sid) or ProceduralSkill(
@@ -121,7 +124,10 @@ class ProceduralSkillStore:
 
     def get_skill(self, skill_id: str) -> Optional[ProceduralSkill]:
         with self.memory_store._lock:
-            cur = self.memory_store._conn.cursor()
+            conn = self.memory_store._conn
+            if conn is None:
+                raise RuntimeError("Database connection is closed.")
+            cur = conn.cursor()
             try:
                 cur.execute("SELECT * FROM procedural_skills WHERE id = ?;", (skill_id,))
                 row = cur.fetchone()
@@ -133,7 +139,10 @@ class ProceduralSkillStore:
 
     def list_skills(self, limit: int = 50) -> List[ProceduralSkill]:
         with self.memory_store._lock:
-            cur = self.memory_store._conn.cursor()
+            conn = self.memory_store._conn
+            if conn is None:
+                raise RuntimeError("Database connection is closed.")
+            cur = conn.cursor()
             try:
                 cur.execute(
                     "SELECT * FROM procedural_skills ORDER BY success_count DESC, created_at DESC LIMIT ?;",
@@ -223,7 +232,10 @@ class ProceduralSkillStore:
         """Increments failure_count and stores scrubbed last_error for a failed skill replay."""
         clean_err = scrub_secrets_from_string((error_text or "").strip())[:500]
         with self.memory_store._lock:
-            cur = self.memory_store._conn.cursor()
+            conn = self.memory_store._conn
+            if conn is None:
+                raise RuntimeError("Database connection is closed.")
+            cur = conn.cursor()
             try:
                 cur.execute(
                     """
@@ -235,7 +247,7 @@ class ProceduralSkillStore:
                     """,
                     (clean_err, time.time(), skill_id),
                 )
-                self.memory_store._conn.commit()
+                conn.commit()
             finally:
                 cur.close()
         return self.get_skill(skill_id)
@@ -293,6 +305,7 @@ class ProceduralSkillStore:
         *,
         firewall: ExecutionFirewall,
         session_id: str = "procedural-replay",
+        role_id: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         """Replays an induced skill strictly through ExecutionFirewall (fresh Tier 2/3 auth per step)."""
         skill = self.get_skill(skill_id)
@@ -306,10 +319,13 @@ class ProceduralSkillStore:
                 arguments = dict(step.get("arguments") or {})
                 if not tool_name:
                     continue
+                exec_kw: Dict[str, Any] = {"session_id": session_id}
+                if role_id is not None:
+                    exec_kw["role_id"] = role_id
                 output = await firewall.execute_tool(
                     tool_name,
                     arguments,
-                    session_id=session_id,
+                    **exec_kw,
                 )
                 results.append({
                     "step_index": idx,
@@ -324,13 +340,16 @@ class ProceduralSkillStore:
         # Update reinforcement counters only after all steps succeed
         now = time.time()
         with self.memory_store._lock:
-            cur = self.memory_store._conn.cursor()
+            conn = self.memory_store._conn
+            if conn is None:
+                raise RuntimeError("Database connection is closed.")
+            cur = conn.cursor()
             try:
                 cur.execute(
                     "UPDATE procedural_skills SET success_count = success_count + 1, last_used_at = ?, last_error = '' WHERE id = ?;",
                     (now, skill_id),
                 )
-                self.memory_store._conn.commit()
+                conn.commit()
             finally:
                 cur.close()
 

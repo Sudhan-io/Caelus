@@ -12,6 +12,7 @@ Key pattern: ``companion:{id}:trait:{trait_name}``
 from __future__ import annotations
 
 import logging
+import time
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, TYPE_CHECKING
 
@@ -50,6 +51,12 @@ class CompanionPersonality:
 
     # Runtime: populated from memory store when available
     learned_traits: List[str] = field(default_factory=list)
+    _traits_loaded_at: Optional[float] = field(default=None, init=False, repr=False, compare=False)
+    _traits_cache_ttl_seconds: float = field(default=30.0, init=False, repr=False, compare=False)
+
+    def invalidate_traits_cache(self) -> None:
+        """Clears the learned-traits cache so the next load refreshes from SQLite."""
+        self._traits_loaded_at = None
 
     def build_system_prompt(self) -> str:
         """Merges base identity with learned traits for the full system prompt."""
@@ -62,8 +69,15 @@ class CompanionPersonality:
             )
         return prompt
 
-    async def load_learned_traits(self, store: "SQLiteMemoryStore") -> None:
-        """Loads persisted learned traits from the memory store (async)."""
+    async def load_learned_traits(self, store: "SQLiteMemoryStore", force: bool = False) -> None:
+        """Loads persisted learned traits from the memory store (async), cached by TTL."""
+        now = time.monotonic()
+        if (
+            not force
+            and self._traits_loaded_at is not None
+            and (now - self._traits_loaded_at) < self._traits_cache_ttl_seconds
+        ):
+            return
         try:
             if hasattr(store, "async_list_recent_memories"):
                 recent = await store.async_list_recent_memories(limit=100)
@@ -94,6 +108,7 @@ class CompanionPersonality:
                     seen.add(r.content)
                     loaded.append(r.content)
             self.learned_traits = loaded
+            self._traits_loaded_at = time.monotonic()
         except Exception as exc:
             logger.debug("Could not load learned traits for %s: %s", self.id, exc)
 
@@ -122,6 +137,7 @@ class CompanionPersonality:
                 await store.store(record)
             else:
                 await store.add(record)
+            self.invalidate_traits_cache()
         except Exception as exc:
             logger.debug("Could not persist trait for %s: %s", self.id, exc)
 
