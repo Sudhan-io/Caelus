@@ -265,6 +265,16 @@ class ProactiveConfig(BaseModel):
     max_ram_percent: float = Field(default=85.0, ge=50.0, le=98.0, description="Yield proactive work above this RAM percentage")
 
 
+class MessagingBridgeConfig(BaseModel):
+    """Optional fail-closed messaging gateway settings (Telegram)."""
+
+    telegram_enabled: bool = Field(default=False, description="Enable Telegram bot long-polling bridge (disabled by default)")
+    allowed_chat_ids: list[int] = Field(
+        default_factory=list,
+        description="Explicit integer allowlist of authorized Telegram chat/user IDs (empty = fail closed)",
+    )
+
+
 class CaelusConfig(BaseModel):
     """Global CAELUS assistant settings."""
     local_model: str = Field(default="llama3.2:3b", description="Primary local Ollama model")
@@ -310,6 +320,7 @@ class CaelusConfig(BaseModel):
     companion: CompanionConfig = Field(default_factory=CompanionConfig, description="Companion persona and voice configuration")
     mcp_servers: list["McpServerConfig"] = Field(default_factory=list, description="Configured stdio MCP servers")
     proactive: "ProactiveConfig" = Field(default_factory=lambda: ProactiveConfig(), description="Proactive intelligence configuration")
+    messaging: MessagingBridgeConfig = Field(default_factory=MessagingBridgeConfig, description="Optional messaging bridge settings")
 
     @classmethod
     def load_from_file(cls, path: Path) -> "CaelusConfig":

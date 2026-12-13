@@ -38,7 +38,19 @@ interface ProceduralSkillItem {
   trigger_pattern: string;
   steps: Array<{ title?: string; tool_name?: string }>;
   success_count: number;
+  failure_count?: number;
+  last_error?: string;
+  version?: number;
   verified: boolean;
+}
+
+interface LearningItem {
+  id: string;
+  kind: string;
+  summary: string;
+  source_tool?: string;
+  error_text?: string;
+  resolution?: string;
 }
 
 interface MemoryPageProps {
@@ -55,6 +67,7 @@ export const MemoryPage: React.FC<MemoryPageProps> = ({ daemonConnected }) => {
   const [kgEdges, setKgEdges] = useState<KgEdge[]>([]);
   const [kgEvidence, setKgEvidence] = useState<string[]>([]);
   const [skills, setSkills] = useState<ProceduralSkillItem[]>([]);
+  const [learnings, setLearnings] = useState<LearningItem[]>([]);
   const [busy, setBusy] = useState(false);
   const [statusMsg, setStatusMsg] = useState("");
   const [errorMsg, setErrorMsg] = useState("");
@@ -94,9 +107,26 @@ export const MemoryPage: React.FC<MemoryPageProps> = ({ daemonConnected }) => {
     if (!isTauri || !daemonConnected) return;
     try {
       const { invoke } = await import("@tauri-apps/api/core");
-      const res = await invoke<{ skills?: ProceduralSkillItem[] }>("list_procedural_skills", { limit: 30 });
-      setSkills(res?.skills || []);
+      const [skRes, lrRes] = await Promise.all([
+        invoke<{ skills?: ProceduralSkillItem[] }>("list_procedural_skills", { limit: 30 }),
+        invoke<{ learnings?: LearningItem[] }>("list_learnings", { limit: 20 }),
+      ]);
+      setSkills(skRes?.skills || []);
+      setLearnings(lrRes?.learnings || []);
     } catch {}
+  };
+
+  const handleExportTrajectories = async () => {
+    if (!isTauri || !daemonConnected) return;
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      const res = await invoke<{ skills?: unknown[]; learnings?: unknown[] }>("export_trajectories", { limit: 50 });
+      setStatusMsg(
+        `Exported ${res?.skills?.length ?? 0} skill trajectories & ${res?.learnings?.length ?? 0} Reflexion learnings.`
+      );
+    } catch (e) {
+      setErrorMsg(`Trajectory export failed: ${String(e)}`);
+    }
   };
 
   useEffect(() => {
@@ -411,9 +441,14 @@ export const MemoryPage: React.FC<MemoryPageProps> = ({ daemonConnected }) => {
             <div style={{ fontSize: "13px", color: "var(--text-secondary)" }}>
               Completed multi-step plans are saved here as reusable workflows. Replaying a workflow always respects your security approvals.
             </div>
-            <button className="noir-btn-secondary" onClick={() => void loadSkills()} disabled={!daemonConnected || busy}>
-              <IconRefresh size={13} /> Refresh
-            </button>
+            <div style={{ display: "flex", gap: "8px" }}>
+              <button className="noir-btn-secondary" onClick={() => void handleExportTrajectories()} disabled={!daemonConnected || busy}>
+                Export Trajectories
+              </button>
+              <button className="noir-btn-secondary" onClick={() => void loadSkills()} disabled={!daemonConnected || busy}>
+                <IconRefresh size={13} /> Refresh
+              </button>
+            </div>
           </div>
 
           <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
@@ -425,7 +460,12 @@ export const MemoryPage: React.FC<MemoryPageProps> = ({ daemonConnected }) => {
               skills.map((sk) => (
                 <div key={sk.id} className="caelus-list-row">
                   <div style={{ flex: 1 }}>
-                    <div style={{ fontSize: "14px", fontWeight: 600, marginBottom: "4px" }}>{sk.trigger_pattern}</div>
+                    <div style={{ fontSize: "14px", fontWeight: 600, marginBottom: "4px" }}>
+                      {sk.trigger_pattern}{" "}
+                      <span style={{ fontSize: "11px", color: "var(--text-muted)", fontWeight: 400 }}>
+                        v{sk.version ?? 1}
+                      </span>
+                    </div>
                     <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center" }}>
                       {sk.steps.map((st, idx) => (
                         <span key={idx} className="caelus-chip" style={{ cursor: "default" }}>
@@ -434,8 +474,14 @@ export const MemoryPage: React.FC<MemoryPageProps> = ({ daemonConnected }) => {
                       ))}
                       <span style={{ fontSize: "11.5px", color: "var(--text-muted)", marginLeft: "4px" }}>
                         · Run {sk.success_count} time{sk.success_count === 1 ? "" : "s"}
+                        {(sk.failure_count ?? 0) > 0 ? ` · ${sk.failure_count} failed` : ""}
                       </span>
                     </div>
+                    {sk.last_error && (
+                      <div style={{ fontSize: "11.5px", color: "#fda4af", marginTop: "4px" }}>
+                        Last error: {sk.last_error}
+                      </div>
+                    )}
                   </div>
                   <button
                     className="noir-btn-primary"
@@ -448,6 +494,23 @@ export const MemoryPage: React.FC<MemoryPageProps> = ({ daemonConnected }) => {
               ))
             )}
           </div>
+
+          {learnings.length > 0 && (
+            <div style={{ marginTop: "18px", paddingTop: "14px", borderTop: "1px solid var(--border-subtle)" }}>
+              <div style={{ fontSize: "13px", fontWeight: 600, marginBottom: "8px" }}>
+                Reflexion Learnings (.learnings)
+              </div>
+              <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+                {learnings.slice(0, 8).map((lr) => (
+                  <div key={lr.id} style={{ fontSize: "12.5px", color: "var(--text-secondary)" }}>
+                    <span className="caelus-chip" style={{ marginRight: "6px" }}>{lr.kind}</span>
+                    {lr.summary}
+                    {lr.resolution ? ` → ${lr.resolution}` : ""}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
     </div>

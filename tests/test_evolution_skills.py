@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 import pytest
@@ -311,3 +312,60 @@ async def test_task_executor_records_reflexion_learning_on_failure(tmp_path: Pat
         assert "Run failing step" in entries[0].summary
     finally:
         store.close()
+
+
+@pytest.mark.asyncio
+async def test_telegram_bridge_fail_closed_scrub_and_hmac_callbacks() -> None:
+    from caelus.config import MessagingBridgeConfig
+    from caelus.core.messaging_bridge import TelegramBridge
+    from caelus.security.approval_manager import ApprovalResponse
+    from caelus.security.log_scrubber import scrub_secrets_from_string
+
+    scrubbed = scrub_secrets_from_string("Calling https://api.telegram.org/bot1234567:AAH_abcdefghijklmnopqrstuvwxyz1234/getUpdates")
+    assert "AAH_abcdefghijklmnopqrstuvwxyz1234" not in scrubbed
+    assert "[REDACTED_TELEGRAM_BOT_TOKEN]" in scrubbed
+
+    class _MockService:
+        quarantine_mode = False
+        async def dispatch_turn(self, prompt: str, session_id: str, role_id: str = "companion"):
+            class _Evt:
+                final_text = f"echo({session_id},{role_id}):{prompt}"
+            yield _Evt()
+
+    svc = _MockService()
+
+    # Empty allowlist fails closed on start() and sender check
+    bridge_empty = TelegramBridge(svc, MessagingBridgeConfig(telegram_enabled=True, allowed_chat_ids=[]), token_loader=lambda: "1234567:token")
+    assert bridge_empty.start() is False
+    assert bridge_empty.is_authorized_sender(111, 111) is False
+
+    # Configured integer allowlist checks BOTH chat.id and from.id
+    bridge = TelegramBridge(svc, MessagingBridgeConfig(telegram_enabled=True, allowed_chat_ids=[99999]), token_loader=lambda: "1234567:token")
+    assert bridge.is_authorized_sender(99999, 99999) is True
+    assert bridge.is_authorized_sender(99999, 88888) is False
+    assert bridge.is_authorized_sender("99999", 99999) is False  # type check: str rejected
+
+    # Unauthorized message dropped
+    assert await bridge.handle_update({"message": {"chat": {"id": 99999}, "from": {"id": 88888}, "text": "hi"}}) is None
+
+    # Authorized message routes to companion role + bound session
+    reply = await bridge.handle_update({"message": {"chat": {"id": 99999}, "from": {"id": 99999}, "text": "hello"}})
+    assert reply == "echo(telegram:99999,companion):hello"
+
+    # Quarantine mode blocks turn
+    svc.quarantine_mode = True
+    q_reply = await bridge.handle_update({"message": {"chat": {"id": 99999}, "from": {"id": 99999}, "text": "hello"}})
+    assert "Quarantine" in (q_reply or "")
+
+    # HMAC-bound inline button approval
+    loop = asyncio.get_running_loop()
+    fut: asyncio.Future[ApprovalResponse] = loop.create_future()
+    bridge._pending_approvals["req-1"] = fut
+    bridge._pending_meta["req-1"] = {"requires_double_confirmation": True}
+    signed = bridge.sign_callback("approve", "req-1")
+    # Tampered signature rejected
+    assert bridge.resolve_callback_query({"from": {"id": 99999}, "message": {"chat": {"id": 99999}}, "data": signed[:-4] + "0000"}) is False
+    # Valid signature resolves with double_confirmed=True
+    assert bridge.resolve_callback_query({"from": {"id": 99999}, "message": {"chat": {"id": 99999}}, "data": signed}) is True
+    res = await fut
+    assert res.approved is True and res.double_confirmed is True

@@ -24,6 +24,8 @@ SECRET_SCRUB_PATTERNS: List[Tuple[re.Pattern, str]] = [
     ),
     # 5. AWS Access Key IDs
     (re.compile(r"\b(?:AKIA|ABIA|ACCA|ASIA)[0-9A-Z]{16}\b"), "[REDACTED_AWS_KEY]"),
+    # 5b. Telegram Bot API Tokens
+    (re.compile(r"\b(?:bot)?\d{6,}:[A-Za-z0-9_-]{20,}\b"), "[REDACTED_TELEGRAM_BOT_TOKEN]"),
     # 6. Key-Value & JSON credential assignments in logs (quoted multi-word with escapes or unquoted, including prefixed keys & URL params)
     (
         re.compile(

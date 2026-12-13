@@ -126,6 +126,12 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
 }) => {
   const [activeModelName, setActiveModelName] = useState<string>("");
   const [pttActive, setPttActive] = useState(false);
+  const [screenBusy, setScreenBusy] = useState(false);
+  const [screenContext, setScreenContext] = useState<{
+    summary: string;
+    window_title?: string;
+    image_data_url?: string;
+  } | null>(null);
 
   useEffect(() => {
     if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
@@ -221,12 +227,51 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
     el.style.height = `${Math.min(160, Math.max(44, el.scrollHeight))}px`;
   }, [inputText]);
 
+  const captureScreen = async () => {
+    if (!(typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) || screenBusy) return;
+    setScreenBusy(true);
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      const res = await invoke<{
+        summary?: string;
+        window_title?: string;
+        image_data_url?: string;
+      }>("capture_screen_context", { monitorIndex: 0 });
+      if (res?.summary) {
+        setScreenContext({
+          summary: res.summary,
+          window_title: res.window_title,
+          image_data_url: res.image_data_url,
+        });
+      }
+    } catch {
+      // Non-fatal if daemon offline or quarantined
+    } finally {
+      setScreenBusy(false);
+    }
+  };
+
+  useEffect(() => {
+    const onWinKey = (ev: KeyboardEvent) => {
+      if (ev.ctrlKey && ev.altKey && ev.key.toLowerCase() === "s") {
+        ev.preventDefault();
+        void captureScreen();
+      }
+    };
+    window.addEventListener("keydown", onWinKey);
+    return () => window.removeEventListener("keydown", onWinKey);
+  }, [screenBusy]);
+
   const handleSubmit = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (!inputText.trim() || isGenerating) return;
     const text = inputText.trim();
+    const payload = screenContext
+      ? `${text}\n\n[Screen Context: ${screenContext.summary}]`
+      : text;
     setInputText("");
-    onSendMessage(text);
+    setScreenContext(null);
+    onSendMessage(payload);
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -825,6 +870,21 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
               style={{ alignSelf: "center", padding: "6px 10px" }}
             >
               @ File
+            </button>
+            <button
+              type="button"
+              className="caelus-chip"
+              title="Look at my screen (Ctrl+Alt+S)"
+              disabled={screenBusy}
+              onClick={() => void captureScreen()}
+              style={{
+                alignSelf: "center",
+                padding: "6px 10px",
+                borderColor: screenContext ? "rgba(34, 211, 238, 0.55)" : undefined,
+                color: screenContext ? "#67e8f9" : undefined,
+              }}
+            >
+              {screenBusy ? "..." : screenContext ? "Screen ✓" : "Screen"}
             </button>
             <button
               type="button"

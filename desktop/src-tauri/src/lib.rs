@@ -852,6 +852,69 @@ async fn replay_procedural_skill(
 }
 
 #[tauri::command]
+async fn capture_screen_context(
+    state: State<'_, AppState>,
+    monitor_index: Option<i64>,
+) -> Result<serde_json::Value, String> {
+    call_daemon_rpc(
+        &state,
+        "caelus.capture_screen_context",
+        serde_json::json!({ "monitor_index": monitor_index.unwrap_or(0) }),
+        20,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn list_learnings(
+    state: State<'_, AppState>,
+    kind: Option<String>,
+    limit: Option<i64>,
+) -> Result<serde_json::Value, String> {
+    call_daemon_rpc(
+        &state,
+        "caelus.list_learnings",
+        serde_json::json!({ "kind": kind, "limit": limit.unwrap_or(50) }),
+        10,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn export_trajectories(
+    state: State<'_, AppState>,
+    limit: Option<i64>,
+) -> Result<serde_json::Value, String> {
+    call_daemon_rpc(
+        &state,
+        "caelus.export_trajectories",
+        serde_json::json!({ "limit": limit.unwrap_or(50) }),
+        10,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn get_core_scratchpad(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    call_daemon_rpc(&state, "caelus.get_core_scratchpad", serde_json::json!({}), 10).await
+}
+
+#[tauri::command]
+async fn update_core_scratchpad(
+    state: State<'_, AppState>,
+    user_md: Option<String>,
+    memory_md: Option<String>,
+) -> Result<serde_json::Value, String> {
+    call_daemon_rpc(
+        &state,
+        "caelus.update_core_scratchpad",
+        serde_json::json!({ "user_md": user_md, "memory_md": memory_md }),
+        10,
+    )
+    .await
+}
+
+#[tauri::command]
 async fn preview_obsidian_vault(path: String) -> Result<serde_json::Value, String> {
     let trimmed = path.trim().to_string();
     if trimmed.is_empty() {
@@ -2320,6 +2383,11 @@ pub fn run() {
             query_knowledge_graph,
             list_procedural_skills,
             replay_procedural_skill,
+            capture_screen_context,
+            list_learnings,
+            export_trajectories,
+            get_core_scratchpad,
+            update_core_scratchpad,
             list_task_plans,
             create_task_plan,
             execute_task_plan,

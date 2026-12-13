@@ -1569,6 +1569,71 @@ class NamedPipeServer:
 
             threading.Thread(target=_run_replay, daemon=True).start()
 
+        elif method == "caelus.capture_screen_context":
+            def _run_screen_ctx():
+                try:
+                    loop = self._ensure_loop()
+                    p = params if isinstance(params, dict) else {}
+                    res = asyncio.run_coroutine_threadsafe(
+                        self.core_service.capture_screen_context(int(p.get("monitor_index", 0))),
+                        loop,
+                    ).result(timeout=20.0)
+                    resp_payload = {"jsonrpc": "2.0", "id": req_id, "result": res}
+                except Exception as exc:
+                    resp_payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": str(exc)}}
+                self._write_frame(stream, Frame(frame_type=FrameType.RESPONSE, request_id=req_id, payload=resp_payload))
+
+            threading.Thread(target=_run_screen_ctx, daemon=True).start()
+
+        elif method == "caelus.list_learnings":
+            try:
+                p = params if isinstance(params, dict) else {}
+                entries = self.core_service.list_learnings(
+                    kind=p.get("kind"),
+                    limit=int(p.get("limit", 50)),
+                )
+                payload = {"jsonrpc": "2.0", "id": req_id, "result": {"learnings": entries}}
+            except Exception as exc:
+                payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": str(exc)}}
+            self._write_frame(stream, Frame(frame_type=FrameType.RESPONSE, request_id=req_id, payload=payload))
+
+        elif method == "caelus.export_trajectories":
+            try:
+                p = params if isinstance(params, dict) else {}
+                data = self.core_service.export_trajectories(limit=int(p.get("limit", 50)))
+                payload = {"jsonrpc": "2.0", "id": req_id, "result": data}
+            except Exception as exc:
+                payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": str(exc)}}
+            self._write_frame(stream, Frame(frame_type=FrameType.RESPONSE, request_id=req_id, payload=payload))
+
+        elif method == "caelus.get_core_scratchpad":
+            try:
+                pad = getattr(self.core_service, "core_scratchpad", None)
+                res = {
+                    "user_md": pad.read_user() if pad else "",
+                    "memory_md": pad.read_memory() if pad else "",
+                    "stats": pad.stats() if pad else {},
+                }
+                payload = {"jsonrpc": "2.0", "id": req_id, "result": res}
+            except Exception as exc:
+                payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": str(exc)}}
+            self._write_frame(stream, Frame(frame_type=FrameType.RESPONSE, request_id=req_id, payload=payload))
+
+        elif method == "caelus.update_core_scratchpad":
+            try:
+                p = params if isinstance(params, dict) else {}
+                pad = getattr(self.core_service, "core_scratchpad", None)
+                if pad is None:
+                    raise RuntimeError("CoreScratchpad unavailable")
+                if "user_md" in p and p["user_md"] is not None:
+                    pad.write_user(str(p["user_md"]))
+                if "memory_md" in p and p["memory_md"] is not None:
+                    pad.write_memory(str(p["memory_md"]))
+                payload = {"jsonrpc": "2.0", "id": req_id, "result": {"stats": pad.stats()}}
+            except Exception as exc:
+                payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": str(exc)}}
+            self._write_frame(stream, Frame(frame_type=FrameType.RESPONSE, request_id=req_id, payload=payload))
+
         else:
             err_frame = Frame(
                 frame_type=FrameType.RESPONSE,

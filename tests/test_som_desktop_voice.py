@@ -124,3 +124,58 @@ async def test_som_grounding_ocr_boxes_visual_diff_and_pre_approval_resolution(t
 
     expl = explain_permission_sync("uia_click_mark", seen_approval_args, PermissionTier.TIER_3_HIGH_IMPACT)
     assert "mark_id=2" in expl.explanation
+
+
+@pytest.mark.asyncio
+async def test_voice_stop_guard_command_router_ptt_flush_and_spoken_confirm() -> None:
+    from caelus.speech.audio_capture import PushToTalkCapture
+    from caelus.speech.voice_commands import VoiceCommandRouter, VoiceStopGuard, spoken_confirm_action
+
+    # Exact/anchored stop phrases match; normal commands with 'stop' do NOT false-positive
+    assert VoiceStopGuard.is_stop_phrase("stop caelus") is True
+    assert VoiceStopGuard.is_stop_phrase("Cancel action!") is True
+    assert VoiceStopGuard.is_stop_phrase("abort") is True
+    assert VoiceStopGuard.is_stop_phrase("stop docker container") is False
+    assert VoiceStopGuard.is_stop_phrase("can you stop by the store") is False
+
+    class _MockVP:
+        interrupted = False
+        def interrupt(self):
+            self.interrupted = True
+
+    vp = _MockVP()
+    assert VoiceStopGuard.trigger_abort(voice_pipeline=vp) is True
+    assert vp.interrupted is True
+
+    # Fast-path OS command router
+    assert VoiceCommandRouter.match("open notepad") == ("focus_application", {"app_name": "notepad"})
+    assert VoiceCommandRouter.match("scroll down") == ("uia_scroll", {"x": 500, "y": 500, "direction": "down", "clicks": 3})
+    assert VoiceCommandRouter.match("look at my screen") == ("screen_som_annotate", {"monitor_index": 0, "max_marks": 30})
+    assert VoiceCommandRouter.match("tell me a joke") is None
+
+    class _MockFW:
+        calls: list[tuple[str, dict]] = []
+        async def execute_tool(self, tool_name: str, arguments: dict, session_id: str = "", role_id: str | None = None):
+            self.calls.append((tool_name, arguments))
+            return {"ok": True}
+
+    fw = _MockFW()
+    routed = await VoiceCommandRouter.try_execute("read my clipboard", firewall=fw, session_id="voice-1")
+    assert routed is not None and routed["tool_name"] == "clipboard_read"
+    assert fw.calls == [("clipboard_read", {"max_chars": 2000})]
+
+    # PushToTalkCapture.stop_and_flush returns buffered bytes
+    cap = PushToTalkCapture()
+    cap._chunks.append(b"pcm-audio-chunk")
+    assert cap.stop_and_flush() == b"pcm-audio-chunk"
+
+    # spoken_confirm_action pauses mic during TTS playback
+    events: list[str] = []
+    ok = await spoken_confirm_action(
+        "Click submit button?",
+        speak_fn=lambda _t: events.append("speak"),
+        listen_fn=lambda: (events.append("listen"), "yes confirm")[1],
+        pause_mic_fn=lambda paused: events.append(f"mic:{paused}"),
+    )
+    assert ok is True
+    assert events == ["mic:True", "speak", "mic:False", "listen"]

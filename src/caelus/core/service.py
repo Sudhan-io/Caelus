@@ -303,6 +303,7 @@ class CaelusCoreService:
         self.event_bus = EventBus()
         self.proactive_engine: Optional[Any] = None
         self.mcp_host: Optional[Any] = None
+        self.telegram_bridge: Optional[Any] = None
         self.recovered_plans: List[Any] = []
         self._active_plan_tasks: Dict[str, asyncio.Task[Any]] = {}
         self.telemetry = LatencyTelemetry()
@@ -1156,6 +1157,12 @@ class CaelusCoreService:
             user_name=getattr(self.cfg, "user_name", "") or "",
         )
 
+        msg_cfg = getattr(self.cfg, "messaging", None)
+        if msg_cfg is not None and getattr(msg_cfg, "telegram_enabled", False) and not self.safe_mode:
+            from caelus.core.messaging_bridge import TelegramBridge
+            self.telegram_bridge = TelegramBridge(self, msg_cfg)
+            self.telegram_bridge.start()
+
         # 7. Wire MCP Host Manager & auto-connect enabled servers in Profile A
         if self.firewall is not None and not self.safe_mode:
             try:
@@ -1225,6 +1232,13 @@ class CaelusCoreService:
                 await self.consolidator.stop()
             except Exception as exc:
                 logger.debug("autoDream stop error: %s", exc)
+
+        if self.telegram_bridge is not None:
+            try:
+                await self.telegram_bridge.stop()
+            except Exception as exc:
+                logger.debug("TelegramBridge stop error: %s", exc)
+            self.telegram_bridge = None
 
         if self.proactive_engine is not None:
             try:
@@ -2310,14 +2324,45 @@ class CaelusCoreService:
         }
 
     async def _run_ptt_capture(self, session_id: str) -> None:
-        """Background PTT capture: listens, transcribes, and runs a chat turn if speech was captured."""
+        """Background PTT capture: listens, transcribes, routes stop/command/chat turn, and speaks reply."""
+        from caelus.speech.voice_commands import VoiceCommandRouter, VoiceStopGuard
+
         vp = self._ensure_voice_pipeline()
         try:
             transcript = await vp.listen_and_transcribe(timeout_sec=10.0)
             clean = (transcript or "").strip()
-            if clean:
-                self._emit_event("voice_transcript", {"transcript": clean, "session_id": session_id})
-                await self.execute_turn(session_id=session_id, prompt=clean)
+            if not clean:
+                return
+            self._emit_event("voice_transcript", {"transcript": clean, "session_id": session_id})
+
+            if VoiceStopGuard.is_stop_phrase(clean):
+                VoiceStopGuard.trigger_abort(self.user_sid, vp)
+                self._emit_event("voice_state", {"state": "aborted", "session_id": session_id})
+                return
+
+            if self.firewall is not None:
+                routed = await VoiceCommandRouter.try_execute(
+                    clean,
+                    firewall=self.firewall,
+                    session_id=session_id,
+                    role_id=self.active_role_id,
+                )
+                if routed is not None:
+                    spoken_ack = f"Executed {routed['tool_name']}."
+                    if hasattr(vp, "speak"):
+                        await vp.speak(spoken_ack)
+                    return
+
+            reply_parts: List[str] = []
+            async for evt in self.dispatch_turn(session_id=session_id, prompt=clean):
+                chunk = getattr(evt, "text", None) or getattr(evt, "delta", None) or ""
+                if chunk:
+                    reply_parts.append(str(chunk))
+                elif getattr(evt, "final_text", None):
+                    reply_parts = [str(evt.final_text)]
+            reply_text = "".join(reply_parts).strip()
+            if reply_text and hasattr(vp, "speak"):
+                await vp.speak(reply_text[:600])
         except asyncio.CancelledError:
             pass
         except Exception as exc:
@@ -2325,6 +2370,62 @@ class CaelusCoreService:
         finally:
             self._ptt_active = False
             self._emit_event("voice_state", {"state": "idle", "session_id": session_id})
+
+    async def capture_screen_context(self, monitor_index: int = 0) -> Dict[str, Any]:
+        """Captures non-CAELUS screen context (UIA + OCR + SoM PNG data URL) for 'Look at My Screen'."""
+        if self.quarantine_mode:
+            raise PermissionDeniedError("Screen context capture is disabled while Core Quarantine Mode is active.")
+        import base64
+        import tempfile
+        from caelus.tools.ocr import WindowsOcrEngine
+        from caelus.tools.som_grounding import SomGroundingEngine
+        from caelus.tools.uia import uia_inspect_window
+        from caelus.tools.vision_capture import capture_screen
+
+        def _capture() -> Dict[str, Any]:
+            cap = capture_screen(int(monitor_index))
+            b64 = cap.get("image_base64") or ""
+            png_bytes = base64.b64decode(b64)
+            uia_res = uia_inspect_window(max_elements=25)
+            uia_els = uia_res.get("elements") or []
+            ocr = WindowsOcrEngine()
+            ocr_boxes: List[Dict[str, Any]] = []
+            with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tf:
+                tf.write(png_bytes)
+                tmp_path = Path(tf.name)
+            try:
+                ocr_boxes = ocr.extract_boxes_from_image(tmp_path)
+            finally:
+                try:
+                    tmp_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            som_engine = (
+                self.firewall.executor.get_som_engine()
+                if (self.firewall is not None and hasattr(self.firewall, "executor"))
+                else SomGroundingEngine()
+            )
+            transform = cap.get("transform") or {}
+            som = som_engine.annotate(
+                png_bytes,
+                uia_elements=uia_els,
+                ocr_boxes=ocr_boxes,
+                max_marks=30,
+                origin_x=int(transform.get("origin_x", 0)),
+                origin_y=int(transform.get("origin_y", 0)),
+            )
+            win_title = str(uia_res.get("window_title") or "Active Screen")
+            summary = f"Window: {win_title} ({len(som.marks)} SoM marks, {len(ocr_boxes)} OCR lines)"
+            return {
+                "window_title": win_title,
+                "summary": summary,
+                "image_data_url": som.image_data_url,
+                "marks": {str(k): v for k, v in som.marks.items()},
+                "width": som.width,
+                "height": som.height,
+            }
+
+        return await asyncio.to_thread(_capture)
 
     async def voice_ptt_start(self, session_id: str = "voice-ptt") -> Dict[str, Any]:
         """Begins a Push-to-Talk voice capture / turn."""

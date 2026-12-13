@@ -184,6 +184,10 @@ class PushToTalkCapture(AudioCapture):
         """Alias for stop_recording."""
         return self.stop_recording()
 
+    def stop_and_flush(self) -> bytes:
+        """Stops capture on PTT key-up and returns all buffered PCM audio for transcription."""
+        return self.stop_recording()
+
     def cancel(self) -> None:
         """Aborts recording, closes microphone stream, and purges all audio buffers."""
         with self._lock:
