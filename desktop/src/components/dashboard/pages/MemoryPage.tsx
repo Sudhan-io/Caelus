@@ -23,6 +23,14 @@ interface KgEdge {
   relation?: string;
 }
 
+interface ProceduralSkillItem {
+  id: string;
+  trigger_pattern: string;
+  steps: Array<{ title?: string; tool_name?: string }>;
+  success_count: number;
+  verified: boolean;
+}
+
 interface MemoryPageProps {
   daemonConnected: boolean;
 }
@@ -34,6 +42,7 @@ export const MemoryPage: React.FC<MemoryPageProps> = ({ daemonConnected }) => {
   const [kgNodes, setKgNodes] = useState<KgNode[]>([]);
   const [kgEdges, setKgEdges] = useState<KgEdge[]>([]);
   const [kgEvidence, setKgEvidence] = useState<string[]>([]);
+  const [skills, setSkills] = useState<ProceduralSkillItem[]>([]);
   const [busy, setBusy] = useState(false);
   const [statusMsg, setStatusMsg] = useState("");
 
@@ -71,8 +80,33 @@ export const MemoryPage: React.FC<MemoryPageProps> = ({ daemonConnected }) => {
     if (daemonConnected) {
       void searchMemories("");
       void loadSubgraph();
+      void loadSkills();
     }
   }, [daemonConnected]);
+
+  const loadSkills = async () => {
+    if (!daemonConnected) return;
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      const res = await invoke<{ skills?: ProceduralSkillItem[] }>("list_procedural_skills", { limit: 30 });
+      setSkills(res.skills || []);
+    } catch {}
+  };
+
+  const handleReplaySkill = async (skillId: string) => {
+    if (!daemonConnected) return;
+    setBusy(true);
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      const res = await invoke<{ replayed_steps?: number }>("replay_procedural_skill", { skillId });
+      setStatusMsg(`Replayed procedural skill ${skillId} (${res.replayed_steps ?? 0} step(s)) via ExecutionFirewall.`);
+      await loadSkills();
+    } catch (e) {
+      setStatusMsg(`Skill replay blocked/failed: ${String(e)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const handleGraphSearch = async () => {
     if (!daemonConnected || !kgQuery.trim()) return;
@@ -265,6 +299,50 @@ export const MemoryPage: React.FC<MemoryPageProps> = ({ daemonConnected }) => {
               </div>
             ))}
           </div>
+        </div>
+      </div>
+
+      <div className="glass-card" style={{ padding: "16px", marginTop: "16px" }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "10px" }}>
+          <h3 style={{ margin: 0, fontSize: "0.95rem" }}>Induced Procedural Skills ({skills.length})</h3>
+          <button className="btn-secondary" onClick={() => void loadSkills()} disabled={!daemonConnected || busy}>
+            <IconRefresh size={13} /> Refresh
+          </button>
+        </div>
+        <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+          {skills.length === 0 ? (
+            <div style={{ fontSize: "0.83rem", opacity: 0.7 }}>
+              No induced procedural skills yet. Successful multi-step task plans are automatically captured here.
+            </div>
+          ) : (
+            skills.map((sk) => (
+              <div
+                key={sk.id}
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  padding: "8px 12px",
+                  borderRadius: "8px",
+                  border: "1px solid rgba(255,255,255,0.08)",
+                }}
+              >
+                <div>
+                  <div style={{ fontSize: "0.86rem", fontWeight: 500 }}>{sk.trigger_pattern}</div>
+                  <div style={{ fontSize: "0.75rem", opacity: 0.7 }}>
+                    {sk.steps.length} step(s) · {sk.success_count} run(s) · {sk.verified ? "Verified" : "Unverified"}
+                  </div>
+                </div>
+                <button
+                  className="btn-secondary"
+                  onClick={() => void handleReplaySkill(sk.id)}
+                  disabled={!daemonConnected || busy}
+                >
+                  Replay (Firewall-Gated)
+                </button>
+              </div>
+            ))
+          )}
         </div>
       </div>
     </div>

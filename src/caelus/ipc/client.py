@@ -524,3 +524,10 @@ class NamedPipeClient:
 
     def query_knowledge_graph(self, query: str, max_hops: int = 2, limit: int = 12) -> Dict[str, Any]:
         return self.call("caelus.query_knowledge_graph", {"query": query, "max_hops": max_hops, "limit": limit})
+
+    def list_procedural_skills(self, limit: int = 50) -> List[Dict[str, Any]]:
+        res = self.call("caelus.list_procedural_skills", {"limit": int(limit)})
+        return list(res.get("skills") or [])
+
+    def replay_procedural_skill(self, skill_id: str, session_id: str = "procedural-ui") -> Dict[str, Any]:
+        return self.call("caelus.replay_procedural_skill", {"skill_id": skill_id, "session_id": session_id})

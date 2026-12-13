@@ -815,6 +815,38 @@ async fn query_knowledge_graph(
 }
 
 #[tauri::command]
+async fn list_procedural_skills(
+    state: State<'_, AppState>,
+    limit: Option<i64>,
+) -> Result<serde_json::Value, String> {
+    call_daemon_rpc(
+        &state,
+        "caelus.list_procedural_skills",
+        serde_json::json!({ "limit": limit.unwrap_or(50) }),
+        10,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn replay_procedural_skill(
+    state: State<'_, AppState>,
+    skill_id: String,
+    session_id: Option<String>,
+) -> Result<serde_json::Value, String> {
+    call_daemon_rpc(
+        &state,
+        "caelus.replay_procedural_skill",
+        serde_json::json!({
+            "skill_id": skill_id,
+            "session_id": session_id.unwrap_or_else(|| "procedural-ui".to_string())
+        }),
+        60,
+    )
+    .await
+}
+
+#[tauri::command]
 async fn preview_obsidian_vault(path: String) -> Result<serde_json::Value, String> {
     let trimmed = path.trim().to_string();
     if trimmed.is_empty() {
@@ -2259,6 +2291,8 @@ pub fn run() {
             connect_mcp_server,
             disconnect_mcp_server,
             query_knowledge_graph,
+            list_procedural_skills,
+            replay_procedural_skill,
             list_task_plans,
             create_task_plan,
             execute_task_plan,

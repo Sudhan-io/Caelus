@@ -294,6 +294,7 @@ class CaelusCoreService:
         self.orchestrator: Optional[AgentOrchestrator] = None
         self.consolidator: Optional[AutoDreamConsolidator] = None
         self.memory_extractor: Optional[Any] = None
+        self.procedural_store: Optional[Any] = None
         self.task_storage: Optional[Any] = None
         from caelus.core.event_bus import EventBus
         self.event_bus = EventBus()
@@ -1112,6 +1113,8 @@ class CaelusCoreService:
 
         if self.memory_store is not None:
             from caelus.memory.extractor import MemoryExtractor
+            from caelus.memory.procedural import ProceduralSkillStore
+            self.procedural_store = ProceduralSkillStore(self.memory_store)
             self.memory_extractor = MemoryExtractor(
                 store=self.memory_store,
                 embedding_engine=self.embedding_engine,
@@ -2428,9 +2431,43 @@ class CaelusCoreService:
     async def query_knowledge_graph(self, query: str, max_hops: int = 2, limit: int = 12) -> Dict[str, Any]:
         if self.graph_rag is None:
             return {"query": query, "entities": [], "edges": [], "evidence": [], "summary": ""}
-        res = await self.graph_rag.retrieve(query, max_hops=max_hops, limit=limit)
+        res = await self.graph_rag.retrieve_with_graph(query, limit=limit, graph_depth=max_hops)
         if hasattr(res, "to_dict"):
             return res.to_dict()
         if isinstance(res, dict):
             return res
-        return {"query": query, "result": str(res)}
+        edges = list(getattr(res, "graph_edges", []) or [])
+        memories = list(getattr(res, "memories", []) or [])
+        evidence = [getattr(m, "content", str(m)) for m in memories]
+        return {
+            "query": query,
+            "entities": [{"id": e.get("source_id", "")} for e in edges if isinstance(e, dict)],
+            "edges": [
+                {
+                    "source": e.get("source_id"),
+                    "target": e.get("target_id"),
+                    "relation": e.get("relation"),
+                }
+                for e in edges
+                if isinstance(e, dict)
+            ],
+            "evidence": evidence,
+            "summary": getattr(res, "grounded_context", "") or "",
+        }
+
+    def list_procedural_skills(self, limit: int = 50) -> List[Dict[str, Any]]:
+        if self.procedural_store is None:
+            return []
+        return [s.to_dict() for s in self.procedural_store.list_skills(limit=limit)]
+
+    async def replay_procedural_skill(self, skill_id: str, session_id: str = "procedural-ui") -> Dict[str, Any]:
+        if self.quarantine_mode:
+            raise PermissionDeniedError("Cannot replay procedural skills while Core Quarantine Mode is active.")
+        if self.procedural_store is None or self.firewall is None:
+            raise CaelusError("ProceduralSkillStore or ExecutionFirewall unavailable.")
+        steps_out = await self.procedural_store.replay_skill(
+            skill_id,
+            firewall=self.firewall,
+            session_id=session_id,
+        )
+        return {"skill_id": skill_id, "replayed_steps": len(steps_out), "results": steps_out}

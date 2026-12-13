@@ -1541,6 +1541,34 @@ class NamedPipeServer:
 
             threading.Thread(target=_run_kg, daemon=True).start()
 
+        elif method == "caelus.list_procedural_skills":
+            try:
+                lim = int(params.get("limit", 50)) if isinstance(params, dict) else 50
+                skills = self.core_service.list_procedural_skills(limit=lim)
+                payload = {"jsonrpc": "2.0", "id": req_id, "result": {"skills": skills}}
+            except Exception as exc:
+                payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": str(exc)}}
+            self._write_frame(stream, Frame(frame_type=FrameType.RESPONSE, request_id=req_id, payload=payload))
+
+        elif method == "caelus.replay_procedural_skill":
+            def _run_replay():
+                try:
+                    loop = self._ensure_loop()
+                    p = params if isinstance(params, dict) else {}
+                    res = asyncio.run_coroutine_threadsafe(
+                        self.core_service.replay_procedural_skill(
+                            str(p.get("skill_id") or ""),
+                            session_id=str(p.get("session_id") or "procedural-ui"),
+                        ),
+                        loop,
+                    ).result(timeout=60.0)
+                    resp_payload = {"jsonrpc": "2.0", "id": req_id, "result": res}
+                except Exception as exc:
+                    resp_payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": str(exc)}}
+                self._write_frame(stream, Frame(frame_type=FrameType.RESPONSE, request_id=req_id, payload=resp_payload))
+
+            threading.Thread(target=_run_replay, daemon=True).start()
+
         else:
             err_frame = Frame(
                 frame_type=FrameType.RESPONSE,
