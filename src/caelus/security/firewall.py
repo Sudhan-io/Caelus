@@ -208,6 +208,12 @@ TIER_1_TOOLS: Set[str] = {
     "uia_inspect_window",
     "clipboard_read",
     "screen_som_annotate",
+    "find_symbols",
+    "get_file_outline",
+    "browser_inspect",
+    "browser_extract",
+    "browser_close",
+    "ocr_screen_region",
 }
 
 TIER_2_TOOLS: Set[str] = {
@@ -219,6 +225,10 @@ TIER_2_TOOLS: Set[str] = {
     "screen_capture",
     "http_fetch",
     "clipboard_write",
+    "apply_multi_file_patch",
+    "browser_navigate",
+    "browser_click",
+    "browser_type",
 }
 
 TIER_3_TOOLS: Set[str] = {
@@ -231,6 +241,7 @@ TIER_3_TOOLS: Set[str] = {
     "uia_drag",
     "uia_hotkey",
     "uia_click_mark",
+    "run_build_tests",
 }
 
 
@@ -821,6 +832,16 @@ class PolicyAuthorizer:
                     str(arguments.get("url") or "")
                 )
 
+        # Resolve SoM mark_id -> (x, y) before approval prompting (handles both direct and call_deferred_tool unwrapped calls)
+        if (
+            tool_name == "uia_click_mark"
+            and "mark_id" in arguments
+            and ("x" not in arguments or "y" not in arguments)
+            and self._firewall is not None
+        ):
+            mark = self._firewall.executor.get_som_engine().resolve_mark(int(arguments["mark_id"]))
+            arguments = {**arguments, "x": mark["x"], "y": mark["y"]}
+
         # 4. Tiered Approval Engine
         approval_id: Optional[str] = None
         decision = "ALLOW"
@@ -1024,7 +1045,13 @@ class ToolExecutor:
     def register_custom_executor(self, tool_name: str, fn: Callable[[Dict[str, Any]], Any]) -> None:
         self.custom_executors[tool_name] = fn
 
-    async def execute(self, tool_name: str, arguments: Dict[str, Any]) -> Any:
+    async def execute(
+        self,
+        tool_name: str,
+        arguments: Dict[str, Any],
+        session_id: str = "default",
+        role_id: Optional[str] = None,
+    ) -> Any:
         if tool_name in self.custom_executors:
             res = self.custom_executors[tool_name](arguments)
             if hasattr(res, "__await__"):
@@ -1081,15 +1108,51 @@ class ToolExecutor:
         if tool_name == "call_deferred_tool":
             raise PermissionDeniedError("Direct execution of 'call_deferred_tool' without unwrapping is prohibited.")
 
+        def _is_quarantined() -> bool:
+            fw = getattr(self, "_firewall", None)
+            return bool(
+                getattr(self, "quarantine_mode", False)
+                or (fw is not None and getattr(fw, "quarantine_mode", False))
+                or (callable(getattr(self, "quarantine_check", None)) and self.quarantine_check())
+                or (fw is not None and callable(getattr(fw, "quarantine_check", None)) and fw.quarantine_check())
+            )
+
         if tool_name == "tool_search":
             q = str(arguments.get("query", "")).strip().lower()
+            tokens = [tok for tok in q.split() if tok]
             limit = max(1, min(int(arguments.get("limit", 10)), 50))
             reg = getattr(self._firewall, "registry", None) if self._firewall is not None else ToolRegistry.create_default()
+            authorizer = getattr(self._firewall, "authorizer", None) if self._firewall is not None else None
+            q_active = _is_quarantined()
+            quarantine_blocked = {
+                "search_local_history",
+                "search_obsidian_vault",
+                "query_knowledge_graph",
+                "write_obsidian_note",
+                "http_fetch",
+                "browser_navigate",
+                "browser_inspect",
+                "browser_extract",
+                "browser_click",
+                "browser_type",
+            }
             matches = []
             for cap in reg.list_all():
                 if cap.is_prohibited or cap.tier.canonical() == PermissionTier.PROHIBITED:
                     continue
-                if q in cap.name.lower() or q in cap.description.lower():
+                if q_active and cap.name in quarantine_blocked:
+                    continue
+                if authorizer is not None:
+                    ok, _ = authorizer.check_role_policy(
+                        tool_name=cap.name,
+                        session_id=session_id or "default",
+                        role_id=role_id,
+                        capability_tier=cap.tier,
+                    )
+                    if not ok:
+                        continue
+                haystack = f"{cap.name} {cap.description}".lower()
+                if not tokens or all(tok in haystack for tok in tokens):
                     matches.append({
                         "name": cap.name,
                         "tier": cap.tier.value,
@@ -1114,15 +1177,6 @@ class ToolExecutor:
                 "cpu_percent": psutil.cpu_percent(),
                 "ram_percent": psutil.virtual_memory().percent,
             }
-
-        def _is_quarantined() -> bool:
-            fw = getattr(self, "_firewall", None)
-            return bool(
-                getattr(self, "quarantine_mode", False)
-                or (fw is not None and getattr(fw, "quarantine_mode", False))
-                or (callable(getattr(self, "quarantine_check", None)) and self.quarantine_check())
-                or (fw is not None and callable(getattr(fw, "quarantine_check", None)) and fw.quarantine_check())
-            )
 
         if tool_name == "search_local_history":
             if _is_quarantined():
@@ -1791,7 +1845,7 @@ class ExecutionFirewall:
         include_deferred: bool = False,
     ):
         """Returns authorized ToolDefinitions filtered by deferred status, quarantine mode, and active SpecialistRole RBAC."""
-        defs = self.registry.get_tool_definitions()
+        defs = self.registry.get_tool_definitions(include_deferred=include_deferred)
         if not include_deferred:
             defs = [
                 d
@@ -1959,7 +2013,15 @@ class ExecutionFirewall:
                 except (PathSecurityViolationError, ValueError) as exc:
                     raise PermissionDeniedError(f"Batch patch pre-write verification failed: {exc}") from exc
 
-            result = await self._dispatch_tool_execution(tool_name, arguments)
+            if tool_name == "tool_search":
+                result = await self.executor.execute(
+                    tool_name,
+                    arguments,
+                    session_id=session_id,
+                    role_id=role_id,
+                )
+            else:
+                result = await self._dispatch_tool_execution(tool_name, arguments)
         except Exception as exc:
             outcome = "FAILURE"
             error_msg = str(exc)

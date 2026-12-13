@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import logging
 import secrets
+import time
 from typing import Any, Callable, Dict, Optional, Set
 
 import httpx
@@ -49,6 +50,8 @@ class TelegramBridge:
         self._dispatch_sem: asyncio.Semaphore = asyncio.Semaphore(8)
         self._running: bool = False
         self._offset: int = 0
+        self._client: Optional[httpx.AsyncClient] = None
+        self._base_url: str = ""
 
     def get_allowed_ids(self) -> Set[int]:
         ids: Set[int] = set()
@@ -109,6 +112,99 @@ class TelegramBridge:
         )
         return True
 
+    async def request_approval(self, req: ApprovalRequest) -> ApprovalResponse:
+        """Sends an inline Approve/Deny prompt to the Telegram chat and awaits the signed callback."""
+        raw_sid = getattr(req, "session_id", None)
+        if not raw_sid and hasattr(self.core_service, "get_current_turn_session_id"):
+            raw_sid = self.core_service.get_current_turn_session_id()
+        session_id = str(raw_sid or "")
+        if not session_id.startswith("telegram:"):
+            return ApprovalResponse(
+                request_id=req.request_id,
+                approved=False,
+                double_confirmed=False,
+                reason="Invalid Telegram session for approval.",
+            )
+        try:
+            chat_id = int(session_id.split(":", 1)[1])
+        except (ValueError, IndexError):
+            return ApprovalResponse(
+                request_id=req.request_id,
+                approved=False,
+                double_confirmed=False,
+                reason="Invalid Telegram chat_id for approval.",
+            )
+        if chat_id not in self.get_allowed_ids():
+            return ApprovalResponse(
+                request_id=req.request_id,
+                approved=False,
+                double_confirmed=False,
+                reason="Unauthorized Telegram chat_id for approval.",
+            )
+
+        loop = asyncio.get_running_loop()
+        fut: asyncio.Future[ApprovalResponse] = loop.create_future()
+        self._pending_approvals[req.request_id] = fut
+        self._pending_meta[req.request_id] = {
+            "requires_double_confirmation": bool(getattr(req, "requires_double_confirmation", False)),
+        }
+
+        safe_tool = scrub_secrets_from_string(str(req.tool_name or "tool"))
+        safe_reason = scrub_secrets_from_string(str(req.reason or "Interactive approval required."))
+        text = f"Approval required for `{safe_tool}`:\n{safe_reason}"[:3800]
+        reply_markup = {
+            "inline_keyboard": [
+                [
+                    {"text": "Approve", "callback_data": self.sign_callback("approve", req.request_id)},
+                    {"text": "Deny", "callback_data": self.sign_callback("deny", req.request_id)},
+                ]
+            ]
+        }
+        payload = {
+            "chat_id": chat_id,
+            "text": text,
+            "reply_markup": reply_markup,
+        }
+
+        try:
+            if self._client is not None and self._base_url:
+                await self._client.post(f"{self._base_url}/sendMessage", json=payload)
+            else:
+                token = self._token_loader()
+                if not token:
+                    return ApprovalResponse(
+                        request_id=req.request_id,
+                        approved=False,
+                        double_confirmed=False,
+                        reason="Telegram bot token unavailable.",
+                    )
+                async with httpx.AsyncClient(timeout=15.0) as client:
+                    await client.post(f"https://api.telegram.org/bot{token}/sendMessage", json=payload)
+
+            expires_at = float(getattr(req, "expires_at", 0.0) or 0.0)
+            timeout_sec = max(5.0, (expires_at - time.time()) if expires_at > 0.0 else 60.0)
+            return await asyncio.wait_for(fut, timeout=timeout_sec)
+        except asyncio.TimeoutError:
+            return ApprovalResponse(
+                request_id=req.request_id,
+                approved=False,
+                double_confirmed=False,
+                reason="Telegram approval timed out.",
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.debug("TelegramBridge request_approval error: %s", scrub_secrets_from_string(str(exc)))
+            return ApprovalResponse(
+                request_id=req.request_id,
+                approved=False,
+                double_confirmed=False,
+                reason="Failed to deliver Telegram approval prompt.",
+            )
+        finally:
+            self._pending_approvals.pop(req.request_id, None)
+            self._pending_meta.pop(req.request_id, None)
+
     async def handle_update(self, update: Dict[str, Any], *, client: Optional[httpx.AsyncClient] = None, base_url: str = "") -> Optional[str]:
         """Processes a single Telegram update (message or callback_query) with fail-closed checks."""
         if "callback_query" in update:
@@ -132,18 +228,35 @@ class TelegramBridge:
 
         session_id = f"telegram:{chat_id}"
         reply_parts: list[str] = []
+        error_msg: Optional[str] = None
+        cancelled_msg: Optional[str] = None
         async for evt in self.core_service.dispatch_turn(
             prompt=text,
             session_id=session_id,
             role_id="companion",
         ):
+            evt_type = type(evt).__name__
             chunk = getattr(evt, "text", None) or getattr(evt, "delta", None) or ""
             if chunk:
                 reply_parts.append(str(chunk))
             elif getattr(evt, "final_text", None):
                 reply_parts = [str(evt.final_text)]
+            elif evt_type == "TurnError" or hasattr(evt, "error"):
+                err_txt = str(getattr(evt, "error", "") or "Unknown error").strip()
+                error_msg = f"Error: {err_txt}"
+            elif evt_type == "TurnCancelled" or (hasattr(evt, "reason") and not chunk and not getattr(evt, "final_text", None)):
+                reason_txt = str(getattr(evt, "reason", "") or "cancelled").strip()
+                cancelled_msg = f"Cancelled: {reason_txt}"
 
-        reply = scrub_secrets_from_string("".join(reply_parts).strip() or "(Done)")[:3800]
+        raw_reply = "".join(reply_parts).strip()
+        if not raw_reply:
+            if error_msg:
+                raw_reply = error_msg
+            elif cancelled_msg:
+                raw_reply = cancelled_msg
+            else:
+                raw_reply = "(Done)"
+        reply = scrub_secrets_from_string(raw_reply)[:3800]
         if client and base_url:
             await client.post(f"{base_url}/sendMessage", json={"chat_id": chat_id, "text": reply})
         return reply
@@ -151,40 +264,46 @@ class TelegramBridge:
     async def _poll_loop(self, token: str) -> None:
         base_url = f"https://api.telegram.org/bot{token}"
         async with httpx.AsyncClient(timeout=35.0) as client:
-            while self._running:
-                try:
-                    resp = await client.get(
-                        f"{base_url}/getUpdates",
-                        params={"offset": self._offset, "timeout": 25},
-                    )
-                    data = resp.json() if resp.status_code == 200 else {}
-                    for upd in data.get("result") or []:
-                        upd_id = int(upd.get("update_id", 0))
-                        self._offset = max(self._offset, upd_id + 1)
+            self._client = client
+            self._base_url = base_url
+            try:
+                while self._running:
+                    try:
+                        resp = await client.get(
+                            f"{base_url}/getUpdates",
+                            params={"offset": self._offset, "timeout": 25},
+                        )
+                        data = resp.json() if resp.status_code == 200 else {}
+                        for upd in data.get("result") or []:
+                            upd_id = int(upd.get("update_id", 0))
+                            self._offset = max(self._offset, upd_id + 1)
 
-                        async def _run_update(update: Dict[str, Any]) -> None:
-                            try:
-                                if "callback_query" in update:
-                                    await self.handle_update(update, client=client, base_url=base_url)
-                                else:
-                                    async with self._dispatch_sem:
+                            async def _run_update(update: Dict[str, Any]) -> None:
+                                try:
+                                    if "callback_query" in update:
                                         await self.handle_update(update, client=client, base_url=base_url)
-                            except asyncio.CancelledError:
-                                raise
-                            except Exception as exc:
-                                logger.debug(
-                                    "TelegramBridge update error: %s",
-                                    scrub_secrets_from_string(str(exc)),
-                                )
+                                    else:
+                                        async with self._dispatch_sem:
+                                            await self.handle_update(update, client=client, base_url=base_url)
+                                except asyncio.CancelledError:
+                                    raise
+                                except Exception as exc:
+                                    logger.debug(
+                                        "TelegramBridge update error: %s",
+                                        scrub_secrets_from_string(str(exc)),
+                                    )
 
-                        task = asyncio.create_task(_run_update(upd))
-                        self._dispatch_tasks.add(task)
-                        task.add_done_callback(self._dispatch_tasks.discard)
-                except asyncio.CancelledError:
-                    break
-                except Exception as exc:
-                    logger.debug("TelegramBridge poll error: %s", scrub_secrets_from_string(str(exc)))
-                    await asyncio.sleep(3.0)
+                            task = asyncio.create_task(_run_update(upd))
+                            self._dispatch_tasks.add(task)
+                            task.add_done_callback(self._dispatch_tasks.discard)
+                    except asyncio.CancelledError:
+                        break
+                    except Exception as exc:
+                        logger.debug("TelegramBridge poll error: %s", scrub_secrets_from_string(str(exc)))
+                        await asyncio.sleep(3.0)
+            finally:
+                self._client = None
+                self._base_url = ""
 
     def start(self) -> bool:
         if not getattr(self.config, "telegram_enabled", False):

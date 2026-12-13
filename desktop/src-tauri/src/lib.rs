@@ -387,6 +387,7 @@ async fn send_prompt(
     role_id: Option<String>,
     session_id: Option<String>,
     ephemeral: Option<bool>,
+    image_data_url: Option<String>,
 ) -> Result<String, String> {
     let client = Arc::clone(&state.client);
     let sid = session_id.unwrap_or_else(|| "desktop-client".to_string());
@@ -401,12 +402,13 @@ async fn send_prompt(
             sessions: sessions_arc,
             session_id: sid.clone(),
         };
-        client.dispatch_turn_with_events_and_role(
+        client.dispatch_turn_with_events_full(
             &prompt,
             companion_id.as_deref(),
             role_id.as_deref(),
             Some(&sid),
             is_ephemeral,
+            image_data_url.as_deref(),
             move |ev_json| {
                 let ev_type = ev_json.get("event").and_then(|v| v.as_str()).unwrap_or("");
                 if ev_type == "token" {
@@ -2232,7 +2234,7 @@ pub fn run() {
                                 let _ = app_handle_push.run_on_main_thread(move || {
                                     let _ = open_or_focus_main_dashboard(&app_ui);
                                     let tname = json_ui.get("tool_name").and_then(|v| v.as_str()).unwrap_or("");
-                                    if tname == "uia_click_element" || tname == "uia_type_field" {
+                                    if matches!(tname, "uia_click_element" | "uia_type_field" | "uia_click_mark") {
                                         if let Some(args) = json_ui.get("arguments") {
                                             if let (Some(x), Some(y)) = (
                                                 args.get("x").and_then(|v| v.as_i64()),

@@ -496,7 +496,10 @@ mod win32_pipe {
                         break;
                     }
                     last_err = GetLastError();
-                    if last_err == super::win32_identity::ERROR_PIPE_BUSY && attempt < 19 {
+                    if (last_err == super::win32_identity::ERROR_PIPE_BUSY
+                        || last_err == super::win32_identity::ERROR_FILE_NOT_FOUND)
+                        && attempt < 19
+                    {
                         let waited = super::win32_identity::WaitNamedPipeW(wide.as_ptr(), 150);
                         if waited == 0 {
                             std::thread::sleep(std::time::Duration::from_millis(25));
@@ -939,6 +942,21 @@ impl CaelusIpcClient {
         self.call_rpc_with_timeouts(method, params, connect_timeout, Duration::from_secs(10))
     }
 
+    fn format_error_payload(prefix: &str, payload: &[u8]) -> String {
+        if let Ok(err_json) = serde_json::from_slice::<serde_json::Value>(payload) {
+            let msg = err_json.get("message").and_then(|m| m.as_str());
+            let err = err_json.get("error").map(|e| e.to_string());
+            match (err, msg) {
+                (Some(e), Some(m)) => format!("{} ({}): {}", prefix, e, m),
+                (_, Some(m)) => format!("{}: {}", prefix, m),
+                (Some(e), None) => format!("{}: {}", prefix, e),
+                (None, None) => format!("{}: {}", prefix, String::from_utf8_lossy(payload)),
+            }
+        } else {
+            format!("{}: {}", prefix, String::from_utf8_lossy(payload))
+        }
+    }
+
     pub fn call_rpc_with_timeouts(
         &self,
         method: &str,
@@ -999,10 +1017,14 @@ impl CaelusIpcClient {
                 self.pending_rpc.lock().unwrap().remove(&req_id);
                 format!("Failed waiting for RPC response {}: {}", req_id, e)
             })?;
-            if frame.frame_type == FrameType::Heartbeat {
-                continue;
+            match frame.frame_type {
+                FrameType::Heartbeat => continue,
+                FrameType::Error => {
+                    self.pending_rpc.lock().unwrap().remove(&req_id);
+                    return Err(Self::format_error_payload("RPC Error", &frame.payload));
+                }
+                _ => break frame,
             }
-            break frame;
         };
         self.pending_rpc.lock().unwrap().remove(&req_id);
 
@@ -1108,6 +1130,30 @@ impl CaelusIpcClient {
         role_id: Option<&str>,
         session_id: Option<&str>,
         ephemeral: bool,
+        on_event: F,
+    ) -> Result<String, String>
+    where
+        F: FnMut(&serde_json::Value),
+    {
+        self.dispatch_turn_with_events_full(
+            prompt,
+            companion_id,
+            role_id,
+            session_id,
+            ephemeral,
+            None,
+            on_event,
+        )
+    }
+
+    pub fn dispatch_turn_with_events_full<F>(
+        &self,
+        prompt: &str,
+        companion_id: Option<&str>,
+        role_id: Option<&str>,
+        session_id: Option<&str>,
+        ephemeral: bool,
+        image_data_url: Option<&str>,
         mut on_event: F,
     ) -> Result<String, String>
     where
@@ -1125,6 +1171,11 @@ impl CaelusIpcClient {
         if let Some(r) = role_id {
             if let Some(obj) = params.as_object_mut() {
                 obj.insert("role_id".to_string(), serde_json::json!(r));
+            }
+        }
+        if let Some(img) = image_data_url {
+            if let Some(obj) = params.as_object_mut() {
+                obj.insert("image_data_url".to_string(), serde_json::json!(img));
             }
         }
         let rpc_req = serde_json::json!({
@@ -1198,23 +1249,7 @@ impl CaelusIpcClient {
                 }
                 FrameType::Error => {
                     self.pending_rpc.lock().unwrap().remove(&req_id);
-                    if let Ok(err_json) = serde_json::from_slice::<serde_json::Value>(&frame.payload) {
-                        let msg = err_json.get("message").and_then(|m| m.as_str());
-                        let err = err_json.get("error").map(|e| e.to_string());
-                        return Err(match (err, msg) {
-                            (Some(e), Some(m)) => format!("Stream Error ({}): {}", e, m),
-                            (_, Some(m)) => format!("Stream Error: {}", m),
-                            (Some(e), None) => format!("Stream Error: {}", e),
-                            (None, None) => format!(
-                                "Stream Error: {}",
-                                String::from_utf8_lossy(&frame.payload)
-                            ),
-                        });
-                    }
-                    return Err(format!(
-                        "Stream Error: {}",
-                        String::from_utf8_lossy(&frame.payload)
-                    ));
+                    return Err(Self::format_error_payload("Stream Error", &frame.payload));
                 }
                 FrameType::Response => {
                     if let Ok(err_json) = serde_json::from_slice::<serde_json::Value>(&frame.payload) {
@@ -1526,6 +1561,122 @@ mod tests {
         let t0 = Instant::now();
         client.disconnect();
         assert!(t0.elapsed() < Duration::from_secs(1));
+        server_thread.join().unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn test_call_rpc_handles_error_frame_immediately() {
+        use std::ffi::c_void;
+        use std::ffi::OsStr;
+        use std::os::windows::ffi::OsStrExt;
+        use std::ptr;
+
+        const PIPE_ACCESS_DUPLEX: u32 = 0x00000003;
+        const PIPE_TYPE_BYTE: u32 = 0x00000000;
+        const PIPE_READMODE_BYTE: u32 = 0x00000000;
+        const PIPE_WAIT: u32 = 0x00000000;
+
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn CreateNamedPipeW(
+                lpName: *const u16,
+                dwOpenMode: u32,
+                dwPipeMode: u32,
+                nMaxInstances: u32,
+                nOutBufferSize: u32,
+                nInBufferSize: u32,
+                nDefaultTimeOut: u32,
+                lpSecurityAttributes: *mut c_void,
+            ) -> *mut c_void;
+            fn ConnectNamedPipe(hNamedPipe: *mut c_void, lpOverlapped: *mut c_void) -> i32;
+            fn DisconnectNamedPipe(hNamedPipe: *mut c_void) -> i32;
+        }
+
+        let pipe_name = format!(
+            r"\\.\pipe\caelus-ipc-errframe-test-{}",
+            std::process::id()
+        );
+        let wide: Vec<u16> = OsStr::new(&pipe_name)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+
+        let server_handle = unsafe {
+            CreateNamedPipeW(
+                wide.as_ptr(),
+                PIPE_ACCESS_DUPLEX,
+                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+                1,
+                4096,
+                4096,
+                0,
+                ptr::null_mut(),
+            )
+        };
+        assert_ne!(server_handle, win32_pipe::INVALID_HANDLE_VALUE);
+        let srv_addr = server_handle as usize;
+
+        let server_thread = std::thread::spawn(move || unsafe {
+            let h = srv_addr as *mut c_void;
+            ConnectNamedPipe(h, ptr::null_mut());
+            let mut hdr = [0u8; HEADER_SIZE];
+            let mut n: u32 = 0;
+            let ok = win32_pipe::ReadFile(
+                h,
+                hdr.as_mut_ptr() as *mut c_void,
+                HEADER_SIZE as u32,
+                &mut n,
+                ptr::null_mut(),
+            );
+            assert_ne!(ok, 0);
+            let (_v, _ft, req_id, p_len) = Frame::parse_header(&hdr).unwrap();
+            let mut body = vec![0u8; p_len as usize];
+            if p_len > 0 {
+                let ok2 = win32_pipe::ReadFile(
+                    h,
+                    body.as_mut_ptr() as *mut c_void,
+                    p_len,
+                    &mut n,
+                    ptr::null_mut(),
+                );
+                assert_ne!(ok2, 0);
+            }
+            let err_frame = Frame::new(
+                FrameType::Error,
+                req_id,
+                br#"{"error":"daemon_busy","message":"handler failed"}"#.to_vec(),
+            )
+            .unwrap()
+            .serialize();
+            let ok_w = win32_pipe::WriteFile(
+                h,
+                err_frame.as_ptr() as *const c_void,
+                err_frame.len() as u32,
+                &mut n,
+                ptr::null_mut(),
+            );
+            assert_ne!(ok_w, 0);
+            std::thread::sleep(Duration::from_millis(20));
+            DisconnectNamedPipe(h);
+            win32_pipe::CloseHandle(h);
+        });
+
+        let client = CaelusIpcClient::new(Some(pipe_name));
+        let t0 = Instant::now();
+        let res = client.call_rpc_with_timeouts(
+            "caelus.test_err",
+            serde_json::json!({}),
+            Duration::from_secs(2),
+            Duration::from_secs(10),
+        );
+        let elapsed = t0.elapsed();
+        assert!(res.is_err());
+        let err_msg = res.unwrap_err();
+        assert!(err_msg.contains("handler failed"), "Unexpected error: {}", err_msg);
+        assert!(elapsed < Duration::from_secs(2), "Took too long: {:?}", elapsed);
+
+        client.disconnect();
         server_thread.join().unwrap();
     }
 }

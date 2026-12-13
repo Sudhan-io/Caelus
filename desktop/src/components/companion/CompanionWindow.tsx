@@ -177,6 +177,22 @@ export const CompanionWindow: React.FC = () => {
             else if (vs === "speaking") setCompanionState("AUDIO_SPEAKING");
             else if (vs === "idle") setCompanionState((prev) => (prev === "LISTENING" || prev === "AUDIO_SPEAKING" ? "IDLE" : prev));
           });
+          await reg<{ transcript?: string; text?: string; session_id?: string } | string>(
+            "caelus://voice-transcript",
+            (event) => {
+              const p = event.payload;
+              const transcript =
+                typeof p === "string" ? p.trim() : String(p?.transcript || p?.text || "").trim();
+              if (!transcript) return;
+              markActivity();
+              setCompanionState("IDLE");
+              setSpeechBubbleText(`Voice: "${transcript}"`);
+              setInputValue((prev) => (prev.trim() ? `${prev.trim()} ${transcript}` : transcript));
+              setPromptPillOpen(true);
+              setPillView("input");
+              setTimeout(() => minimalInputRef.current?.focus(), 50);
+            },
+          );
           await reg<{ tool_name?: string }>("caelus://approval-request", (event) => {
             markActivity();
             setCompanionState("APPROVAL");
@@ -618,7 +634,9 @@ export const CompanionWindow: React.FC = () => {
     if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
       import("@tauri-apps/api/core")
         .then(({ invoke }) => invoke("cancel_turn", { sessionId: "companion-pill" }))
-        .catch(() => {});
+        .catch((err) => {
+          setSpeechBubbleText(`Cancel turn failed: ${String(err)}`);
+        });
     }
   };
 

@@ -8,6 +8,7 @@ Enforces single-instance semantics via a global named mutex tied to the Windows 
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import json
 import logging
 import os
@@ -50,6 +51,24 @@ from caelus.telemetry import LatencyTelemetry, scrub_telemetry_metadata
 from caelus.types import ChatMessage, Role
 
 logger = logging.getLogger(__name__)
+_ACTIVE_TURN_SESSION_ID: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar(
+    "_ACTIVE_TURN_SESSION_ID",
+    default=None,
+)
+
+
+def _build_user_message_content(text_content: str, image_data_url: Optional[str]) -> Any:
+    """Builds either plain text or a multimodal content block list when a valid image data URL is provided."""
+    if (
+        isinstance(image_data_url, str)
+        and image_data_url.startswith("data:image/")
+        and ";base64," in image_data_url
+    ):
+        return [
+            {"type": "text", "text": text_content},
+            {"type": "image_url", "image_url": {"url": image_data_url}},
+        ]
+    return text_content
 
 
 class SingleInstanceError(CaelusError):
@@ -439,9 +458,10 @@ class CaelusCoreService:
         canonical = policy.id.value
         if session_id:
             self._session_roles[session_id] = canonical
-        else:
+        if not session_id or not str(session_id).startswith("telegram:"):
             self.active_role_id = canonical
-            self._session_roles["default"] = canonical
+            if not session_id:
+                self._session_roles["default"] = canonical
             comp_cfg = getattr(self.cfg, "companion", None)
             if comp_cfg is not None:
                 comp_cfg.active_role = canonical
@@ -777,13 +797,20 @@ class CaelusCoreService:
         """Applies user profile, terms acceptance, provider credentials, workspace, Obsidian vault, and marks onboarding complete."""
         from datetime import datetime, timezone
 
-        if not bool(payload.get("terms_accepted")):
+        if "terms_accepted" in payload:
+            if not bool(payload.get("terms_accepted")):
+                raise ValueError("Terms & Conditions must be accepted to complete onboarding.")
+        elif not getattr(self.cfg, "terms_accepted_at", None):
             raise ValueError("Terms & Conditions must be accepted to complete onboarding.")
 
-        user_name = str(payload.get("user_name") or "").strip()[:80]
-        self.cfg.user_name = user_name
-        self.cfg.terms_version = str(payload.get("terms_version") or "2026-12-v1.0")
-        self.cfg.terms_accepted_at = datetime.now(timezone.utc).isoformat()
+        if "user_name" in payload and payload["user_name"] is not None:
+            self.cfg.user_name = str(payload["user_name"]).strip()[:80]
+        if "terms_version" in payload and payload["terms_version"]:
+            self.cfg.terms_version = str(payload["terms_version"])
+        elif not getattr(self.cfg, "terms_version", None):
+            self.cfg.terms_version = "2026-12-v1.0"
+        if "terms_accepted" in payload and bool(payload["terms_accepted"]) and not getattr(self.cfg, "terms_accepted_at", None):
+            self.cfg.terms_accepted_at = datetime.now(timezone.utc).isoformat()
 
         api_keys = payload.get("api_keys")
         if isinstance(api_keys, dict):
@@ -1164,6 +1191,7 @@ class CaelusCoreService:
             from caelus.core.messaging_bridge import TelegramBridge
             self.telegram_bridge = TelegramBridge(self, msg_cfg)
             self.telegram_bridge.start()
+            self._ensure_telegram_approval_handler()
 
         # 7. Wire MCP Host Manager & auto-connect enabled servers in Profile A
         if self.firewall is not None and not self.safe_mode:
@@ -1324,6 +1352,37 @@ class CaelusCoreService:
             if self.memory_store is not None:
                 await self.memory_store.clear_session(session_id)
 
+    def get_current_turn_session_id(self) -> Optional[str]:
+        """Returns the session_id of the currently executing turn in this async context, if any."""
+        return _ACTIVE_TURN_SESSION_ID.get()
+
+    async def _core_approval_handler(self, request: Any) -> Any:
+        """Fallback approval handler for non-IPC turns (e.g. headless TelegramBridge)."""
+        from caelus.security.approval_manager import ApprovalResponse
+
+        req_sid = getattr(request, "session_id", None) or _ACTIVE_TURN_SESSION_ID.get() or ""
+        if isinstance(req_sid, str) and req_sid.startswith("telegram:") and self.telegram_bridge is not None:
+            if not getattr(request, "session_id", None):
+                try:
+                    setattr(request, "session_id", req_sid)
+                except Exception:
+                    pass
+            return await self.telegram_bridge.request_approval(request)
+        return ApprovalResponse(
+            request_id=getattr(request, "request_id", ""),
+            approved=False,
+            double_confirmed=False,
+            reason="No interactive approval handler available for this session.",
+        )
+
+    def _ensure_telegram_approval_handler(self) -> None:
+        """Registers _core_approval_handler on ApprovalManager when no IPC handler is attached."""
+        if self.firewall is None:
+            return
+        am = getattr(self.firewall, "approval_manager", None)
+        if am is not None and getattr(am, "handler", None) is None:
+            am.register_handler(self._core_approval_handler)
+
     async def dispatch_turn(
         self,
         prompt: str,
@@ -1336,6 +1395,7 @@ class CaelusCoreService:
         fallback_model: Optional[str] = None,
         cloud_provider: Optional[str] = None,
         role_id: Optional[str] = None,
+        image_data_url: Optional[str] = None,
     ) -> AsyncIterator[TurnEvent]:
         """Dispatches a user turn through the cognitive orchestrator, streaming TurnEvents."""
         if not self._running:
@@ -1356,6 +1416,7 @@ class CaelusCoreService:
                 fallback_model=fallback_model,
                 cloud_provider=cloud_provider,
                 role_id=role_id,
+                image_data_url=image_data_url,
             ):
                 yield _ev
         finally:
@@ -1384,10 +1445,6 @@ class CaelusCoreService:
                     index_block = self.skill_markdown_registry.build_index_prompt()
                     if index_block:
                         parts.append(index_block)
-                    if query:
-                        matched_block = self.skill_markdown_registry.build_matched_prompt(query, limit=1)
-                        if matched_block:
-                            parts.append(matched_block)
                 except Exception as exc:
                     logger.debug("SkillMarkdownRegistry injection skipped: %s", exc)
         return "\n\n".join(parts)
@@ -1413,6 +1470,40 @@ class CaelusCoreService:
         fallback_model: Optional[str] = None,
         cloud_provider: Optional[str] = None,
         role_id: Optional[str] = None,
+        image_data_url: Optional[str] = None,
+    ) -> AsyncIterator[TurnEvent]:
+        sid_tok = _ACTIVE_TURN_SESSION_ID.set(session_id)
+        try:
+            async for _inner_ev in self._dispatch_turn_body(
+                prompt=prompt,
+                session_id=session_id,
+                routing_policy=routing_policy,
+                allow_cloud_fallback=allow_cloud_fallback,
+                companion_id=companion_id,
+                ephemeral=ephemeral,
+                model=model,
+                fallback_model=fallback_model,
+                cloud_provider=cloud_provider,
+                role_id=role_id,
+                image_data_url=image_data_url,
+            ):
+                yield _inner_ev
+        finally:
+            _ACTIVE_TURN_SESSION_ID.reset(sid_tok)
+
+    async def _dispatch_turn_body(
+        self,
+        prompt: str,
+        session_id: str = "default",
+        routing_policy: Optional[RoutingPolicy] = None,
+        allow_cloud_fallback: bool = False,
+        companion_id: Optional[str] = None,
+        ephemeral: bool = False,
+        model: Optional[str] = None,
+        fallback_model: Optional[str] = None,
+        cloud_provider: Optional[str] = None,
+        role_id: Optional[str] = None,
+        image_data_url: Optional[str] = None,
     ) -> AsyncIterator[TurnEvent]:
 
         if not ephemeral and companion_id:
@@ -1510,7 +1601,25 @@ class CaelusCoreService:
                 except Exception as ret_err:
                     logger.warning("Ephemeral hybrid retrieval error: %s", ret_err)
 
-            history.append(ChatMessage(role=Role.USER, content=augmented_prompt))
+            if (
+                not self.quarantine_mode
+                and self.skill_markdown_registry is not None
+                and bool(getattr(self.cfg, "enable_tools_in_chat", True))
+                and query
+            ):
+                try:
+                    matched_block = self.skill_markdown_registry.build_matched_prompt(query, limit=1)
+                    if matched_block:
+                        augmented_prompt = f"{matched_block}\n\n{augmented_prompt}"
+                except Exception as exc:
+                    logger.debug("SkillMarkdownRegistry matched prompt skipped: %s", exc)
+
+            history.append(
+                ChatMessage(
+                    role=Role.USER,
+                    content=_build_user_message_content(augmented_prompt, image_data_url),
+                )
+            )
             eph_compactor = (
                 ContextCompactor(store=None, config=self.compactor.config)
                 if self.compactor is not None
@@ -1598,7 +1707,23 @@ class CaelusCoreService:
                 except Exception as ret_err:
                     logger.warning("Hybrid retrieval error: %s", ret_err)
 
-            user_msg = ChatMessage(role=Role.USER, content=augmented_prompt)
+            if (
+                not self.quarantine_mode
+                and self.skill_markdown_registry is not None
+                and bool(getattr(self.cfg, "enable_tools_in_chat", True))
+                and query
+            ):
+                try:
+                    matched_block = self.skill_markdown_registry.build_matched_prompt(query, limit=1)
+                    if matched_block:
+                        augmented_prompt = f"{matched_block}\n\n{augmented_prompt}"
+                except Exception as exc:
+                    logger.debug("SkillMarkdownRegistry matched prompt skipped: %s", exc)
+
+            user_msg = ChatMessage(
+                role=Role.USER,
+                content=_build_user_message_content(augmented_prompt, image_data_url),
+            )
             history.append(user_msg)
 
             turn_compactor = (
@@ -2482,16 +2607,25 @@ class CaelusCoreService:
                 except Exception as exc:
                     logger.debug("voice_ptt_stop capture flush error: %s", exc)
         task = getattr(self, "_ptt_task", None)
+        timed_out = False
         if task is not None and not task.done():
-            task.cancel()
             try:
-                await task
+                await asyncio.wait_for(task, timeout=15.0)
+            except asyncio.TimeoutError:
+                timed_out = True
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
+                except Exception as exc:
+                    logger.debug("voice_ptt_stop task cancel await error: %s", exc)
             except asyncio.CancelledError:
                 pass
             except Exception as exc:
                 logger.debug("voice_ptt_stop task await error: %s", exc)
         self._ptt_task = None
-        if vp is not None:
+        if vp is not None and (task is None or timed_out):
             try:
                 res = vp.interrupt()
                 if asyncio.iscoroutine(res):
@@ -2780,5 +2914,6 @@ class CaelusCoreService:
             from caelus.core.messaging_bridge import TelegramBridge
             self.telegram_bridge = TelegramBridge(self, msg_cfg)
             self.telegram_bridge.start()
+            self._ensure_telegram_approval_handler()
 
         return self.get_telegram_settings()

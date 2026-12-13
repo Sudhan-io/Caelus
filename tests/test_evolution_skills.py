@@ -145,7 +145,9 @@ async def test_core_service_injects_scratchpad_and_skills_into_system_prompt(tmp
         assert 'egress="private" source="core_scratchpad"' in prompt
         assert "Preferred editor: Neovim" in prompt
         assert "git-sync: Fetch and rebase current branch" in prompt
-        assert "1. git fetch origin" in prompt
+        # KV prefix stability: per-query skill body stays out of Role.SYSTEM
+        assert "1. git fetch origin" not in prompt
+        assert "1. git fetch origin" in svc.skill_markdown_registry.build_matched_prompt("please sync git now", limit=1)
 
         # Quarantine mode suppresses scratchpad and skills
         svc.quarantine_mode = True

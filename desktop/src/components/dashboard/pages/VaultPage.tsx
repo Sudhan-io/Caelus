@@ -860,7 +860,7 @@ export const VaultPage: React.FC<VaultPageProps> = ({ onAskAboutNote }) => {
                     <div style={{ maxHeight: "340px", overflowY: "auto", display: "flex", flexDirection: "column", gap: "6px" }}>
                       {kgSubgraph.edges.map((ed, idx) => (
                         <div key={idx} className="artifact-item font-mono" style={{ fontSize: "11px" }}>
-                          {String(ed.source_id || "")} --[{String(ed.relation || "rel")}]--&gt; {String(ed.target_id || "")}
+                          {String(ed.source || ed.source_id || "")} --[{String(ed.relation || "rel")}]--&gt; {String(ed.target || ed.target_id || "")}
                         </div>
                       ))}
                     </div>

@@ -40,7 +40,9 @@ export const ResearchPage: React.FC<ResearchPageProps> = ({ daemonConnected, ses
       const { invoke } = await import("@tauri-apps/api/core");
       const res = await invoke<VaultAuditSummary>("vault_audit");
       setAuditReport(res || null);
-    } catch {}
+    } catch (err) {
+      setErrorMsg(`Vault audit failed: ${String(err)}`);
+    }
   };
 
   useEffect(() => {

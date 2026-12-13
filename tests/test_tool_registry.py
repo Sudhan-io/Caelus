@@ -148,6 +148,24 @@ def test_synchronized_builtin_tools_match_firewall_tiers():
         "http_fetch",
         "uia_click_element",
         "uia_type_field",
+        "uia_scroll",
+        "uia_drag",
+        "uia_hotkey",
+        "clipboard_read",
+        "clipboard_write",
+        "screen_som_annotate",
+        "uia_click_mark",
+        "find_symbols",
+        "get_file_outline",
+        "apply_multi_file_patch",
+        "run_build_tests",
+        "browser_navigate",
+        "browser_inspect",
+        "browser_extract",
+        "browser_click",
+        "browser_type",
+        "browser_close",
+        "ocr_screen_region",
     }
 
     # Verify disjointness
@@ -155,7 +173,7 @@ def test_synchronized_builtin_tools_match_firewall_tiers():
     assert TIER_2_TOOLS.isdisjoint(TIER_3_TOOLS)
     assert TIER_1_TOOLS.isdisjoint(TIER_3_TOOLS)
 
-    # Union must exactly equal the 10 built-in tools
+    # Union must exactly equal all registered built-in tools
     combined = TIER_1_TOOLS | TIER_2_TOOLS | TIER_3_TOOLS
     assert combined == expected_all_builtins
 

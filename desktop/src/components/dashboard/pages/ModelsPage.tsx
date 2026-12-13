@@ -141,9 +141,11 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
   const [configuredMap, setConfiguredMap] = useState<Record<string, boolean>>({});
   const [apiKeyDraft, setApiKeyDraft] = useState("");
   const [paramSaveStatus, setParamSaveStatus] = useState("");
+  const [errorMsg, setErrorMsg] = useState("");
 
   const refreshHardwareAndState = async () => {
     if (!isTauri) return;
+    setErrorMsg("");
     try {
       const { invoke } = await import("@tauri-apps/api/core");
       try {
@@ -152,7 +154,9 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
         if (hw?.recommended_model && installedModels.length === 0) {
           setPullModelInput(hw.recommended_model);
         }
-      } catch {}
+      } catch (err) {
+        setErrorMsg((prev) => prev || `Hardware profile unavailable: ${String(err)}`);
+      }
       try {
         const st = await invoke<{
           local_model?: string;
@@ -178,7 +182,9 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
           if (typeof st.inference.num_ctx === "number") setContextWindow(ctxToLabel(st.inference.num_ctx));
           if (typeof st.inference.max_tokens === "number") setMaxTokens(st.inference.max_tokens);
         }
-      } catch {}
+      } catch (err) {
+        setErrorMsg((prev) => prev || `Failed to load model state: ${String(err)}`);
+      }
       try {
         const [resStat, usg] = await Promise.all([
           invoke<{
@@ -199,8 +205,12 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
         ]);
         setResourceStatus(resStat);
         setUsageSummary(usg);
-      } catch {}
-    } catch {}
+      } catch (err) {
+        setErrorMsg((prev) => prev || `Resource telemetry unavailable: ${String(err)}`);
+      }
+    } catch (err) {
+      setErrorMsg(`Failed to initialize models view: ${String(err)}`);
+    }
   };
 
   const refreshOllamaModels = async () => {
@@ -219,8 +229,12 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
         status: "online",
         message: `${models.length} chat model(s) ready`,
       }));
-    } catch {
-      setOllamaResult((prev) => ({ ...prev, status: "offline" }));
+    } catch (err) {
+      setOllamaResult((prev) => ({
+        ...prev,
+        status: "offline",
+        message: `Ollama check failed: ${String(err)}`,
+      }));
     }
   };
 
@@ -454,6 +468,33 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
           Choose whether CAELUS runs privately on your PC or connects to optional cloud AI providers
         </p>
       </div>
+
+      {errorMsg && (
+        <div
+          className="card-cockpit"
+          style={{
+            marginBottom: "16px",
+            padding: "10px 14px",
+            borderColor: "rgba(244, 63, 94, 0.4)",
+            color: "#fda4af",
+            fontSize: "12px",
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            gap: "12px",
+          }}
+        >
+          <span>{errorMsg}</span>
+          <button
+            type="button"
+            className="noir-btn-secondary"
+            style={{ padding: "3px 8px", fontSize: "11px" }}
+            onClick={() => setErrorMsg("")}
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {hwProfile && (
         <div className="card-cockpit" style={{ marginBottom: "16px", padding: "14px 18px" }}>
@@ -920,7 +961,9 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
                             const { invoke } = await import("@tauri-apps/api/core");
                             await invoke("set_role_model", { roleId: rId, model: e.target.value.trim() || null });
                             setParamSaveStatus(`Saved ${rId} model override`);
-                          } catch {}
+                          } catch (err) {
+                            setParamSaveStatus(`Failed saving ${rId} model: ${String(err)}`);
+                          }
                         }}
                       />
                     </div>

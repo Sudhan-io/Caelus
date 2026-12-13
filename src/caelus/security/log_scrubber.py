@@ -26,6 +26,16 @@ SECRET_SCRUB_PATTERNS: List[Tuple[re.Pattern, str]] = [
     (re.compile(r"\b(?:AKIA|ABIA|ACCA|ASIA)[0-9A-Z]{16}\b"), "[REDACTED_AWS_KEY]"),
     # 5b. Telegram Bot API Tokens
     (re.compile(r"\b(?:bot)?\d{6,}:[A-Za-z0-9_-]{20,}\b"), "[REDACTED_TELEGRAM_BOT_TOKEN]"),
+    # 5c. Gemini API Keys
+    (re.compile(r"\bAIzaSy[0-9A-Za-z_-]{33}\b"), "[REDACTED_GEMINI_KEY]"),
+    # 5d. NVIDIA NIM API Keys
+    (re.compile(r"\bnvapi-[0-9A-Za-z_-]{20,}\b"), "[REDACTED_NVIDIA_KEY]"),
+    # 5e. GitHub Fine-Grained Personal Access Tokens
+    (re.compile(r"\bgithub_pat_[0-9A-Za-z_]{20,}\b"), "[REDACTED_GH_TOKEN]"),
+    # 5f. Slack Tokens
+    (re.compile(r"\bxox[baprs]-[0-9A-Za-z-]{10,}\b"), "[REDACTED_SLACK_TOKEN]"),
+    # 5g. JSON Web Tokens (JWT)
+    (re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"), "[REDACTED_JWT]"),
     # 6. Key-Value & JSON credential assignments in logs (quoted multi-word with escapes or unquoted, including prefixed keys & URL params)
     (
         re.compile(

@@ -384,11 +384,28 @@ class NamedPipeServer:
 
     async def _ipc_approval_handler(self, request: ApprovalRequest) -> ApprovalResponse:
         """Forwards Tier 2/3 ApprovalRequest to the originating client and awaits decision."""
-        loop = asyncio.get_running_loop()
-        fut: asyncio.Future[Dict[str, Any]] = loop.create_future()
         ctx = _CURRENT_TURN_CTX.get()
         origin_stream = ctx[0] if ctx is not None else None
         origin_session = ctx[1] if ctx is not None else "default"
+
+        req_session = getattr(request, "session_id", None)
+        if not req_session:
+            if ctx is not None:
+                req_session = origin_session
+            elif hasattr(self.core_service, "get_current_turn_session_id"):
+                req_session = self.core_service.get_current_turn_session_id()
+        if isinstance(req_session, str) and req_session.startswith("telegram:"):
+            bridge = getattr(self.core_service, "telegram_bridge", None)
+            if bridge is not None and getattr(bridge, "_running", False):
+                if not getattr(request, "session_id", None):
+                    try:
+                        setattr(request, "session_id", req_session)
+                    except Exception:
+                        pass
+                return await bridge.request_approval(request)
+
+        loop = asyncio.get_running_loop()
+        fut: asyncio.Future[Dict[str, Any]] = loop.create_future()
 
         with self._lock:
             self._pending_approvals[request.request_id] = (fut, origin_stream, origin_session)
@@ -881,13 +898,15 @@ class NamedPipeServer:
             threading.Thread(target=_run_delegate, daemon=True).start()
 
         elif method == "caelus.list_models":
-            res = self.core_service.list_local_models()
-            resp_frame = Frame(
-                frame_type=FrameType.RESPONSE,
-                request_id=req_id,
-                payload={"jsonrpc": "2.0", "id": req_id, "result": res},
-            )
-            self._write_frame(stream, resp_frame)
+            def _run_list_models():
+                try:
+                    res = self.core_service.list_local_models()
+                    resp_payload = {"jsonrpc": "2.0", "id": req_id, "result": res}
+                except Exception as exc:
+                    resp_payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": str(exc)}}
+                self._write_frame(stream, Frame(frame_type=FrameType.RESPONSE, request_id=req_id, payload=resp_payload))
+
+            threading.Thread(target=_run_list_models, daemon=True).start()
 
         elif method == "caelus.set_model":
             model_name = (params.get("model") or "") if isinstance(params, dict) else ""
@@ -900,31 +919,33 @@ class NamedPipeServer:
             self._write_frame(stream, resp_frame)
 
         elif method == "caelus.list_workspace_files":
-            from pathlib import Path
-            from caelus.tools.ripgrep import list_workspace_files_safe
+            def _run_list_workspace_files():
+                from pathlib import Path
+                from caelus.tools.ripgrep import list_workspace_files_safe
 
-            raw_max = params.get("max_results", 1000) if isinstance(params, dict) else 1000
-            max_results = max(1, min(_safe_int(raw_max, 1000), 2000))
-            cfg = getattr(self.core_service, "cfg", None)
-            fw = getattr(self.core_service, "firewall", None)
-            ws_root = getattr(cfg, "workspace_root", None) or getattr(fw, "workspace_root", None) or Path.cwd()
-            ws_path = Path(ws_root)
-            try:
-                loop = self._ensure_loop()
-                fut = asyncio.run_coroutine_threadsafe(
-                    list_workspace_files_safe(ws_path, max_results=max_results, timeout_sec=5.0),
-                    loop,
-                )
-                files = fut.result(timeout=6.0)
-                payload = {
-                    "jsonrpc": "2.0",
-                    "id": req_id,
-                    "result": {"files": files, "workspace_root": str(ws_path)},
-                }
-            except Exception as exc:
-                payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": str(exc)}}
-            resp_frame = Frame(frame_type=FrameType.RESPONSE, request_id=req_id, payload=payload)
-            self._write_frame(stream, resp_frame)
+                raw_max = params.get("max_results", 1000) if isinstance(params, dict) else 1000
+                max_results = max(1, min(_safe_int(raw_max, 1000), 2000))
+                cfg = getattr(self.core_service, "cfg", None)
+                fw = getattr(self.core_service, "firewall", None)
+                ws_root = getattr(cfg, "workspace_root", None) or getattr(fw, "workspace_root", None) or Path.cwd()
+                ws_path = Path(ws_root)
+                try:
+                    loop = self._ensure_loop()
+                    fut = asyncio.run_coroutine_threadsafe(
+                        list_workspace_files_safe(ws_path, max_results=max_results, timeout_sec=5.0),
+                        loop,
+                    )
+                    files = fut.result(timeout=6.0)
+                    resp_payload = {
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "result": {"files": files, "workspace_root": str(ws_path)},
+                    }
+                except Exception as exc:
+                    resp_payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": str(exc)}}
+                self._write_frame(stream, Frame(frame_type=FrameType.RESPONSE, request_id=req_id, payload=resp_payload))
+
+            threading.Thread(target=_run_list_workspace_files, daemon=True).start()
 
         elif method == "caelus.list_backups":
             try:
@@ -1697,6 +1718,7 @@ class NamedPipeServer:
         model_override = params.get("model")
         fallback_override = params.get("fallback_model")
         cloud_provider_override = params.get("cloud_provider")
+        image_data_url = params.get("image_data_url")
 
         policy = None
         if routing_policy_str:
@@ -1737,6 +1759,7 @@ class NamedPipeServer:
                     fallback_model=fallback_override,
                     cloud_provider=cloud_provider_override,
                     role_id=role_id,
+                    image_data_url=image_data_url,
                 ):
                     if isinstance(event, TokenChunk):
                         chunk_frame = Frame(

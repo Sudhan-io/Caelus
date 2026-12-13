@@ -262,7 +262,7 @@ class OllamaProvider(ModelProvider):
             "options": self._build_options(temperature, num_ctx_override=num_ctx_override),
         }
         lower_m = (target_model or "").lower()
-        if any(tag in lower_m for tag in ("qwen3", "deepseek-r1", "gpt-oss")):
+        if any(tag in lower_m for tag in ("qwen3", "deepseek-r1", "gpt-oss", "qwq")):
             payload["reasoning_effort"] = "none"
         if stream:
             payload["stream_options"] = {"include_usage": True}

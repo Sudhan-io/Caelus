@@ -695,7 +695,11 @@ export default function App() {
   const turnCancelledRef = useRef(false);
 
   // Turn Dispatch over Named Pipe
-  const handleSendMessage = async (text: string, roleOverride?: SpecialistRoleId): Promise<boolean> => {
+  const handleSendMessage = async (
+    text: string,
+    roleOverride?: SpecialistRoleId,
+    imageDataUrl?: string,
+  ): Promise<boolean> => {
     const targetThreadId = activeThreadIdRef.current;
     activeTurnThreadIdRef.current = targetThreadId;
     turnCancelledRef.current = false;
@@ -820,6 +824,7 @@ export default function App() {
           roleId: effectiveRole,
           sessionId: targetThreadId,
           ephemeral: false,
+          imageDataUrl: imageDataUrl || undefined,
         });
         if (activeTurnSeqRef.current !== myTurnSeq) return false;
         const wasCancelled = turnCancelledRef.current;
@@ -994,14 +999,6 @@ export default function App() {
     doubleConfirmed = false,
   ) => {
     const targetId = id || approvalRequest?.id || "";
-    setApprovalQueue((prev) => prev.filter((item) => item.id !== targetId));
-    setCompanionState("IDLE");
-    setSpeechBubbleText(
-      decision === "allow_session"
-        ? "Session allowance granted. Execution proceeding inside sandbox."
-        : "Action approved. Execution proceeding inside Profile B container."
-    );
-    setShowSpeechBubble(true);
     if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window && targetId) {
       try {
         const { invoke } = await import("@tauri-apps/api/core");
@@ -1011,22 +1008,44 @@ export default function App() {
           approved: true,
           doubleConfirmed,
         });
-      } catch {}
+      } catch (err) {
+        const msg = `Approval RPC failed: ${String(err)}`;
+        setCompanionState("ERROR");
+        setSpeechBubbleText(msg);
+        setShowSpeechBubble(true);
+        setProactiveToast({ title: "Security Approval Error", body: msg });
+        return;
+      }
     }
+    setApprovalQueue((prev) => prev.filter((item) => item.id !== targetId));
+    setCompanionState("IDLE");
+    setSpeechBubbleText(
+      decision === "allow_session"
+        ? "Session allowance granted. Execution proceeding inside sandbox."
+        : "Action approved. Execution proceeding inside Profile B container."
+    );
+    setShowSpeechBubble(true);
   };
 
   const handleDenyAction = async (id?: string) => {
     const targetId = id || approvalRequest?.id || "";
-    setApprovalQueue((prev) => prev.filter((item) => item.id !== targetId));
-    setCompanionState("IDLE");
-    setSpeechBubbleText("Action explicitly denied by operator. Operation halted.");
-    setShowSpeechBubble(true);
     if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window && targetId) {
       try {
         const { invoke } = await import("@tauri-apps/api/core");
         await invoke("submit_security_approval", { id: targetId, decision: "deny", approved: false });
-      } catch {}
+      } catch (err) {
+        const msg = `Denial RPC failed: ${String(err)}`;
+        setCompanionState("ERROR");
+        setSpeechBubbleText(msg);
+        setShowSpeechBubble(true);
+        setProactiveToast({ title: "Security Denial Error", body: msg });
+        return;
+      }
     }
+    setApprovalQueue((prev) => prev.filter((item) => item.id !== targetId));
+    setCompanionState("IDLE");
+    setSpeechBubbleText("Action explicitly denied by operator. Operation halted.");
+    setShowSpeechBubble(true);
   };
 
   return (

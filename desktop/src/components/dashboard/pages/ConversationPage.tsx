@@ -50,7 +50,7 @@ export interface ChatThread {
 
 interface ConversationPageProps {
   messages: ChatMessage[];
-  onSendMessage: (text: string) => Promise<void | boolean>;
+  onSendMessage: (text: string, roleOverride?: SpecialistRoleId, imageDataUrl?: string) => Promise<void | boolean>;
   isGenerating: boolean;
   streamingText?: string;
   streamingStatus?: string;
@@ -145,19 +145,49 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
     }
   }, [daemonConnected]);
 
+  useEffect(() => {
+    if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) return;
+    let cancelled = false;
+    let unlisten: (() => void) | undefined;
+    import("@tauri-apps/api/event").then(({ listen }) => {
+      listen<{ transcript?: string; text?: string; session_id?: string } | string>(
+        "caelus://voice-transcript",
+        (ev) => {
+          if (cancelled) return;
+          const p = ev.payload;
+          const transcript =
+            typeof p === "string" ? p.trim() : String(p?.transcript || p?.text || "").trim();
+          if (!transcript) return;
+          setPttActive(false);
+          setInputText((prev) => (prev.trim() ? `${prev.trim()} ${transcript}` : transcript));
+          setTimeout(() => textareaRef.current?.focus(), 20);
+        }
+      ).then((fn) => {
+        if (cancelled) fn();
+        else unlisten = fn;
+      });
+    });
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, []);
+
   const toggleVoicePtt = async () => {
     if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) return;
     try {
       const { invoke } = await import("@tauri-apps/api/core");
       if (!pttActive) {
         setPttActive(true);
+        setScreenError("");
         await invoke("voice_ptt_start", { sessionId: activeThreadId || "voice-ptt" });
       } else {
         setPttActive(false);
         await invoke("voice_ptt_stop");
       }
-    } catch {
+    } catch (err) {
       setPttActive(false);
+      setScreenError(`Voice PTT error: ${String(err)}`);
     }
   };
 
@@ -277,7 +307,7 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
       : text;
     setInputText("");
     try {
-      const ok = await onSendMessage(payload);
+      const ok = await onSendMessage(payload, undefined, capturedScreen?.image_data_url);
       if (ok !== false) {
         setScreenContext(null);
         setScreenError("");
