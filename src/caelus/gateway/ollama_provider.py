@@ -253,13 +253,17 @@ class OllamaProvider(ModelProvider):
         model_override: Optional[str] = None,
         num_ctx_override: Optional[int] = None,
     ) -> dict:
+        target_model = model_override or self.model
         payload: dict = {
-            "model": model_override or self.model,
+            "model": target_model,
             "messages": [m.to_dict() for m in messages],
             "temperature": temperature,
             "stream": stream,
             "options": self._build_options(temperature, num_ctx_override=num_ctx_override),
         }
+        lower_m = (target_model or "").lower()
+        if any(tag in lower_m for tag in ("qwen3", "deepseek-r1", "gpt-oss")):
+            payload["reasoning_effort"] = "none"
         if stream:
             payload["stream_options"] = {"include_usage": True}
         if max_tokens:

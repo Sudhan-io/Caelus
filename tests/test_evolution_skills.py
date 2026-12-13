@@ -369,3 +369,18 @@ async def test_telegram_bridge_fail_closed_scrub_and_hmac_callbacks() -> None:
     assert bridge.resolve_callback_query({"from": {"id": 99999}, "message": {"chat": {"id": 99999}}, "data": signed}) is True
     res = await fut
     assert res.approved is True and res.double_confirmed is True
+
+
+def test_ollama_provider_disables_unbounded_thinking_for_qwen3() -> None:
+    from caelus.gateway.ollama_provider import OllamaProvider
+    from caelus.types import ChatMessage, Role
+
+    prov = OllamaProvider(model="qwen3.5:4b")
+    payload = prov._build_payload(
+        messages=[ChatMessage(role=Role.USER, content="hi")],
+        tools=None,
+        temperature=0.7,
+        max_tokens=None,
+        stream=True,
+    )
+    assert payload.get("reasoning_effort") == "none"
