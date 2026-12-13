@@ -665,6 +665,156 @@ async fn run_memory_consolidation(state: State<'_, AppState>) -> Result<serde_js
 }
 
 #[tauri::command]
+async fn list_proactive_rules(
+    state: State<'_, AppState>,
+    enabled_only: Option<bool>,
+) -> Result<serde_json::Value, String> {
+    call_daemon_rpc(
+        &state,
+        "caelus.list_proactive_rules",
+        serde_json::json!({ "enabled_only": enabled_only.unwrap_or(false) }),
+        10,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn create_proactive_rule(
+    state: State<'_, AppState>,
+    payload: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    call_daemon_rpc(&state, "caelus.create_proactive_rule", payload, 10).await
+}
+
+#[tauri::command]
+async fn toggle_proactive_rule(
+    state: State<'_, AppState>,
+    rule_id: String,
+    enabled: bool,
+) -> Result<serde_json::Value, String> {
+    call_daemon_rpc(
+        &state,
+        "caelus.toggle_proactive_rule",
+        serde_json::json!({ "rule_id": rule_id, "enabled": enabled }),
+        10,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn delete_proactive_rule(
+    state: State<'_, AppState>,
+    rule_id: String,
+) -> Result<serde_json::Value, String> {
+    call_daemon_rpc(
+        &state,
+        "caelus.delete_proactive_rule",
+        serde_json::json!({ "rule_id": rule_id }),
+        10,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn list_proactive_notifications(
+    state: State<'_, AppState>,
+    limit: Option<i64>,
+    status: Option<String>,
+) -> Result<serde_json::Value, String> {
+    call_daemon_rpc(
+        &state,
+        "caelus.list_proactive_notifications",
+        serde_json::json!({ "limit": limit.unwrap_or(50), "status": status }),
+        10,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn ack_proactive_notification(
+    state: State<'_, AppState>,
+    notification_id: String,
+    status: Option<String>,
+) -> Result<serde_json::Value, String> {
+    call_daemon_rpc(
+        &state,
+        "caelus.ack_proactive_notification",
+        serde_json::json!({
+            "notification_id": notification_id,
+            "status": status.unwrap_or_else(|| "read".to_string())
+        }),
+        10,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn trigger_proactive_tick(
+    state: State<'_, AppState>,
+    force: Option<bool>,
+) -> Result<serde_json::Value, String> {
+    call_daemon_rpc(
+        &state,
+        "caelus.trigger_proactive_tick",
+        serde_json::json!({ "force": force.unwrap_or(false) }),
+        30,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn list_mcp_servers(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    call_daemon_rpc(&state, "caelus.list_mcp_servers", serde_json::json!({}), 10).await
+}
+
+#[tauri::command]
+async fn list_mcp_tools(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    call_daemon_rpc(&state, "caelus.list_mcp_tools", serde_json::json!({}), 10).await
+}
+
+#[tauri::command]
+async fn connect_mcp_server(
+    state: State<'_, AppState>,
+    payload: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    call_daemon_rpc(&state, "caelus.connect_mcp_server", payload, 30).await
+}
+
+#[tauri::command]
+async fn disconnect_mcp_server(
+    state: State<'_, AppState>,
+    name: String,
+) -> Result<serde_json::Value, String> {
+    call_daemon_rpc(
+        &state,
+        "caelus.disconnect_mcp_server",
+        serde_json::json!({ "name": name }),
+        15,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn query_knowledge_graph(
+    state: State<'_, AppState>,
+    query: String,
+    max_hops: Option<i64>,
+    limit: Option<i64>,
+) -> Result<serde_json::Value, String> {
+    call_daemon_rpc(
+        &state,
+        "caelus.query_knowledge_graph",
+        serde_json::json!({
+            "query": query,
+            "max_hops": max_hops.unwrap_or(2),
+            "limit": limit.unwrap_or(12)
+        }),
+        20,
+    )
+    .await
+}
+
+#[tauri::command]
 async fn preview_obsidian_vault(path: String) -> Result<serde_json::Value, String> {
     let trimmed = path.trim().to_string();
     if trimmed.is_empty() {
@@ -2097,6 +2247,18 @@ pub fn run() {
             set_obsidian_sync_mode,
             set_role_model,
             run_memory_consolidation,
+            list_proactive_rules,
+            create_proactive_rule,
+            toggle_proactive_rule,
+            delete_proactive_rule,
+            list_proactive_notifications,
+            ack_proactive_notification,
+            trigger_proactive_tick,
+            list_mcp_servers,
+            list_mcp_tools,
+            connect_mcp_server,
+            disconnect_mcp_server,
+            query_knowledge_graph,
             list_task_plans,
             create_task_plan,
             execute_task_plan,

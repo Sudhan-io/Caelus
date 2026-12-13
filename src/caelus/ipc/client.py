@@ -481,3 +481,46 @@ class NamedPipeClient:
     def health_check(self) -> Dict[str, Any]:
         """Retrieves daemon health diagnostics."""
         return self.call("caelus.health_check")
+
+    def list_proactive_rules(self, *, enabled_only: bool = False) -> List[Dict[str, Any]]:
+        res = self.call("caelus.list_proactive_rules", {"enabled_only": bool(enabled_only)})
+        return list(res.get("rules") or [])
+
+    def create_proactive_rule(self, **kwargs: Any) -> Dict[str, Any]:
+        return self.call("caelus.create_proactive_rule", kwargs)
+
+    def toggle_proactive_rule(self, rule_id: str, enabled: bool) -> Dict[str, Any]:
+        return self.call("caelus.toggle_proactive_rule", {"rule_id": rule_id, "enabled": enabled})
+
+    def delete_proactive_rule(self, rule_id: str) -> Dict[str, Any]:
+        return self.call("caelus.delete_proactive_rule", {"rule_id": rule_id})
+
+    def list_proactive_notifications(self, limit: int = 50, status: Optional[str] = None) -> List[Dict[str, Any]]:
+        params: Dict[str, Any] = {"limit": int(limit)}
+        if status is not None:
+            params["status"] = status
+        res = self.call("caelus.list_proactive_notifications", params)
+        return list(res.get("notifications") or [])
+
+    def ack_proactive_notification(self, notification_id: str, status: str = "read") -> Dict[str, Any]:
+        return self.call("caelus.ack_proactive_notification", {"notification_id": notification_id, "status": status})
+
+    def trigger_proactive_tick(self, *, force: bool = False) -> Dict[str, Any]:
+        return self.call("caelus.trigger_proactive_tick", {"force": bool(force)})
+
+    def list_mcp_servers(self) -> List[Dict[str, Any]]:
+        res = self.call("caelus.list_mcp_servers")
+        return list(res.get("servers") or [])
+
+    def list_mcp_tools(self) -> List[Dict[str, Any]]:
+        res = self.call("caelus.list_mcp_tools")
+        return list(res.get("tools") or [])
+
+    def connect_mcp_server(self, server_data: Dict[str, Any]) -> Dict[str, Any]:
+        return self.call("caelus.connect_mcp_server", server_data)
+
+    def disconnect_mcp_server(self, name: str) -> Dict[str, Any]:
+        return self.call("caelus.disconnect_mcp_server", {"name": name})
+
+    def query_knowledge_graph(self, query: str, max_hops: int = 2, limit: int = 12) -> Dict[str, Any]:
+        return self.call("caelus.query_knowledge_graph", {"query": query, "max_hops": max_hops, "limit": limit})

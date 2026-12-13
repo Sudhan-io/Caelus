@@ -596,6 +596,13 @@ class ToolRegistry:
                 is_prohibited=True,
             ))
 
+    def unregister_prefix(self, prefix: str) -> int:
+        """Removes dynamically registered tools whose names start with prefix."""
+        keys = [k for k in self._capabilities if k.startswith(prefix)]
+        for k in keys:
+            del self._capabilities[k]
+        return len(keys)
+
     def validate_call(self, tool_name: str, arguments: Dict[str, Any]) -> Tuple[bool, Optional[str]]:
         """Validates tool invocation against registered capability and JSON parameter schema."""
         if not isinstance(arguments, dict):

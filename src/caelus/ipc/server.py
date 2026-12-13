@@ -1384,6 +1384,163 @@ class NamedPipeServer:
 
             threading.Thread(target=_run_cons, daemon=True).start()
 
+        elif method == "caelus.list_proactive_rules":
+            try:
+                enabled_only = bool(params.get("enabled_only", False)) if isinstance(params, dict) else False
+                rules = self.core_service.list_proactive_rules(enabled_only=enabled_only)
+                payload = {"jsonrpc": "2.0", "id": req_id, "result": {"rules": rules}}
+            except Exception as exc:
+                payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": str(exc)}}
+            self._write_frame(stream, Frame(frame_type=FrameType.RESPONSE, request_id=req_id, payload=payload))
+
+        elif method == "caelus.create_proactive_rule":
+            try:
+                p = params if isinstance(params, dict) else {}
+                rule = self.core_service.create_proactive_rule(
+                    name=str(p.get("name") or "Untitled Rule"),
+                    trigger_type=str(p.get("trigger_type") or "interval"),
+                    trigger_spec=p.get("trigger_spec") if isinstance(p.get("trigger_spec"), dict) else {},
+                    action_type=str(p.get("action_type") or "notify"),
+                    action_spec=p.get("action_spec") if isinstance(p.get("action_spec"), dict) else {},
+                    autonomy_level=int(p.get("autonomy_level", 2)),
+                    permission_tier=int(p.get("permission_tier", 1)),
+                    user_signed=bool(p.get("user_signed", False)),
+                    enabled=bool(p.get("enabled", True)),
+                )
+                payload = {"jsonrpc": "2.0", "id": req_id, "result": rule}
+            except Exception as exc:
+                payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32602, "message": str(exc)}}
+            self._write_frame(stream, Frame(frame_type=FrameType.RESPONSE, request_id=req_id, payload=payload))
+
+        elif method == "caelus.toggle_proactive_rule":
+            try:
+                p = params if isinstance(params, dict) else {}
+                ok = self.core_service.set_proactive_rule_enabled(
+                    str(p.get("rule_id") or ""),
+                    bool(p.get("enabled", True)),
+                )
+                payload = {"jsonrpc": "2.0", "id": req_id, "result": {"updated": ok}}
+            except Exception as exc:
+                payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32602, "message": str(exc)}}
+            self._write_frame(stream, Frame(frame_type=FrameType.RESPONSE, request_id=req_id, payload=payload))
+
+        elif method == "caelus.delete_proactive_rule":
+            try:
+                rid = str(params.get("rule_id") or "") if isinstance(params, dict) else ""
+                ok = self.core_service.delete_proactive_rule(rid)
+                payload = {"jsonrpc": "2.0", "id": req_id, "result": {"deleted": ok}}
+            except Exception as exc:
+                payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32602, "message": str(exc)}}
+            self._write_frame(stream, Frame(frame_type=FrameType.RESPONSE, request_id=req_id, payload=payload))
+
+        elif method == "caelus.list_proactive_notifications":
+            try:
+                p = params if isinstance(params, dict) else {}
+                notifs = self.core_service.list_proactive_notifications(
+                    limit=int(p.get("limit", 50)),
+                    status=p.get("status"),
+                )
+                payload = {"jsonrpc": "2.0", "id": req_id, "result": {"notifications": notifs}}
+            except Exception as exc:
+                payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": str(exc)}}
+            self._write_frame(stream, Frame(frame_type=FrameType.RESPONSE, request_id=req_id, payload=payload))
+
+        elif method == "caelus.ack_proactive_notification":
+            try:
+                p = params if isinstance(params, dict) else {}
+                ok = self.core_service.ack_proactive_notification(
+                    str(p.get("notification_id") or ""),
+                    status=str(p.get("status") or "read"),
+                )
+                payload = {"jsonrpc": "2.0", "id": req_id, "result": {"updated": ok}}
+            except Exception as exc:
+                payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32602, "message": str(exc)}}
+            self._write_frame(stream, Frame(frame_type=FrameType.RESPONSE, request_id=req_id, payload=payload))
+
+        elif method == "caelus.trigger_proactive_tick":
+            def _run_tick():
+                try:
+                    loop = self._ensure_loop()
+                    force = bool(params.get("force", False)) if isinstance(params, dict) else False
+                    res = asyncio.run_coroutine_threadsafe(
+                        self.core_service.trigger_proactive_tick(force=force),
+                        loop,
+                    ).result(timeout=30.0)
+                    resp_payload = {"jsonrpc": "2.0", "id": req_id, "result": res}
+                except Exception as exc:
+                    resp_payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": str(exc)}}
+                self._write_frame(stream, Frame(frame_type=FrameType.RESPONSE, request_id=req_id, payload=resp_payload))
+
+            threading.Thread(target=_run_tick, daemon=True).start()
+
+        elif method == "caelus.list_mcp_servers":
+            try:
+                srvs = self.core_service.list_mcp_servers()
+                payload = {"jsonrpc": "2.0", "id": req_id, "result": {"servers": srvs}}
+            except Exception as exc:
+                payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": str(exc)}}
+            self._write_frame(stream, Frame(frame_type=FrameType.RESPONSE, request_id=req_id, payload=payload))
+
+        elif method == "caelus.list_mcp_tools":
+            try:
+                tools = self.core_service.list_mcp_tools()
+                payload = {"jsonrpc": "2.0", "id": req_id, "result": {"tools": tools}}
+            except Exception as exc:
+                payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": str(exc)}}
+            self._write_frame(stream, Frame(frame_type=FrameType.RESPONSE, request_id=req_id, payload=payload))
+
+        elif method == "caelus.connect_mcp_server":
+            def _run_conn():
+                try:
+                    loop = self._ensure_loop()
+                    p = params if isinstance(params, dict) else {}
+                    res = asyncio.run_coroutine_threadsafe(
+                        self.core_service.connect_mcp_server(p),
+                        loop,
+                    ).result(timeout=30.0)
+                    resp_payload = {"jsonrpc": "2.0", "id": req_id, "result": res}
+                except Exception as exc:
+                    resp_payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": str(exc)}}
+                self._write_frame(stream, Frame(frame_type=FrameType.RESPONSE, request_id=req_id, payload=resp_payload))
+
+            threading.Thread(target=_run_conn, daemon=True).start()
+
+        elif method == "caelus.disconnect_mcp_server":
+            def _run_disc():
+                try:
+                    loop = self._ensure_loop()
+                    name = str(params.get("name") or "") if isinstance(params, dict) else ""
+                    res = asyncio.run_coroutine_threadsafe(
+                        self.core_service.disconnect_mcp_server(name),
+                        loop,
+                    ).result(timeout=15.0)
+                    resp_payload = {"jsonrpc": "2.0", "id": req_id, "result": res}
+                except Exception as exc:
+                    resp_payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": str(exc)}}
+                self._write_frame(stream, Frame(frame_type=FrameType.RESPONSE, request_id=req_id, payload=resp_payload))
+
+            threading.Thread(target=_run_disc, daemon=True).start()
+
+        elif method == "caelus.query_knowledge_graph":
+            def _run_kg():
+                try:
+                    loop = self._ensure_loop()
+                    p = params if isinstance(params, dict) else {}
+                    res = asyncio.run_coroutine_threadsafe(
+                        self.core_service.query_knowledge_graph(
+                            str(p.get("query") or ""),
+                            max_hops=int(p.get("max_hops", 2)),
+                            limit=int(p.get("limit", 12)),
+                        ),
+                        loop,
+                    ).result(timeout=20.0)
+                    resp_payload = {"jsonrpc": "2.0", "id": req_id, "result": res}
+                except Exception as exc:
+                    resp_payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": str(exc)}}
+                self._write_frame(stream, Frame(frame_type=FrameType.RESPONSE, request_id=req_id, payload=resp_payload))
+
+            threading.Thread(target=_run_kg, daemon=True).start()
+
         else:
             err_frame = Frame(
                 frame_type=FrameType.RESPONSE,

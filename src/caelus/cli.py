@@ -1439,6 +1439,69 @@ def handle_diagnostics_command(argv: list[str]) -> int:
     return 2
 
 
+def handle_proactive_command(argv: list[str]) -> int:
+    import argparse
+    from caelus.ipc.client import NamedPipeClient, PipeConnectionError
+
+    parser = argparse.ArgumentParser(prog="caelus proactive", description="Manage proactive rules and notifications")
+    sub = parser.add_subparsers(dest="action", required=True)
+    sub.add_parser("rules", help="List configured proactive rules")
+    p_notifs = sub.add_parser("notifications", help="List proactive notifications")
+    p_notifs.add_argument("--limit", type=int, default=20)
+    p_tick = sub.add_parser("tick", help="Trigger proactive evaluation tick")
+    p_tick.add_argument("--force", action="store_true")
+    p_ack = sub.add_parser("ack", help="Acknowledge a proactive notification")
+    p_ack.add_argument("notification_id")
+    args = parser.parse_args(argv)
+
+    client = NamedPipeClient(timeout=10.0)
+    try:
+        client.connect()
+        if args.action == "rules":
+            print(json.dumps(client.list_proactive_rules(), indent=2))
+        elif args.action == "notifications":
+            print(json.dumps(client.list_proactive_notifications(limit=args.limit), indent=2))
+        elif args.action == "tick":
+            print(json.dumps(client.trigger_proactive_tick(force=args.force), indent=2))
+        elif args.action == "ack":
+            print(json.dumps(client.ack_proactive_notification(args.notification_id), indent=2))
+        return 0
+    except PipeConnectionError as exc:
+        print(f"Daemon unavailable: {exc}")
+        return 1
+    finally:
+        client.close()
+
+
+def handle_mcp_command(argv: list[str]) -> int:
+    import argparse
+    from caelus.ipc.client import NamedPipeClient, PipeConnectionError
+
+    parser = argparse.ArgumentParser(prog="caelus mcp", description="Manage sandboxed MCP servers and tools")
+    sub = parser.add_subparsers(dest="action", required=True)
+    sub.add_parser("servers", help="List connected MCP servers")
+    sub.add_parser("tools", help="List discovered MCP tools")
+    p_disc = sub.add_parser("disconnect", help="Disconnect a connected MCP server")
+    p_disc.add_argument("name")
+    args = parser.parse_args(argv)
+
+    client = NamedPipeClient(timeout=10.0)
+    try:
+        client.connect()
+        if args.action == "servers":
+            print(json.dumps(client.list_mcp_servers(), indent=2))
+        elif args.action == "tools":
+            print(json.dumps(client.list_mcp_tools(), indent=2))
+        elif args.action == "disconnect":
+            print(json.dumps(client.disconnect_mcp_server(args.name), indent=2))
+        return 0
+    except PipeConnectionError as exc:
+        print(f"Daemon unavailable: {exc}")
+        return 1
+    finally:
+        client.close()
+
+
 def main():
     """Synchronous entrypoint for console script."""
     if len(sys.argv) > 1:
@@ -1455,6 +1518,18 @@ def main():
                 sys.exit(code)
         except KeyboardInterrupt:
             pass
+        return
+
+    if len(sys.argv) > 1 and sys.argv[1] == "proactive":
+        code = handle_proactive_command(sys.argv[2:])
+        if code != 0:
+            sys.exit(code)
+        return
+
+    if len(sys.argv) > 1 and sys.argv[1] == "mcp":
+        code = handle_mcp_command(sys.argv[2:])
+        if code != 0:
+            sys.exit(code)
         return
 
     if len(sys.argv) > 1 and sys.argv[1] == "backup":

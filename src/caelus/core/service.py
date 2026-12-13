@@ -295,6 +295,10 @@ class CaelusCoreService:
         self.consolidator: Optional[AutoDreamConsolidator] = None
         self.memory_extractor: Optional[Any] = None
         self.task_storage: Optional[Any] = None
+        from caelus.core.event_bus import EventBus
+        self.event_bus = EventBus()
+        self.proactive_engine: Optional[Any] = None
+        self.mcp_host: Optional[Any] = None
         self.recovered_plans: List[Any] = []
         self._active_plan_tasks: Dict[str, asyncio.Task[Any]] = {}
         self.telemetry = LatencyTelemetry()
@@ -1131,6 +1135,54 @@ class CaelusCoreService:
             user_name=getattr(self.cfg, "user_name", "") or "",
         )
 
+        # 7. Wire MCP Host Manager & auto-connect enabled servers in Profile A
+        if self.firewall is not None and not self.safe_mode:
+            try:
+                self.mcp_host = self.firewall.executor.get_mcp_host()
+                for srv_cfg in getattr(self.cfg, "mcp_servers", []) or []:
+                    if getattr(srv_cfg, "enabled", True):
+                        try:
+                            await self.mcp_host.connect_server(srv_cfg)
+                            await self.event_bus.publish(
+                                "mcp.server_connected",
+                                {"name": srv_cfg.name},
+                                source="core",
+                            )
+                        except Exception as mcp_err:
+                            logger.warning("Failed to connect MCP server '%s': %s", srv_cfg.name, mcp_err)
+            except Exception as exc:
+                logger.debug("MCP host initialization skipped: %s", exc)
+
+        # 8. Start ProactiveEngine if TaskStorage is ready
+        pro_cfg = getattr(self.cfg, "proactive", None)
+        if self.task_storage is not None and not self.safe_mode and (pro_cfg is None or pro_cfg.enabled):
+            from caelus.core.proactive import ProactiveEngine
+            max_ram = float(getattr(pro_cfg, "max_ram_percent", 85.0)) if pro_cfg is not None else 85.0
+            tick_s = float(getattr(pro_cfg, "tick_interval_s", 30.0)) if pro_cfg is not None else 30.0
+
+            def _should_throttle() -> bool:
+                if self.resource_governor is not None and self.resource_governor.should_throttle_background():
+                    return True
+                try:
+                    snap = self.resource_governor.snapshot() if self.resource_governor is not None else None
+                    if snap is not None and getattr(snap, "ram_percent", 0.0) > max_ram:
+                        return True
+                except Exception:
+                    pass
+                return False
+
+            self.proactive_engine = ProactiveEngine(
+                event_bus=self.event_bus,
+                task_storage=self.task_storage,
+                approval_manager=getattr(self.firewall, "approval_manager", None) if self.firewall else None,
+                ipc_push_fn=lambda et, d: self._emit_event(et, d),
+                is_busy_fn=lambda: self._active_turns > 0,
+                is_quarantined_fn=lambda: self.quarantine_mode,
+                should_throttle_fn=_should_throttle,
+                tick_interval_s=tick_s,
+            )
+            self.proactive_engine.start()
+
         self._running = True
         logger.info("CaelusCoreService started successfully (User SID: %s)", self.user_sid)
 
@@ -1152,6 +1204,18 @@ class CaelusCoreService:
                 await self.consolidator.stop()
             except Exception as exc:
                 logger.debug("autoDream stop error: %s", exc)
+
+        if self.proactive_engine is not None:
+            try:
+                await self.proactive_engine.stop()
+            except Exception as exc:
+                logger.debug("ProactiveEngine stop error: %s", exc)
+
+        if self.mcp_host is not None:
+            try:
+                await self.mcp_host.close()
+            except Exception as exc:
+                logger.debug("McpHostManager close error: %s", exc)
 
         if getattr(self, "firewall", None) is not None:
             bm = getattr(getattr(self.firewall, "executor", None), "_browser_manager", None)
@@ -2259,3 +2323,108 @@ class CaelusCoreService:
             "files": files_included,
             "size_bytes": dest.stat().st_size if dest.exists() else 0,
         }
+
+    # ── Phase 6: Proactive Intelligence, MCP Host & GraphRAG ────────────
+
+    def list_proactive_rules(self, *, enabled_only: bool = False) -> List[Dict[str, Any]]:
+        if self.task_storage is None:
+            return []
+        return self.task_storage.list_proactive_rules(enabled_only=enabled_only)
+
+    def create_proactive_rule(
+        self,
+        *,
+        name: str,
+        trigger_type: str,
+        trigger_spec: Optional[Dict[str, Any]] = None,
+        action_type: str = "notify",
+        action_spec: Optional[Dict[str, Any]] = None,
+        autonomy_level: int = 2,
+        permission_tier: int = 1,
+        user_signed: bool = False,
+        enabled: bool = True,
+    ) -> Dict[str, Any]:
+        if self.task_storage is None:
+            raise CaelusError("TaskStorage unavailable for proactive rules.")
+        return self.task_storage.create_proactive_rule(
+            name=name,
+            trigger_type=trigger_type,
+            trigger_spec=trigger_spec,
+            action_type=action_type,
+            action_spec=action_spec,
+            autonomy_level=autonomy_level,
+            permission_tier=permission_tier,
+            user_signed=user_signed,
+            enabled=enabled,
+        )
+
+    def set_proactive_rule_enabled(self, rule_id: str, enabled: bool) -> bool:
+        if self.task_storage is None:
+            return False
+        return self.task_storage.set_proactive_rule_enabled(rule_id, enabled)
+
+    def delete_proactive_rule(self, rule_id: str) -> bool:
+        if self.task_storage is None:
+            return False
+        return self.task_storage.delete_proactive_rule(rule_id)
+
+    def list_proactive_notifications(self, limit: int = 50, status: Optional[str] = None) -> List[Dict[str, Any]]:
+        if self.task_storage is None:
+            return []
+        return self.task_storage.list_proactive_notifications(limit=limit, status=status)
+
+    def ack_proactive_notification(self, notification_id: str, status: str = "read") -> bool:
+        if self.task_storage is None:
+            return False
+        return self.task_storage.update_proactive_notification_status(notification_id, status=status)
+
+    async def trigger_proactive_tick(self, *, force: bool = False) -> Dict[str, Any]:
+        if self.proactive_engine is None:
+            return {"yielded": True, "reason": "proactive_engine_unavailable", "evaluated": 0, "results": []}
+        return await self.proactive_engine.run_tick(force=force)
+
+    def list_mcp_servers(self) -> List[Dict[str, Any]]:
+        host = self.mcp_host or (self.firewall.executor.get_mcp_host() if self.firewall else None)
+        if host is None:
+            return []
+        return host.list_servers()
+
+    def list_mcp_tools(self) -> List[Dict[str, Any]]:
+        host = self.mcp_host or (self.firewall.executor.get_mcp_host() if self.firewall else None)
+        if host is None:
+            return []
+        return host.list_tools()
+
+    async def connect_mcp_server(self, server_data: Dict[str, Any]) -> Dict[str, Any]:
+        if self.quarantine_mode:
+            raise PermissionDeniedError("Cannot connect MCP servers while Core Quarantine Mode is active.")
+        from caelus.config import McpServerConfig
+        srv_cfg = McpServerConfig(**server_data)
+        host = self.mcp_host or (self.firewall.executor.get_mcp_host() if self.firewall else None)
+        if host is None:
+            raise CaelusError("MCP host manager unavailable.")
+        self.mcp_host = host
+        specs = await host.connect_server(srv_cfg)
+        await self.event_bus.publish("mcp.server_connected", {"name": srv_cfg.name, "tools": len(specs)}, source="core")
+        return {
+            "name": srv_cfg.name,
+            "connected": True,
+            "tools": [s.to_dict() for s in specs],
+        }
+
+    async def disconnect_mcp_server(self, name: str) -> Dict[str, Any]:
+        host = self.mcp_host or (self.firewall.executor.get_mcp_host() if self.firewall else None)
+        if host is None:
+            return {"name": name, "disconnected": False}
+        ok = await host.disconnect_server(name)
+        return {"name": name, "disconnected": ok}
+
+    async def query_knowledge_graph(self, query: str, max_hops: int = 2, limit: int = 12) -> Dict[str, Any]:
+        if self.graph_rag is None:
+            return {"query": query, "entities": [], "edges": [], "evidence": [], "summary": ""}
+        res = await self.graph_rag.retrieve(query, max_hops=max_hops, limit=limit)
+        if hasattr(res, "to_dict"):
+            return res.to_dict()
+        if isinstance(res, dict):
+            return res
+        return {"query": query, "result": str(res)}

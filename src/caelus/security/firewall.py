@@ -954,6 +954,16 @@ class ToolExecutor:
             self._ocr_engine = WindowsOcrEngine()
         return self._ocr_engine
 
+    def get_mcp_host(self):
+        if getattr(self, "_mcp_host", None) is None:
+            from caelus.tools.mcp_client import McpHostManager
+            registry = getattr(self._firewall, "registry", None) if self._firewall is not None else None
+            self._mcp_host = McpHostManager(
+                workspace_root=self.workspace_root,
+                tool_registry=registry,
+            )
+        return self._mcp_host
+
     @property
     def process_guard(self) -> WindowsProcessGuard:
         if self._firewall is not None:
@@ -1414,6 +1424,12 @@ class ToolExecutor:
                     timeout_ms=int(arguments.get("timeout_ms", 10000)),
                 )
             return await bm.close()
+
+        if tool_name.startswith("mcp."):
+            if _is_quarantined():
+                raise PermissionDeniedError(f"{tool_name} is blocked while Core Quarantine Mode is active.")
+            mcp_host = self.get_mcp_host()
+            return await mcp_host.call_tool(tool_name, arguments)
 
         if tool_name == "ocr_screen_region":
             ocr = self.get_ocr_engine()

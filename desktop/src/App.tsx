@@ -13,7 +13,9 @@ import { ProjectsPage } from "./components/dashboard/pages/ProjectsPage";
 import { VaultPage } from "./components/dashboard/pages/VaultPage";
 import { SettingsPage } from "./components/dashboard/pages/SettingsPage";
 import { GuidePage } from "./components/dashboard/pages/GuidePage";
-import { PlannedModulePage } from "./components/dashboard/pages/PlannedModulePage";
+import { MemoryPage } from "./components/dashboard/pages/MemoryPage";
+import { ResearchPage } from "./components/dashboard/pages/ResearchPage";
+import { IntegrationsPage } from "./components/dashboard/pages/IntegrationsPage";
 import { ContextualInspector } from "./components/dashboard/ContextualInspector";
 import { CompanionOrb, CompanionVisualState } from "./components/companion/CompanionOrb";
 import { SpeechBubble } from "./components/companion/SpeechBubble";
@@ -1137,10 +1139,19 @@ export default function App() {
             />
           )}
 
-          {(activeRoute === "memory" ||
-            activeRoute === "research" ||
-            activeRoute === "integrations") && (
-            <PlannedModulePage moduleId={activeRoute} />
+          {activeRoute === "memory" && (
+            <MemoryPage daemonConnected={daemonConnected} />
+          )}
+
+          {activeRoute === "research" && (
+            <ResearchPage
+              daemonConnected={daemonConnected}
+              sessionId={activeThreadId || "desktop-client"}
+            />
+          )}
+
+          {activeRoute === "integrations" && (
+            <IntegrationsPage daemonConnected={daemonConnected} />
           )}
         </main>
 

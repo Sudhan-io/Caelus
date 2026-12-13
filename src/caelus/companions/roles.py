@@ -84,7 +84,8 @@ class SpecialistRolePolicy:
             return False, f"Tool '{name}' is explicitly denied for specialist role '{self.id.value}'."
 
         if self.allowed_tools is not None and name not in self.allowed_tools:
-            return False, f"Tool '{name}' is outside allowlist for specialist role '{self.id.value}'."
+            if not (name.startswith("mcp.") and "mcp.*" in self.allowed_tools):
+                return False, f"Tool '{name}' is outside allowlist for specialist role '{self.id.value}'."
 
         if allowed_ceiling is not None and name not in allowed_ceiling:
             return False, f"Tool '{name}' exceeds inherited parent delegation tool allowlist."
@@ -132,6 +133,7 @@ _SCHOLAR_ALLOWED: FrozenSet[str] = frozenset({
     "browser_close",
     "tool_search",
     "call_deferred_tool",
+    "mcp.*",
 })
 
 _SCHOLAR_DENIED: FrozenSet[str] = frozenset({
@@ -170,6 +172,7 @@ _ADVISOR_ALLOWED: FrozenSet[str] = frozenset({
     "browser_close",
     "tool_search",
     "call_deferred_tool",
+    "mcp.*",
 })
 
 _ADVISOR_DENIED: FrozenSet[str] = frozenset({

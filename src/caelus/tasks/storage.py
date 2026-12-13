@@ -8,6 +8,7 @@ from pathlib import Path
 import sqlite3
 import threading
 import time
+import uuid
 from typing import Any, Dict, List, Optional, Union
 
 from caelus.tasks.models import (
@@ -188,6 +189,41 @@ class TaskStorage:
                 )
                 cur.execute(
                     "CREATE INDEX IF NOT EXISTS idx_subagent_parent ON subagent_runs(parent_session_id, created_at);"
+                )
+                cur.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS proactive_rules (
+                        id TEXT PRIMARY KEY,
+                        name TEXT NOT NULL,
+                        trigger_type TEXT NOT NULL,
+                        trigger_spec_json TEXT NOT NULL DEFAULT '{}',
+                        action_type TEXT NOT NULL DEFAULT 'notify',
+                        action_spec_json TEXT NOT NULL DEFAULT '{}',
+                        autonomy_level INTEGER NOT NULL DEFAULT 2,
+                        permission_tier INTEGER NOT NULL DEFAULT 1,
+                        user_signed INTEGER NOT NULL DEFAULT 0,
+                        enabled INTEGER NOT NULL DEFAULT 1,
+                        last_triggered_at REAL,
+                        created_at REAL NOT NULL
+                    );
+                    """
+                )
+                cur.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS proactive_notifications (
+                        id TEXT PRIMARY KEY,
+                        rule_id TEXT,
+                        level INTEGER NOT NULL DEFAULT 2,
+                        title TEXT NOT NULL,
+                        body TEXT NOT NULL DEFAULT '',
+                        status TEXT NOT NULL DEFAULT 'unread',
+                        payload_json TEXT NOT NULL DEFAULT '{}',
+                        created_at REAL NOT NULL
+                    );
+                    """
+                )
+                cur.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_proactive_notif_created ON proactive_notifications(created_at DESC);"
                 )
                 cur.execute("COMMIT;")
             except Exception:
@@ -957,6 +993,218 @@ class TaskStorage:
                 "completed_at": float(row["completed_at"]) if row["completed_at"] is not None else None,
             })
         return out
+
+    # ── Proactive Rules & Notifications ─────────────────────────────────
+
+    def create_proactive_rule(
+        self,
+        *,
+        name: str,
+        trigger_type: str,
+        trigger_spec: Optional[Dict[str, Any]] = None,
+        action_type: str = "notify",
+        action_spec: Optional[Dict[str, Any]] = None,
+        autonomy_level: int = 2,
+        permission_tier: int = 1,
+        user_signed: bool = False,
+        enabled: bool = True,
+        rule_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        rid = str(rule_id or f"rule-{uuid.uuid4().hex[:10]}")
+        now = time.time()
+        with self._lock:
+            cur = self._conn.cursor()
+            try:
+                cur.execute(
+                    """
+                    INSERT OR REPLACE INTO proactive_rules (
+                        id, name, trigger_type, trigger_spec_json, action_type, action_spec_json,
+                        autonomy_level, permission_tier, user_signed, enabled, last_triggered_at, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?);
+                    """,
+                    (
+                        rid,
+                        str(name),
+                        str(trigger_type),
+                        json.dumps(trigger_spec or {}),
+                        str(action_type),
+                        json.dumps(action_spec or {}),
+                        int(autonomy_level),
+                        int(permission_tier),
+                        1 if user_signed else 0,
+                        1 if enabled else 0,
+                        now,
+                    ),
+                )
+                self._conn.commit()
+            finally:
+                cur.close()
+        return self.get_proactive_rule(rid) or {"id": rid, "name": name}
+
+    def get_proactive_rule(self, rule_id: str) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            cur = self._conn.cursor()
+            try:
+                cur.execute("SELECT * FROM proactive_rules WHERE id = ?;", (rule_id,))
+                row = cur.fetchone()
+            finally:
+                cur.close()
+        return self._row_to_proactive_rule(row) if row else None
+
+    def list_proactive_rules(self, *, enabled_only: bool = False) -> List[Dict[str, Any]]:
+        with self._lock:
+            cur = self._conn.cursor()
+            try:
+                if enabled_only:
+                    cur.execute("SELECT * FROM proactive_rules WHERE enabled = 1 ORDER BY created_at DESC;")
+                else:
+                    cur.execute("SELECT * FROM proactive_rules ORDER BY created_at DESC;")
+                rows = cur.fetchall()
+            finally:
+                cur.close()
+        return [self._row_to_proactive_rule(row) for row in rows]
+
+    def set_proactive_rule_enabled(self, rule_id: str, enabled: bool) -> bool:
+        with self._lock:
+            cur = self._conn.cursor()
+            try:
+                cur.execute(
+                    "UPDATE proactive_rules SET enabled = ? WHERE id = ?;",
+                    (1 if enabled else 0, rule_id),
+                )
+                self._conn.commit()
+                return cur.rowcount > 0
+            finally:
+                cur.close()
+
+    def mark_proactive_rule_triggered(self, rule_id: str, triggered_at: Optional[float] = None) -> None:
+        ts = float(triggered_at if triggered_at is not None else time.time())
+        with self._lock:
+            cur = self._conn.cursor()
+            try:
+                cur.execute(
+                    "UPDATE proactive_rules SET last_triggered_at = ? WHERE id = ?;",
+                    (ts, rule_id),
+                )
+                self._conn.commit()
+            finally:
+                cur.close()
+
+    def delete_proactive_rule(self, rule_id: str) -> bool:
+        with self._lock:
+            cur = self._conn.cursor()
+            try:
+                cur.execute("DELETE FROM proactive_rules WHERE id = ?;", (rule_id,))
+                self._conn.commit()
+                return cur.rowcount > 0
+            finally:
+                cur.close()
+
+    def _row_to_proactive_rule(self, row: sqlite3.Row) -> Dict[str, Any]:
+        return {
+            "id": row["id"],
+            "name": row["name"],
+            "trigger_type": row["trigger_type"],
+            "trigger_spec": json.loads(row["trigger_spec_json"] or "{}"),
+            "action_type": row["action_type"],
+            "action_spec": json.loads(row["action_spec_json"] or "{}"),
+            "autonomy_level": int(row["autonomy_level"]),
+            "permission_tier": int(row["permission_tier"]),
+            "user_signed": bool(row["user_signed"]),
+            "enabled": bool(row["enabled"]),
+            "last_triggered_at": float(row["last_triggered_at"]) if row["last_triggered_at"] is not None else None,
+            "created_at": float(row["created_at"]),
+        }
+
+    def create_proactive_notification(
+        self,
+        *,
+        rule_id: Optional[str],
+        level: int,
+        title: str,
+        body: str,
+        status: str = "unread",
+        payload: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        nid = f"notif-{uuid.uuid4().hex[:10]}"
+        now = time.time()
+        with self._lock:
+            cur = self._conn.cursor()
+            try:
+                cur.execute(
+                    """
+                    INSERT INTO proactive_notifications (
+                        id, rule_id, level, title, body, status, payload_json, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+                    """,
+                    (
+                        nid,
+                        rule_id,
+                        int(level),
+                        str(title),
+                        str(body),
+                        str(status),
+                        json.dumps(payload or {}),
+                        now,
+                    ),
+                )
+                self._conn.commit()
+            finally:
+                cur.close()
+        return {
+            "id": nid,
+            "rule_id": rule_id,
+            "level": int(level),
+            "title": str(title),
+            "body": str(body),
+            "status": str(status),
+            "payload": dict(payload or {}),
+            "created_at": now,
+        }
+
+    def list_proactive_notifications(self, limit: int = 50, status: Optional[str] = None) -> List[Dict[str, Any]]:
+        with self._lock:
+            cur = self._conn.cursor()
+            try:
+                if status:
+                    cur.execute(
+                        "SELECT * FROM proactive_notifications WHERE status = ? ORDER BY created_at DESC LIMIT ?;",
+                        (status, int(limit)),
+                    )
+                else:
+                    cur.execute(
+                        "SELECT * FROM proactive_notifications ORDER BY created_at DESC LIMIT ?;",
+                        (int(limit),),
+                    )
+                rows = cur.fetchall()
+            finally:
+                cur.close()
+        return [
+            {
+                "id": row["id"],
+                "rule_id": row["rule_id"],
+                "level": int(row["level"]),
+                "title": row["title"],
+                "body": row["body"],
+                "status": row["status"],
+                "payload": json.loads(row["payload_json"] or "{}"),
+                "created_at": float(row["created_at"]),
+            }
+            for row in rows
+        ]
+
+    def update_proactive_notification_status(self, notification_id: str, status: str = "read") -> bool:
+        with self._lock:
+            cur = self._conn.cursor()
+            try:
+                cur.execute(
+                    "UPDATE proactive_notifications SET status = ? WHERE id = ?;",
+                    (str(status), notification_id),
+                )
+                self._conn.commit()
+                return cur.rowcount > 0
+            finally:
+                cur.close()
 
     def close(self) -> None:
         """Closes the underlying SQLite connection."""

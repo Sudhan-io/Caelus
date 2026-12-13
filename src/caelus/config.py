@@ -243,6 +243,26 @@ def _default_workspace_root() -> Path:
     return Path.cwd()
 
 
+class McpServerConfig(BaseModel):
+    """Configuration for a sandboxed stdio MCP server."""
+
+    name: str = Field(..., description="Unique server identifier used in mcp.<server>.<tool>")
+    command: str = Field(..., description="Executable command to spawn inside Profile A sandbox")
+    args: list[str] = Field(default_factory=list, description="Command arguments")
+    env: dict[str, str] = Field(default_factory=dict, description="Explicit non-secret environment variables")
+    enabled: bool = Field(default=True, description="Whether server auto-connects on startup")
+    allowed_tools: Optional[list[str]] = Field(default=None, description="Optional allowlist of server tool names")
+    default_tier: int = Field(default=2, ge=2, le=4, description="Minimum permission tier (Tier 2/3 default)")
+
+
+class ProactiveConfig(BaseModel):
+    """Configuration for the proactive intelligence engine."""
+
+    enabled: bool = Field(default=True, description="Enable proactive rule evaluation loop")
+    tick_interval_s: float = Field(default=30.0, ge=1.0, le=3600.0, description="Background tick interval in seconds")
+    max_ram_percent: float = Field(default=85.0, ge=50.0, le=98.0, description="Yield proactive work above this RAM percentage")
+
+
 class CaelusConfig(BaseModel):
     """Global CAELUS assistant settings."""
     local_model: str = Field(default="llama3.2:3b", description="Primary local Ollama model")
@@ -286,6 +306,8 @@ class CaelusConfig(BaseModel):
     logging: LoggingConfig = Field(default_factory=LoggingConfig, description="Centralized disk logging configuration")
     obsidian: ObsidianConfig = Field(default_factory=ObsidianConfig, description="Obsidian vault and knowledge graph configuration")
     companion: CompanionConfig = Field(default_factory=CompanionConfig, description="Companion persona and voice configuration")
+    mcp_servers: list["McpServerConfig"] = Field(default_factory=list, description="Configured stdio MCP servers")
+    proactive: "ProactiveConfig" = Field(default_factory=lambda: ProactiveConfig(), description="Proactive intelligence configuration")
 
     @classmethod
     def load_from_file(cls, path: Path) -> "CaelusConfig":
