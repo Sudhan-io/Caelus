@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect } from "react";
 import { IconCheck } from "../../ui/Icons";
 import { searchFilesTimeSliced } from "../../../utils/fileIndex";
+import type { SpecialistRoleId } from "./AgentsPage";
 import {
   CharacterFamily,
   SaturaCharacter,
@@ -64,6 +65,8 @@ interface ConversationPageProps {
   onDeleteThread: (threadId: string) => void;
   selectedFamily: CharacterFamily;
   onSelectFamily: (family: CharacterFamily) => void;
+  activeRole?: SpecialistRoleId;
+  onSelectRole?: (role: SpecialistRoleId) => void;
   workspaceFiles?: string[];
   pendingFileInsert?: string | null;
   onConsumePendingFileInsert?: () => void;
@@ -74,6 +77,13 @@ const COMPANION_OPTIONS: { id: CharacterFamily; label: string; tagline: string }
   { id: "thena", label: "Thena", tagline: "Warm & curious" },
   { id: "luna", label: "Luna", tagline: "Reflective & deep" },
   { id: "orbita", label: "Orbita", tagline: "Direct & pragmatic" },
+];
+
+const ROLE_OPTIONS: { id: SpecialistRoleId; label: string; hint: string }[] = [
+  { id: "companion", label: "Companion", hint: "Personal assistant" },
+  { id: "scholar", label: "Scholar", hint: "Research & KG (no shell)" },
+  { id: "architect", label: "Architect", hint: "Code, terminal & tests" },
+  { id: "advisor", label: "Advisor", hint: "Planning & delegation" },
 ];
 
 const STARTER_PROMPTS = [
@@ -98,6 +108,8 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
   onDeleteThread,
   selectedFamily,
   onSelectFamily,
+  activeRole = "companion",
+  onSelectRole,
   workspaceFiles = [],
   pendingFileInsert = null,
   onConsumePendingFileInsert,
@@ -352,28 +364,61 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
             </div>
           </div>
 
-          <div style={{ display: "flex", gap: "4px", background: "var(--bg-card)", padding: "4px", borderRadius: "999px", border: "1px solid var(--border-subtle)" }}>
-            {COMPANION_OPTIONS.map((c) => {
-              const sel = selectedFamily === c.id;
-              return (
-                <button
-                  key={c.id}
-                  onClick={() => onSelectFamily(c.id)}
-                  style={{
-                    padding: "5px 12px",
-                    borderRadius: "999px",
-                    border: "none",
-                    cursor: "pointer",
-                    fontSize: "12px",
-                    fontWeight: sel ? 600 : 400,
-                    background: sel ? "var(--text-primary)" : "transparent",
-                    color: sel ? "var(--bg-deep)" : "var(--text-secondary)",
-                  }}
-                >
-                  {c.label}
-                </button>
-              );
-            })}
+          <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
+            {onSelectRole && (
+              <div
+                title="Specialist Role (controls tool permissions & model routing)"
+                style={{ display: "flex", gap: "3px", background: "var(--bg-card)", padding: "4px", borderRadius: "999px", border: "1px solid var(--border-subtle)" }}
+              >
+                {ROLE_OPTIONS.map((r) => {
+                  const sel = activeRole === r.id;
+                  return (
+                    <button
+                      key={r.id}
+                      type="button"
+                      title={r.hint}
+                      onClick={() => onSelectRole(r.id)}
+                      style={{
+                        padding: "4px 10px",
+                        borderRadius: "999px",
+                        border: "none",
+                        cursor: "pointer",
+                        fontSize: "11px",
+                        fontWeight: sel ? 600 : 400,
+                        background: sel ? "rgba(34, 211, 238, 0.22)" : "transparent",
+                        color: sel ? "#22d3ee" : "var(--text-secondary)",
+                      }}
+                    >
+                      {r.label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            <div style={{ display: "flex", gap: "4px", background: "var(--bg-card)", padding: "4px", borderRadius: "999px", border: "1px solid var(--border-subtle)" }}>
+              {COMPANION_OPTIONS.map((c) => {
+                const sel = selectedFamily === c.id;
+                return (
+                  <button
+                    key={c.id}
+                    onClick={() => onSelectFamily(c.id)}
+                    style={{
+                      padding: "5px 12px",
+                      borderRadius: "999px",
+                      border: "none",
+                      cursor: "pointer",
+                      fontSize: "12px",
+                      fontWeight: sel ? 600 : 400,
+                      background: sel ? "var(--text-primary)" : "transparent",
+                      color: sel ? "var(--bg-deep)" : "var(--text-secondary)",
+                    }}
+                  >
+                    {c.label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
         </div>
 

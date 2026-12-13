@@ -100,6 +100,24 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
   const [contextWindow, setContextWindow] = useState("4K");
   const [maxTokens, setMaxTokens] = useState(2048);
   const [allowCloudVision, setAllowCloudVision] = useState(false);
+  const [allowCloudVault, setAllowCloudVault] = useState(false);
+  const [roleModels, setRoleModels] = useState<Record<string, string>>({});
+  const [resourceStatus, setResourceStatus] = useState<{
+    pressure_level?: string;
+    ram_used_percent?: number;
+    vram_total_gb?: number;
+    vram_free_gb?: number;
+    active_gpu_model?: string | null;
+    running_models?: Array<Record<string, unknown>>;
+  } | null>(null);
+  const [usageSummary, setUsageSummary] = useState<{
+    calls: number;
+    prompt_tokens: number;
+    completion_tokens: number;
+    cached_tokens: number;
+    estimated_cost_usd: number;
+  } | null>(null);
+  const [unloadingModel, setUnloadingModel] = useState(false);
 
   const [installedModels, setInstalledModels] = useState<string[]>([]);
   const [selectedModel, setSelectedModel] = useState<string>("llama3.2:3b");
@@ -142,6 +160,8 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
           freellmapi_base_url?: string;
           configured_providers?: Record<string, boolean>;
           allow_cloud_vision?: boolean;
+          allow_cloud_vault?: boolean;
+          role_models?: Record<string, string>;
           inference?: { temperature?: number; num_ctx?: number; max_tokens?: number | null };
         }>("get_onboarding_state");
         if (st.local_model) setSelectedModel(st.local_model);
@@ -150,11 +170,34 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
         if (st.freellmapi_base_url) setFreeLlmBaseUrl(st.freellmapi_base_url);
         if (st.configured_providers) setConfiguredMap(st.configured_providers);
         if (st.allow_cloud_vision !== undefined) setAllowCloudVision(Boolean(st.allow_cloud_vision));
+        if (st.allow_cloud_vault !== undefined) setAllowCloudVault(Boolean(st.allow_cloud_vault));
+        if (st.role_models) setRoleModels(st.role_models);
         if (st.inference) {
           if (typeof st.inference.temperature === "number") setTemperature(st.inference.temperature);
           if (typeof st.inference.num_ctx === "number") setContextWindow(ctxToLabel(st.inference.num_ctx));
           if (typeof st.inference.max_tokens === "number") setMaxTokens(st.inference.max_tokens);
         }
+      } catch {}
+      try {
+        const [resStat, usg] = await Promise.all([
+          invoke<{
+            pressure_level?: string;
+            ram_used_percent?: number;
+            vram_total_gb?: number;
+            vram_free_gb?: number;
+            active_gpu_model?: string | null;
+            running_models?: Array<Record<string, unknown>>;
+          }>("get_resource_status"),
+          invoke<{
+            calls: number;
+            prompt_tokens: number;
+            completion_tokens: number;
+            cached_tokens: number;
+            estimated_cost_usd: number;
+          }>("get_usage_summary", { sinceTs: null }),
+        ]);
+        setResourceStatus(resStat);
+        setUsageSummary(usg);
       } catch {}
     } catch {}
   };
@@ -386,6 +429,7 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
     num_ctx?: number;
     max_tokens?: number;
     allow_cloud_vision?: boolean;
+    allow_cloud_vault?: boolean;
   }) => {
     if (!isTauri) return;
     try {
@@ -427,6 +471,63 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
           {hwProfile.vram_warning && (
             <div style={{ marginTop: "8px", fontSize: "12px", color: "#fbbf24" }}>
               ⚠ {hwProfile.vram_warning}
+            </div>
+          )}
+        </div>
+      )}
+
+      {(resourceStatus || usageSummary) && (
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: "14px", marginBottom: "16px" }}>
+          {resourceStatus && (
+            <div className="card-cockpit" style={{ padding: "14px 18px" }}>
+              <div className="card-header" style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <span className="card-badge">RESOURCE GOVERNOR</span>
+                <span className="status-pill font-mono">{String(resourceStatus.pressure_level || "normal").toUpperCase()}</span>
+              </div>
+              <div className="control-sub" style={{ marginTop: "6px" }}>
+                RAM Used: <strong>{resourceStatus.ram_used_percent ?? 0}%</strong> ·
+                VRAM Free: <strong>{resourceStatus.vram_free_gb ?? 0} / {resourceStatus.vram_total_gb ?? 0} GB</strong>
+              </div>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: "8px", gap: "8px" }}>
+                <span className="font-mono" style={{ fontSize: "11px", opacity: 0.8 }}>
+                  Resident GPU: {resourceStatus.active_gpu_model || ((resourceStatus.running_models || [])[0]?.name as string) || "idle"}
+                </span>
+                <button
+                  type="button"
+                  className="provider-action-btn"
+                  disabled={unloadingModel}
+                  onClick={async () => {
+                    if (!isTauri) return;
+                    setUnloadingModel(true);
+                    try {
+                      const { invoke } = await import("@tauri-apps/api/core");
+                      await invoke("unload_local_model", { model: selectedModel });
+                      await refreshHardwareAndState();
+                    } catch {} finally {
+                      setUnloadingModel(false);
+                    }
+                  }}
+                >
+                  {unloadingModel ? "Unloading..." : "Unload VRAM"}
+                </button>
+              </div>
+            </div>
+          )}
+          {usageSummary && (
+            <div className="card-cockpit" style={{ padding: "14px 18px" }}>
+              <div className="card-header" style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <span className="card-badge">COST LEDGER (usage.db)</span>
+                <span className="font-mono" style={{ fontSize: "12px", color: "#22d3ee" }}>
+                  ${usageSummary.estimated_cost_usd.toFixed(4)}
+                </span>
+              </div>
+              <div className="control-sub" style={{ marginTop: "6px" }}>
+                Calls: <strong>{usageSummary.calls}</strong> · Prompt: <strong>{usageSummary.prompt_tokens}</strong> ·
+                Completion: <strong>{usageSummary.completion_tokens}</strong>
+              </div>
+              <div className="font-mono" style={{ fontSize: "11px", opacity: 0.75, marginTop: "6px" }}>
+                Cached tokens: {usageSummary.cached_tokens}
+              </div>
             </div>
           )}
         </div>
@@ -508,6 +609,18 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
                   }}
                 />
                 <span>Permit cloud Vision screenshot upload</span>
+              </label>
+              <label style={{ display: "flex", alignItems: "center", gap: "6px", marginTop: "6px", fontSize: "11px", cursor: "pointer" }}>
+                <input
+                  type="checkbox"
+                  checked={allowCloudVault}
+                  onChange={(e) => {
+                    const next = e.target.checked;
+                    setAllowCloudVault(next);
+                    void handlePersistInference({ allow_cloud_vault: next });
+                  }}
+                />
+                <span>Permit sending Obsidian vault &amp; memory context to cloud (DLP)</span>
               </label>
             </div>
           </div>
@@ -775,6 +888,33 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
                     >
                       {tok}
                     </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="param-select-group" style={{ gridColumn: "1 / -1" }}>
+                <span className="param-title">Specialist Role Model Overrides</span>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: "8px", marginTop: "6px" }}>
+                  {(["companion", "scholar", "architect", "advisor"] as const).map((rId) => (
+                    <div key={rId} style={{ display: "flex", gap: "6px", alignItems: "center" }}>
+                      <span className="font-mono" style={{ fontSize: "11px", minWidth: "74px" }}>{rId.toUpperCase()}</span>
+                      <input
+                        type="text"
+                        className="onboarding-input font-mono"
+                        style={{ padding: "4px 8px", fontSize: "11px" }}
+                        placeholder="default model"
+                        value={roleModels[rId] || ""}
+                        onChange={(e) => setRoleModels((prev) => ({ ...prev, [rId]: e.target.value }))}
+                        onBlur={async (e) => {
+                          if (!isTauri) return;
+                          try {
+                            const { invoke } = await import("@tauri-apps/api/core");
+                            await invoke("set_role_model", { roleId: rId, model: e.target.value.trim() || null });
+                            setParamSaveStatus(`Saved ${rId} model override`);
+                          } catch {}
+                        }}
+                      />
+                    </div>
                   ))}
                 </div>
               </div>

@@ -313,6 +313,19 @@ class CaelusCoreService:
             or "satura"
         )
         self._companions: Dict[str, Any] = {}
+        from caelus.companions.roles import DEFAULT_SPECIALIST_ROLE_ID, normalize_role_id
+        raw_role = (
+            getattr(comp_cfg, "active_role", None)
+            or getattr(comp_cfg, "default_role", None)
+            or DEFAULT_SPECIALIST_ROLE_ID
+        )
+        try:
+            self.active_role_id: str = normalize_role_id(raw_role)
+        except ValueError:
+            self.active_role_id = DEFAULT_SPECIALIST_ROLE_ID
+        self._session_roles: Dict[str, str] = {}
+        self._session_cancel_tokens: Dict[str, Any] = {}
+        self.subagent_supervisor: Optional[Any] = None
 
     def register_event_sink(self, sink: Callable[[str, Dict[str, Any]], Any]) -> None:
         """Registers a callback(event_name, data) for unsolicited daemon push events."""
@@ -391,6 +404,112 @@ class CaelusCoreService:
         """Returns the Kokoro voice ID for the active (or specified) companion."""
         return self.get_active_companion(companion_id).voice_id
 
+    def get_active_role(
+        self,
+        session_id: Optional[str] = None,
+        role_id: Optional[str] = None,
+    ):
+        """Returns the SpecialistRolePolicy for role_id, session_id, or service default."""
+        from caelus.companions.roles import get_specialist_role
+        if role_id is not None:
+            return get_specialist_role(role_id)
+        if session_id and session_id in self._session_roles:
+            return get_specialist_role(self._session_roles[session_id])
+        return get_specialist_role(self.active_role_id)
+
+    def set_active_role(
+        self,
+        role_id: str,
+        session_id: Optional[str] = None,
+    ):
+        """Validates and activates a functional SpecialistRole independently of CompanionIdentity."""
+        from caelus.companions.roles import get_specialist_role
+        policy = get_specialist_role(role_id)
+        canonical = policy.id.value
+        if session_id:
+            self._session_roles[session_id] = canonical
+        else:
+            self.active_role_id = canonical
+            self._session_roles["default"] = canonical
+            comp_cfg = getattr(self.cfg, "companion", None)
+            if comp_cfg is not None:
+                comp_cfg.active_role = canonical
+                self._save_config()
+        if self.firewall is not None and hasattr(self.firewall, "set_session_role"):
+            target_sid = session_id or "default"
+            self.firewall.set_session_role(target_sid, canonical)
+        if self.memory_store is not None and not self.quarantine_mode and hasattr(self.memory_store, "_sync_set_session_role"):
+            try:
+                self.memory_store._sync_set_session_role(
+                    session_id or "default",
+                    canonical,
+                    companion_id=self.active_companion_id,
+                )
+            except Exception as exc:
+                logger.debug("Could not persist session role: %s", exc)
+        return policy
+
+    def list_roles(self) -> List[Dict[str, Any]]:
+        """Returns metadata and RBAC summaries for all four specialist roles."""
+        from caelus.companions.roles import list_specialist_roles
+        return list_specialist_roles()
+
+    def list_subagent_runs(
+        self,
+        limit: int = 50,
+        parent_session_id: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        """Returns bounded subagent delegation audit trace records."""
+        if self.subagent_supervisor is not None:
+            return self.subagent_supervisor.list_runs(limit=limit, parent_session_id=parent_session_id)
+        if self.task_storage is not None and hasattr(self.task_storage, "list_subagent_runs"):
+            return self.task_storage.list_subagent_runs(limit=limit, parent_session_id=parent_session_id)
+        return []
+
+    async def delegate_subtasks(
+        self,
+        specs: List[Dict[str, Any]],
+        parent_session_id: str = "default",
+        parent_role_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Delegates one or more bounded specialist subtasks under parent_role_id supervision."""
+        if self.subagent_supervisor is None:
+            raise RuntimeError("SubagentSupervisor is not initialized. Call start() first.")
+        from caelus.agent.supervisor import SubagentTaskSpec
+        active_parent_role = parent_role_id or self.get_active_role(session_id=parent_session_id).id.value
+        task_specs = [
+            SubagentTaskSpec(
+                target_role=str(s.get("target_role") or "scholar"),
+                objective=str(s.get("objective") or ""),
+                context_slice=str(s.get("context_slice") or ""),
+                companion_id=s.get("companion_id") or self.active_companion_id,
+                max_tool_turns=int(s.get("max_tool_turns", 4)),
+                max_tokens=s.get("max_tokens", 1024),
+                timeout_seconds=float(s.get("timeout_seconds", 90.0)),
+                expected_format=s.get("expected_format"),
+            )
+            for s in specs
+        ]
+        parent_tok = self._session_cancel_tokens.get(parent_session_id)
+        return await self.subagent_supervisor.delegate_batch(
+            task_specs,
+            parent_session_id=parent_session_id,
+            parent_role_id=active_parent_role,
+            parent_cancel_token=parent_tok,
+        )
+
+    def cancel_active_turn(self, session_id: str, reason: str = "Turn cancelled by user") -> bool:
+        """Cancels an active turn's CancellationToken and cascades immediately to child subagents."""
+        cancelled_any = False
+        tok = self._session_cancel_tokens.get(session_id)
+        if tok is not None and not tok.is_cancelled:
+            tok.cancel(reason)
+            cancelled_any = True
+        if self.subagent_supervisor is not None:
+            if self.subagent_supervisor.cancel_children(session_id, reason=reason) > 0:
+                cancelled_any = True
+        return cancelled_any
+
     def list_local_models(self) -> Dict[str, Any]:
         """Returns installed Ollama models and the currently active local model."""
         from caelus.gateway.ollama_provider import get_installed_ollama_models
@@ -450,6 +569,8 @@ class CaelusCoreService:
             inf.flash_attention = bool(updates["flash_attention"])
         if "allow_cloud_vision" in updates:
             self.cfg.allow_cloud_vision = bool(updates["allow_cloud_vision"])
+        if "allow_cloud_vault" in updates:
+            self.cfg.allow_cloud_vault = bool(updates["allow_cloud_vault"])
         if getattr(self.gateway, "ollama", None) is not None and hasattr(self.gateway.ollama, "inference_config"):
             self.gateway.ollama.inference_config = inf
         self._save_config()
@@ -460,6 +581,7 @@ class CaelusCoreService:
             "keep_alive": inf.keep_alive,
             "flash_attention": inf.flash_attention,
             "allow_cloud_vision": self.cfg.allow_cloud_vision,
+            "allow_cloud_vault": self.cfg.allow_cloud_vault,
         }
 
     def get_hardware_profile(self) -> Dict[str, Any]:
@@ -611,6 +733,7 @@ class CaelusCoreService:
             "vision_model": getattr(self.cfg, "vision_model", None),
             "ollama_url": getattr(self.cfg, "ollama_url", "http://localhost:11434"),
             "allow_cloud_vision": bool(getattr(self.cfg, "allow_cloud_vision", False)),
+            "allow_cloud_vault": bool(getattr(self.cfg, "allow_cloud_vault", False)),
             "cloud_provider": getattr(self.cfg, "cloud_provider", "openrouter"),
             "cloud_models": dict(getattr(self.cfg, "cloud_models", {}) or {}),
             "freellmapi_base_url": getattr(self.cfg, "freellmapi_base_url", "http://localhost:3001/v1"),
@@ -627,9 +750,12 @@ class CaelusCoreService:
                 "enabled": bool(getattr(obs_cfg, "enabled", False)) if obs_cfg else False,
                 "vault_path": str(obs_cfg.vault_path) if (obs_cfg and obs_cfg.vault_path) else "",
                 "caelus_folder": getattr(obs_cfg, "caelus_folder", "_caelus") if obs_cfg else "_caelus",
+                "sync_mode": getattr(obs_cfg, "sync_mode", "auto_watch") if obs_cfg else "auto_watch",
             },
             "active_companion": self.active_companion_id,
             "default_companion": getattr(comp_cfg, "default_companion", "satura") if comp_cfg else "satura",
+            "active_role": self.active_role_id,
+            "role_models": dict(getattr(comp_cfg, "role_models", {}) or {}) if comp_cfg else {},
             "voice_ready": {
                 "kokoro_ready": kokoro_ready,
                 "tts_model_path": str(speech_cfg.resolved_tts_model_path) if (speech_cfg and speech_cfg.resolved_tts_model_path) else None,
@@ -996,6 +1122,15 @@ class CaelusCoreService:
             )
             self.consolidator.start()
 
+        from caelus.agent.supervisor import SubagentSupervisor
+        self.subagent_supervisor = SubagentSupervisor(
+            gateway=self.gateway,
+            firewall=self.firewall,
+            storage=self.task_storage,
+            compactor=self.compactor,
+            user_name=getattr(self.cfg, "user_name", "") or "",
+        )
+
         self._running = True
         logger.info("CaelusCoreService started successfully (User SID: %s)", self.user_sid)
 
@@ -1017,6 +1152,14 @@ class CaelusCoreService:
                 await self.consolidator.stop()
             except Exception as exc:
                 logger.debug("autoDream stop error: %s", exc)
+
+        if getattr(self, "firewall", None) is not None:
+            bm = getattr(getattr(self.firewall, "executor", None), "_browser_manager", None)
+            if bm is not None:
+                try:
+                    await bm.close()
+                except Exception as exc:
+                    logger.debug("BrowserSessionManager close error: %s", exc)
 
         if self.task_storage is not None:
             try:
@@ -1084,6 +1227,7 @@ class CaelusCoreService:
         model: Optional[str] = None,
         fallback_model: Optional[str] = None,
         cloud_provider: Optional[str] = None,
+        role_id: Optional[str] = None,
     ) -> AsyncIterator[TurnEvent]:
         """Dispatches a user turn through the cognitive orchestrator, streaming TurnEvents."""
         if not self._running:
@@ -1103,6 +1247,7 @@ class CaelusCoreService:
                 model=model,
                 fallback_model=fallback_model,
                 cloud_provider=cloud_provider,
+                role_id=role_id,
             ):
                 yield _ev
         finally:
@@ -1119,11 +1264,26 @@ class CaelusCoreService:
         model: Optional[str] = None,
         fallback_model: Optional[str] = None,
         cloud_provider: Optional[str] = None,
+        role_id: Optional[str] = None,
     ) -> AsyncIterator[TurnEvent]:
 
         if not ephemeral and companion_id:
             self.set_active_companion(companion_id)
         companion = self.get_active_companion(companion_id)
+        if not ephemeral and role_id:
+            self.set_active_role(role_id, session_id=session_id)
+        elif session_id not in self._session_roles and self.memory_store is not None and not self.quarantine_mode:
+            try:
+                saved_role = await self.memory_store.get_session_role(session_id)
+                if saved_role:
+                    self._session_roles[session_id] = saved_role
+            except Exception:
+                pass
+        role_policy = self.get_active_role(session_id=session_id, role_id=role_id)
+        if self.firewall is not None and hasattr(self.firewall, "set_session_role"):
+            target_fw_sid = f"{session_id}:btw" if ephemeral else session_id
+            self.firewall.set_session_role(target_fw_sid, role_policy.id.value)
+
         if self.quarantine_mode:
             companion.learned_traits = []
         elif self.memory_store is not None:
@@ -1136,12 +1296,18 @@ class CaelusCoreService:
         else:
             turn_policy = getattr(self.gateway, "policy", RoutingPolicy.LOCAL_ONLY)
 
+        comp_cfg = getattr(self.cfg, "companion", None)
+        role_model_map = getattr(comp_cfg, "role_models", {}) if comp_cfg is not None else {}
+        role_model_override = role_model_map.get(role_policy.id.value) if isinstance(role_model_map, dict) else None
+        effective_local_model = model or (role_model_override if turn_policy != RoutingPolicy.CLOUD_ONLY else None)
+        effective_fallback_model = fallback_model or (role_model_override if turn_policy == RoutingPolicy.CLOUD_ONLY else None)
+
         turn_gateway = _ScopedGatewayProxy(
             self.gateway,
             turn_policy,
             allow_cloud_vision=bool(getattr(self.cfg, "allow_cloud_vision", False)),
-            local_model_override=model,
-            fallback_model_override=fallback_model,
+            local_model_override=effective_local_model,
+            fallback_model_override=effective_fallback_model,
             cloud_provider_override=cloud_provider,
             allow_cloud_vault=bool(getattr(self.cfg, "allow_cloud_vault", False)),
         )
@@ -1163,10 +1329,9 @@ class CaelusCoreService:
             else:
                 history = []
 
-            persona_prompt = companion.build_system_prompt()
+            from caelus.companions.roles import compose_system_prompt
             user_name = (getattr(self.cfg, "user_name", "") or "").strip()
-            if user_name:
-                persona_prompt = f"{persona_prompt}\n\n[User Profile]\nThe user's preferred name is {user_name}."
+            persona_prompt = compose_system_prompt(companion, role_policy, user_name=user_name)
             if history and history[0].role == Role.SYSTEM:
                 history[0] = ChatMessage(role=Role.SYSTEM, content=persona_prompt)
             else:
@@ -1243,11 +1408,10 @@ class CaelusCoreService:
             else:
                 history = self._session_histories[session_id]
 
-            # Ensure companion persona system prompt is up-to-date at index 0
-            persona_prompt = companion.build_system_prompt()
+            # Ensure companion persona + specialist role system prompt is up-to-date at index 0
+            from caelus.companions.roles import compose_system_prompt
             user_name = (getattr(self.cfg, "user_name", "") or "").strip()
-            if user_name:
-                persona_prompt = f"{persona_prompt}\n\n[User Profile]\nThe user's preferred name is {user_name}."
+            persona_prompt = compose_system_prompt(companion, role_policy, user_name=user_name)
             if history and history[0].role == Role.SYSTEM:
                 history[0] = ChatMessage(role=Role.SYSTEM, content=persona_prompt)
             else:
@@ -1304,13 +1468,19 @@ class CaelusCoreService:
 
             had_error = False
             assistant_final_text = ""
+            from caelus.agent.orchestrator import CancellationToken
+            turn_cancel_token = CancellationToken()
+            self._session_cancel_tokens[session_id] = turn_cancel_token
             tt_main = self.telemetry.start_turn(
                 interaction_type="text",
                 metadata={"session_id": session_id, "ephemeral": False},
             )
             try:
                 turn_tools_kw = {} if bool(getattr(self.cfg, "enable_tools_in_chat", True)) else {"tools": []}
-                async for event in turn_orch.run_turn(history, session_id=session_id, **turn_tools_kw):
+                run_kw = dict(turn_tools_kw)
+                if not use_injected_orch:
+                    run_kw["cancellation_token"] = turn_cancel_token
+                async for event in turn_orch.run_turn(history, session_id=session_id, **run_kw):
                     if isinstance(event, TokenChunk):
                         tt_main.record_first_token()
                         tt_main.increment_tokens()
@@ -1324,6 +1494,8 @@ class CaelusCoreService:
                 had_error = True
                 raise
             finally:
+                if self._session_cancel_tokens.get(session_id) is turn_cancel_token:
+                    self._session_cancel_tokens.pop(session_id, None)
                 with self.telemetry._lock:
                     self.telemetry._active_turns.pop(tt_main.turn_id, None)
                 if had_error:
@@ -1335,6 +1507,8 @@ class CaelusCoreService:
             # Persist session & personality growth if completed without error
             if not had_error and self.memory_store and not self.quarantine_mode:
                 try:
+                    await self.memory_store.save_session(session_id, history, role_id=role_policy.id.value)
+                except TypeError:
                     await self.memory_store.save_session(session_id, history)
                 except Exception as s_err:
                     logger.warning("Failed saving session history: %s", s_err)
@@ -1421,6 +1595,9 @@ class CaelusCoreService:
             "user_name": getattr(self.cfg, "user_name", "") or "",
             "onboarding_completed": bool(getattr(self.cfg, "onboarding_completed", False)),
             "recovered_plans_count": len(self.recovered_plans),
+            "active_companion": self.active_companion_id,
+            "active_role": self.active_role_id,
+            "subagent_runs_count": len(self.list_subagent_runs(limit=100)) if self._running else 0,
             "kg_stats": kg_stats,
             "version": "1.0.0",
         }
@@ -1777,8 +1954,109 @@ class CaelusCoreService:
                 "source": r.source,
                 "created_at": r.created_at,
                 "trust_tier": getattr(getattr(r, "trust_tier", None), "value", str(getattr(r, "trust_tier", "trusted"))),
+                "memory_type": getattr(r, "memory_type", "semantic"),
+                "confidence": getattr(r, "confidence", 1.0),
+                "salience": getattr(r, "salience", 0.5),
+                "valid_from": getattr(r, "valid_from", None),
+                "valid_until": getattr(r, "valid_until", None),
+                "superseded_by": getattr(r, "superseded_by", None),
             })
         return out
+
+    def get_usage_summary(self, since_ts: Optional[float] = None) -> Dict[str, Any]:
+        """Returns aggregated token usage and estimated USD cost from CostLedger."""
+        if self.cost_ledger is None or not hasattr(self.cost_ledger, "get_summary"):
+            return {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0, "cached_tokens": 0, "estimated_cost_usd": 0.0}
+        return self.cost_ledger.get_summary(since_ts=since_ts)
+
+    def get_resource_status(self) -> Dict[str, Any]:
+        """Returns live RAM, VRAM, pressure level, and running Ollama model status."""
+        if self.resource_governor is None or not hasattr(self.resource_governor, "get_snapshot"):
+            return {"pressure_level": "unknown", "ram_used_percent": 0.0, "vram_total_gb": 0.0, "vram_free_gb": 0.0, "running_models": []}
+        snap = self.resource_governor.get_snapshot(ollama_url=getattr(self.cfg, "ollama_url", "http://localhost:11434"))
+        data = snap.model_dump(mode="json") if hasattr(snap, "model_dump") else dict(snap)
+        data["active_gpu_model"] = getattr(self.resource_governor, "active_gpu_model", None)
+        return data
+
+    async def unload_local_model(self, model: Optional[str] = None) -> Dict[str, Any]:
+        """Explicitly unloads the local Ollama model from VRAM (keep_alive=0)."""
+        ollama = getattr(self.gateway, "ollama", None)
+        target = model or getattr(ollama, "model", None) or getattr(self.cfg, "local_model", "llama3.2:3b")
+        unloaded = False
+        if ollama is not None and hasattr(ollama, "unload_model"):
+            unloaded = bool(await ollama.unload_model(model=target))
+        if self.resource_governor is not None and hasattr(self.resource_governor, "_active_gpu_model"):
+            self.resource_governor._active_gpu_model = None
+        return {"model": target, "unloaded": unloaded}
+
+    def get_obsidian_status(self) -> Dict[str, Any]:
+        """Returns Obsidian live watcher state, sync_mode, and KG node/edge counts."""
+        obs_cfg = getattr(self.cfg, "obsidian", None)
+        kg_stats = {"nodes": 0, "edges": 0}
+        if self.memory_store is not None and not getattr(self.memory_store, "_closed", False) and hasattr(self.memory_store, "get_kg_stats_sync"):
+            try:
+                kg_stats = self.memory_store.get_kg_stats_sync()
+            except Exception:
+                pass
+        watching = bool(self.obsidian_sync is not None and getattr(self.obsidian_sync, "_observer", None) is not None)
+        return {
+            "enabled": bool(getattr(obs_cfg, "enabled", False)) if obs_cfg else False,
+            "vault_path": str(obs_cfg.vault_path) if (obs_cfg and obs_cfg.vault_path) else "",
+            "sync_mode": getattr(obs_cfg, "sync_mode", "auto_watch") if obs_cfg else "auto_watch",
+            "debounce_ms": int(getattr(obs_cfg, "debounce_ms", 500)) if obs_cfg else 500,
+            "watching": watching,
+            "kg_stats": kg_stats,
+        }
+
+    def set_obsidian_sync_mode(self, sync_mode: str) -> Dict[str, Any]:
+        """Switches Obsidian sync_mode between auto_watch, manual_only, and paused."""
+        clean = (sync_mode or "").strip().lower()
+        if clean not in ("auto_watch", "manual_only", "paused"):
+            raise ValueError("sync_mode must be 'auto_watch', 'manual_only', or 'paused'.")
+        obs_cfg = getattr(self.cfg, "obsidian", None)
+        if obs_cfg is not None:
+            obs_cfg.sync_mode = clean  # type: ignore[assignment]
+            self._save_config()
+        if self.obsidian_sync is not None:
+            if clean == "auto_watch":
+                try:
+                    self.obsidian_sync.start()
+                except Exception as exc:
+                    logger.debug("Obsidian watcher start warning: %s", exc)
+            else:
+                try:
+                    self.obsidian_sync.stop()
+                except Exception as exc:
+                    logger.debug("Obsidian watcher stop warning: %s", exc)
+        return self.get_obsidian_status()
+
+    def set_role_model(self, role_id: str, model: Optional[str]) -> Dict[str, Any]:
+        """Sets or clears a per-specialist-role local/cloud model override."""
+        from caelus.companions.roles import normalize_role_id
+        canonical = normalize_role_id(role_id)
+        comp_cfg = getattr(self.cfg, "companion", None)
+        if comp_cfg is not None:
+            if not isinstance(getattr(comp_cfg, "role_models", None), dict):
+                comp_cfg.role_models = {}
+            clean_m = (model or "").strip()
+            if clean_m:
+                comp_cfg.role_models[canonical] = clean_m
+            else:
+                comp_cfg.role_models.pop(canonical, None)
+            self._save_config()
+            return {"role_id": canonical, "role_models": dict(comp_cfg.role_models)}
+        return {"role_id": canonical, "role_models": {}}
+
+    async def run_memory_consolidation(self) -> Dict[str, Any]:
+        """Triggers an immediate autoDream consolidation pass (blocked under quarantine)."""
+        self._ensure_memory_read_allowed()
+        if self.consolidator is None:
+            raise RuntimeError("AutoDreamConsolidator is not initialized.")
+        res = await self.consolidator.run_once()
+        return {
+            "result": res if isinstance(res, dict) else {"status": "completed"},
+            "autodream_cycles": getattr(self.consolidator, "cycles_completed", 0),
+        }
 
     async def delete_memory(self, record_id: str) -> Dict[str, Any]:
         """Deletes a memory record and appends a cryptographic deletion tombstone."""

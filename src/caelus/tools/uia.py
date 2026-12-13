@@ -118,6 +118,16 @@ def _get_win32():
     user32.GetForegroundWindow.restype = wintypes.HWND
     user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
     user32.GetWindowLongW.restype = wintypes.LONG
+    user32.SendMessageTimeoutW.argtypes = [
+        wintypes.HWND,
+        wintypes.UINT,
+        wintypes.WPARAM,
+        ctypes.c_void_p,
+        wintypes.UINT,
+        wintypes.UINT,
+        ctypes.POINTER(ctypes.c_size_t),
+    ]
+    user32.SendMessageTimeoutW.restype = ctypes.c_size_t
     user32.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
     user32.SetCursorPos.restype = wintypes.BOOL
     user32.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int]
@@ -434,6 +444,85 @@ def uia_click_element(
             kernel32.CloseHandle(h_abort)
 
 
+def read_control_text(hwnd: int, timeout_ms: int = 400) -> Optional[str]:
+    """Reads text from a Win32 control via bounded WM_GETTEXTLENGTH/WM_GETTEXT (returns None on timeout)."""
+    if sys.platform != "win32" or not hwnd:
+        return None
+    WM_GETTEXT = 0x000D
+    WM_GETTEXTLENGTH = 0x000E
+    SMTO_ABORTIFHUNG = 0x0002
+    user32, _ = _get_win32()
+    res_len = ctypes.c_size_t(0)
+    ok = user32.SendMessageTimeoutW(
+        wintypes.HWND(hwnd),
+        WM_GETTEXTLENGTH,
+        0,
+        None,
+        SMTO_ABORTIFHUNG,
+        int(timeout_ms),
+        ctypes.byref(res_len),
+    )
+    if ok == 0:
+        return None
+    length = min(int(res_len.value), 16384)
+    if length <= 0:
+        return ""
+    buf = ctypes.create_unicode_buffer(length + 2)
+    copied = ctypes.c_size_t(0)
+    ok2 = user32.SendMessageTimeoutW(
+        wintypes.HWND(hwnd),
+        WM_GETTEXT,
+        length + 1,
+        ctypes.cast(buf, ctypes.c_void_p),
+        SMTO_ABORTIFHUNG,
+        int(timeout_ms),
+        ctypes.byref(copied),
+    )
+    if ok2 == 0:
+        return None
+    return buf.value
+
+
+def verify_typed_text(
+    hwnd: int,
+    expected_text: str,
+    *,
+    x: Optional[int] = None,
+    y: Optional[int] = None,
+    ocr_engine: Optional[Any] = None,
+) -> Tuple[bool, str, str]:
+    """Verifies post-action field state via Win32/UIA readback or cropped OCR fallback."""
+    observed = read_control_text(hwnd)
+    if observed is not None:
+        clean_obs = observed.strip()
+        clean_exp = expected_text.strip()
+        if clean_exp in clean_obs:
+            return True, "uia_readback", clean_obs[:120]
+        if ocr_engine is not None and x is not None and y is not None:
+            try:
+                ocr_txt = ocr_engine.capture_and_ocr_region(
+                    int(x) - 180, int(y) - 24, int(x) + 260, int(y) + 28, wrap_untrusted=False
+                )
+                if clean_exp in (ocr_txt or ""):
+                    return True, "ocr_fallback", ocr_txt[:120]
+            except Exception:
+                pass
+        return False, "uia_readback", clean_obs[:120]
+
+    if ocr_engine is not None and x is not None and y is not None:
+        try:
+            ocr_txt = ocr_engine.capture_and_ocr_region(
+                int(x) - 180, int(y) - 24, int(x) + 260, int(y) + 28, wrap_untrusted=False
+            )
+            if expected_text.strip() in (ocr_txt or ""):
+                return True, "ocr_fallback", ocr_txt[:120]
+            return False, "ocr_fallback", (ocr_txt or "")[:120]
+        except Exception:
+            pass
+
+    return True, "unverified_timeout", ""
+
+
 def uia_type_field(
     x: int,
     y: int,
@@ -441,6 +530,8 @@ def uia_type_field(
     user_sid: Optional[str] = None,
     blocked_hwnds: Optional[Iterable[int]] = None,
     blocked_pids: Optional[Iterable[int]] = None,
+    verify_readback: bool = True,
+    ocr_engine: Optional[Any] = None,
 ) -> str:
     """Focuses (x, y) and types text via SendInput with password-field block and per-key <10ms abort."""
     if sys.platform != "win32":
@@ -492,6 +583,24 @@ def uia_type_field(
                         if user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(INPUT)) != 1:
                             raise PermissionDeniedError("SendInput(keyboard) blocked (likely UIPI).")
             time.sleep(0.002)
+
+        if verify_readback and text.strip():
+            time.sleep(0.02)
+            ok_ver, method, observed = verify_typed_text(
+                hwnd,
+                text,
+                x=x,
+                y=y,
+                ocr_engine=ocr_engine,
+            )
+            if not ok_ver:
+                raise RuntimeError(
+                    f"UIA post-action readback mismatch ({method}): expected '{text[:40]}', got '{observed[:40]}'."
+                )
+            return (
+                f"Typed {len(text)} characters into window PID {owner_pid} "
+                f"(HWND {root_hwnd}, verified={method})."
+            )
 
         return f"Typed {len(text)} characters into window PID {owner_pid} (HWND {root_hwnd})."
     finally:

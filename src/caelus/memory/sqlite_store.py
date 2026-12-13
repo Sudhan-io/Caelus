@@ -174,11 +174,28 @@ class SQLiteMemoryStore:
                         name TEXT,
                         tool_calls TEXT,
                         tool_call_id TEXT,
+                        role_id TEXT NOT NULL DEFAULT 'companion',
                         created_at REAL NOT NULL,
                         PRIMARY KEY (session_id, sequence)
                     );
                 """)
+                cur.execute("PRAGMA table_info(active_sessions);")
+                act_cols = {row["name"] for row in cur.fetchall()}
+                if "role_id" not in act_cols:
+                    try:
+                        cur.execute("ALTER TABLE active_sessions ADD COLUMN role_id TEXT NOT NULL DEFAULT 'companion';")
+                    except Exception:
+                        pass
                 cur.execute("CREATE INDEX IF NOT EXISTS idx_active_sessions_id ON active_sessions(session_id);")
+
+                cur.execute("""
+                    CREATE TABLE IF NOT EXISTS session_roles (
+                        session_id TEXT PRIMARY KEY,
+                        role_id TEXT NOT NULL DEFAULT 'companion',
+                        companion_id TEXT,
+                        updated_at REAL NOT NULL
+                    );
+                """)
 
                 # Incremental session summaries for non-destructive Stage 2 compaction
                 cur.execute("""
@@ -1020,11 +1037,91 @@ class SQLiteMemoryStore:
                 cur.close()
             return [self._row_to_memory_record(row) for row in rows]
 
-    async def save_session(self, session_id: str, messages: List[ChatMessage]) -> None:
-        """Asynchronously persists active conversation messages for the given session_id."""
-        await self._run_write(self._sync_save_session, session_id, messages)
+    async def set_session_role(
+        self,
+        session_id: str,
+        role_id: str,
+        companion_id: Optional[str] = None,
+    ) -> None:
+        """Persists the active specialist role (and optional companion ID) for session_id."""
+        await self._run_write(self._sync_set_session_role, session_id, role_id, companion_id)
 
-    def _sync_save_session(self, session_id: str, messages: List[ChatMessage]) -> None:
+    def _sync_set_session_role(
+        self,
+        session_id: str,
+        role_id: str,
+        companion_id: Optional[str] = None,
+    ) -> None:
+        now = time.time()
+        with self._lock:
+            if self._conn is None:
+                return
+            cur = self._conn.cursor()
+            try:
+                cur.execute("BEGIN IMMEDIATE;")
+                cur.execute(
+                    """
+                    INSERT INTO session_roles (session_id, role_id, companion_id, updated_at)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT(session_id) DO UPDATE SET
+                        role_id = excluded.role_id,
+                        companion_id = COALESCE(excluded.companion_id, session_roles.companion_id),
+                        updated_at = excluded.updated_at;
+                    """,
+                    (session_id, role_id, companion_id, now),
+                )
+                cur.execute(
+                    "UPDATE active_sessions SET role_id = ? WHERE session_id = ?;",
+                    (role_id, session_id),
+                )
+                cur.execute("COMMIT;")
+            except Exception:
+                try:
+                    cur.execute("ROLLBACK;")
+                except Exception:
+                    pass
+                raise
+            finally:
+                cur.close()
+
+    async def get_session_role(self, session_id: str) -> Optional[str]:
+        """Returns the persisted specialist role_id for session_id, if stored."""
+        return await asyncio.to_thread(self._sync_get_session_role, session_id)
+
+    def _sync_get_session_role(self, session_id: str) -> Optional[str]:
+        with self._lock:
+            if self._conn is None:
+                return None
+            cur = self._conn.cursor()
+            try:
+                cur.execute("SELECT role_id FROM session_roles WHERE session_id = ?;", (session_id,))
+                row = cur.fetchone()
+                if row and row["role_id"]:
+                    return str(row["role_id"])
+                cur.execute(
+                    "SELECT role_id FROM active_sessions WHERE session_id = ? ORDER BY sequence DESC LIMIT 1;",
+                    (session_id,),
+                )
+                row2 = cur.fetchone()
+                return str(row2["role_id"]) if (row2 and row2["role_id"]) else None
+            finally:
+                cur.close()
+
+    async def save_session(
+        self,
+        session_id: str,
+        messages: List[ChatMessage],
+        role_id: Optional[str] = None,
+    ) -> None:
+        """Asynchronously persists active conversation messages for the given session_id."""
+        await self._run_write(self._sync_save_session, session_id, messages, role_id)
+
+    def _sync_save_session(
+        self,
+        session_id: str,
+        messages: List[ChatMessage],
+        role_id: Optional[str] = None,
+    ) -> None:
         """Synchronously persists active conversation messages within an atomic SQLite transaction."""
         with self._lock:
             if self._conn is None:
@@ -1032,6 +1129,11 @@ class SQLiteMemoryStore:
             cur = self._conn.cursor()
             try:
                 cur.execute("BEGIN IMMEDIATE;")
+                resolved_role = role_id
+                if not resolved_role:
+                    cur.execute("SELECT role_id FROM session_roles WHERE session_id = ?;", (session_id,))
+                    rrow = cur.fetchone()
+                    resolved_role = str(rrow["role_id"]) if (rrow and rrow["role_id"]) else "companion"
                 cur.execute("DELETE FROM active_sessions WHERE session_id = ?;", (session_id,))
                 now = time.time()
                 for seq, msg in enumerate(messages):
@@ -1051,11 +1153,19 @@ class SQLiteMemoryStore:
                         tool_calls_json = None
                     cur.execute(
                         """
-                        INSERT INTO active_sessions (session_id, sequence, role, content, name, tool_calls, tool_call_id, created_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+                        INSERT INTO active_sessions (session_id, sequence, role, content, name, tool_calls, tool_call_id, role_id, created_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
                         """,
-                        (session_id, seq, role_str, strip_images_from_content(msg.content), msg.name, tool_calls_json, msg.tool_call_id, now),
+                        (session_id, seq, role_str, strip_images_from_content(msg.content), msg.name, tool_calls_json, msg.tool_call_id, resolved_role, now),
                     )
+                cur.execute(
+                    """
+                    INSERT INTO session_roles (session_id, role_id, updated_at)
+                    VALUES (?, ?, ?)
+                    ON CONFLICT(session_id) DO UPDATE SET role_id = excluded.role_id, updated_at = excluded.updated_at;
+                    """,
+                    (session_id, resolved_role, now),
+                )
                 cur.execute("COMMIT;")
                 self._write_count += 1
                 if self._write_count >= self._checkpoint_interval:

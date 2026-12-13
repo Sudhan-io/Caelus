@@ -8,7 +8,7 @@ import {
 } from "../../characters/CelestialCharacters";
 
 interface PlannedModulePageProps {
-  moduleId: "projects" | "agents" | "memory" | "research" | "integrations";
+  moduleId: "projects" | "memory" | "research" | "integrations";
 }
 
 const MODULE_SPECS: Record<
@@ -37,23 +37,6 @@ const MODULE_SPECS: Record<
       "Repository symbol definition and reference indexing",
       "Multi-file diff and edit synthesis with atomic rollback",
       "Profile B sandboxed test runner (cargo, npm, pytest)",
-    ],
-  },
-  agents: {
-    title: "Multi-Agent Swarm Topology",
-    milestone: "Milestone M2/M4 Expansion",
-    character: "thena",
-    summary:
-      "Hierarchical agent delegation, specialized role shards, and real-time subagent message board inspection over Named Pipe.",
-    dependencies: [
-      "AgentOrchestrator Role Supervisor",
-      "Subagent IPC Telemetry Endpoint",
-      "Cognitive Context Compactor",
-    ],
-    capabilities: [
-      "Visual swarm delegation graph with live agent status",
-      "Per-agent memory slice inspection",
-      "Independent worker termination and restart controls",
     ],
   },
   memory: {

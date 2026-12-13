@@ -223,6 +223,12 @@ class CompanionConfig(BaseModel):
     """Configuration for companion persona, voice assignment, and personality growth."""
     default_companion: str = Field(default="satura", description="Default companion identifier on startup")
     active_companion: str = Field(default="satura", description="Currently selected companion identifier")
+    default_role: str = Field(default="companion", description="Default functional specialist role on startup")
+    active_role: str = Field(default="companion", description="Currently selected functional specialist role")
+    role_models: dict[str, str] = Field(
+        default_factory=dict,
+        description="Optional per-specialist-role local/cloud model overrides (e.g. {'architect': 'qwen2.5-coder:7b'})",
+    )
     personality_growth_enabled: bool = Field(
         default=True,
         description="Allow user interactions to feed and evolve companion personality traits",

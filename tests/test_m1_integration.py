@@ -20,6 +20,7 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 from caelus.agent.orchestrator import TokenChunk
+from caelus.config import CaelusConfig, MemoryConfig, ObsidianConfig
 from caelus.core.service import CaelusCoreService
 from caelus.gateway.router import ModelGateway, RoutingPolicy
 from caelus.ipc.client import NamedPipeClient
@@ -49,8 +50,15 @@ def test_m1_end_to_end_core_daemon_and_ipc_cli():
         audit_log = Path(td) / "audit" / "audit.jsonl"
         checkpoint_db = Path(td) / "checkpoints" / "checkpoints.db"
         audit = AuditLedger(log_path=audit_log, checkpoint_path=checkpoint_db)
+        cfg = CaelusConfig(
+            workspace_root=Path(td),
+            data_dir=Path(td) / "data",
+            memory=MemoryConfig(db_path=str(Path(td) / "data" / "memory.db"), embedding_enabled=False),
+            obsidian=ObsidianConfig(enabled=False),
+        )
 
         core = CaelusCoreService(
+            cfg=cfg,
             gateway=mock_gateway,
             audit_ledger=audit,
             user_sid=test_sid,
@@ -83,7 +91,7 @@ def test_m1_end_to_end_core_daemon_and_ipc_cli():
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Milestone M1 stack requires Windows Win32 APIs")
-def test_m1_concurrent_cli_clients_streaming():
+def test_m1_concurrent_cli_clients_streaming(tmp_path: Path):
     """Multiple concurrent CLI sessions stream turns simultaneously over Named Pipe without crosstalk."""
     test_sid = "S-1-5-21-m1-concurrent-02"
     pipe_name = r"\\.\pipe\test-caelus-m1-concurrent-02"
@@ -98,7 +106,13 @@ def test_m1_concurrent_cli_clients_streaming():
 
     mock_gateway.stream_chat = mock_stream_chat
 
-    core = CaelusCoreService(gateway=mock_gateway, user_sid=test_sid, enforce_mutex=False)
+    cfg = CaelusConfig(
+        workspace_root=tmp_path,
+        data_dir=tmp_path / "data",
+        memory=MemoryConfig(db_path=str(tmp_path / "data" / "memory.db"), embedding_enabled=False),
+        obsidian=ObsidianConfig(enabled=False),
+    )
+    core = CaelusCoreService(cfg=cfg, gateway=mock_gateway, user_sid=test_sid, enforce_mutex=False)
     asyncio.run(core.start())
 
     server = NamedPipeServer(core_service=core, pipe_name=pipe_name)

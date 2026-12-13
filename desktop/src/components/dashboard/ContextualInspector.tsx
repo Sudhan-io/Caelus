@@ -22,6 +22,11 @@ interface MemoryNodeItem {
   source: string;
   created_at?: number;
   trust_tier?: string;
+  memory_type?: string;
+  confidence?: number;
+  salience?: number;
+  valid_until?: number | null;
+  superseded_by?: string | null;
 }
 
 interface ContextualInspectorProps {
@@ -47,6 +52,7 @@ export const ContextualInspector: React.FC<ContextualInspectorProps> = ({
   const [query, setQuery] = useState("");
   const [records, setRecords] = useState<MemoryNodeItem[]>([]);
   const [loading, setLoading] = useState(false);
+  const [consolidating, setConsolidating] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
 
   const loadMemories = async (searchQuery = query) => {
@@ -82,6 +88,21 @@ export const ContextualInspector: React.FC<ContextualInspectorProps> = ({
       setRecords((prev) => prev.filter((r) => r.id !== recordId));
     } catch (err) {
       setErrorMsg(String(err));
+    }
+  };
+
+  const handleRunConsolidation = async () => {
+    if (!isTauri || !daemonConnected) return;
+    setConsolidating(true);
+    setErrorMsg("");
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("run_memory_consolidation");
+      await loadMemories(query);
+    } catch (err) {
+      setErrorMsg(String(err));
+    } finally {
+      setConsolidating(false);
     }
   };
 
@@ -164,15 +185,27 @@ export const ContextualInspector: React.FC<ContextualInspectorProps> = ({
             <div className="cell-kicker font-mono" style={{ margin: 0 }}>
               SAVED MEMORIES ({records.length})
             </div>
-            <button
-              type="button"
-              className="provider-action-btn"
-              style={{ fontSize: "10px", padding: "2px 7px" }}
-              onClick={() => void handleExport()}
-              disabled={!daemonConnected}
-            >
-              Export JSON
-            </button>
+            <div style={{ display: "flex", gap: "4px" }}>
+              <button
+                type="button"
+                className="provider-action-btn"
+                style={{ fontSize: "10px", padding: "2px 7px" }}
+                onClick={() => void handleRunConsolidation()}
+                disabled={!daemonConnected || consolidating}
+                title="Trigger autoDream semantic consolidation"
+              >
+                {consolidating ? "…" : "Consolidate"}
+              </button>
+              <button
+                type="button"
+                className="provider-action-btn"
+                style={{ fontSize: "10px", padding: "2px 7px" }}
+                onClick={() => void handleExport()}
+                disabled={!daemonConnected}
+              >
+                Export JSON
+              </button>
+            </div>
           </div>
 
           <form
@@ -237,6 +270,14 @@ export const ContextualInspector: React.FC<ContextualInspectorProps> = ({
                     </div>
                   </div>
                   <p className="memory-preview">{cell.content}</p>
+                  {(cell.memory_type || cell.confidence !== undefined || cell.salience !== undefined || cell.superseded_by) && (
+                    <div className="font-mono" style={{ fontSize: "9.5px", opacity: 0.72, marginTop: "4px" }}>
+                      {cell.memory_type || "semantic"}
+                      {cell.confidence !== undefined ? ` · conf ${Number(cell.confidence).toFixed(2)}` : ""}
+                      {cell.salience !== undefined ? ` · sal ${Number(cell.salience).toFixed(2)}` : ""}
+                      {cell.superseded_by ? ` · superseded` : ""}
+                    </div>
+                  )}
                 </div>
               ))
             )}

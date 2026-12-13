@@ -384,6 +384,7 @@ async fn send_prompt(
     state: State<'_, AppState>,
     prompt: String,
     companion_id: Option<String>,
+    role_id: Option<String>,
     session_id: Option<String>,
     ephemeral: Option<bool>,
 ) -> Result<String, String> {
@@ -400,9 +401,10 @@ async fn send_prompt(
             sessions: sessions_arc,
             session_id: sid.clone(),
         };
-        client.dispatch_turn_with_events(
+        client.dispatch_turn_with_events_and_role(
             &prompt,
             companion_id.as_deref(),
+            role_id.as_deref(),
             Some(&sid),
             is_ephemeral,
             move |ev_json| {
@@ -517,6 +519,149 @@ async fn get_onboarding_state(state: State<'_, AppState>) -> Result<serde_json::
 #[tauri::command]
 async fn complete_onboarding(state: State<'_, AppState>, payload: serde_json::Value) -> Result<serde_json::Value, String> {
     call_daemon_rpc(&state, "caelus.complete_onboarding", payload, 35).await
+}
+
+#[tauri::command]
+async fn list_specialist_roles(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    call_daemon_rpc(&state, "caelus.list_roles", serde_json::json!({}), 10).await
+}
+
+#[tauri::command]
+async fn get_active_role(state: State<'_, AppState>, session_id: Option<String>) -> Result<serde_json::Value, String> {
+    call_daemon_rpc(&state, "caelus.get_role", serde_json::json!({ "session_id": session_id }), 10).await
+}
+
+#[tauri::command]
+async fn set_active_role(
+    state: State<'_, AppState>,
+    role_id: String,
+    session_id: Option<String>,
+) -> Result<serde_json::Value, String> {
+    call_daemon_rpc(
+        &state,
+        "caelus.set_role",
+        serde_json::json!({ "role_id": role_id, "session_id": session_id }),
+        10,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn list_subagent_runs(
+    state: State<'_, AppState>,
+    limit: Option<u32>,
+    parent_session_id: Option<String>,
+) -> Result<serde_json::Value, String> {
+    call_daemon_rpc(
+        &state,
+        "caelus.list_subagent_runs",
+        serde_json::json!({ "limit": limit.unwrap_or(50), "parent_session_id": parent_session_id }),
+        10,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn delegate_subtasks(
+    state: State<'_, AppState>,
+    specs: serde_json::Value,
+    parent_session_id: Option<String>,
+    parent_role_id: Option<String>,
+) -> Result<serde_json::Value, String> {
+    call_daemon_rpc(
+        &state,
+        "caelus.delegate_subtasks",
+        serde_json::json!({
+            "specs": specs,
+            "parent_session_id": parent_session_id.unwrap_or_else(|| "desktop-client".to_string()),
+            "parent_role_id": parent_role_id,
+        }),
+        180,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn get_usage_summary(state: State<'_, AppState>, since_ts: Option<f64>) -> Result<serde_json::Value, String> {
+    call_daemon_rpc(
+        &state,
+        "caelus.get_usage_summary",
+        serde_json::json!({ "since_ts": since_ts }),
+        10,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn get_resource_status(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    call_daemon_rpc(&state, "caelus.get_resource_status", serde_json::json!({}), 10).await
+}
+
+#[tauri::command]
+async fn unload_local_model(state: State<'_, AppState>, model: Option<String>) -> Result<serde_json::Value, String> {
+    call_daemon_rpc(
+        &state,
+        "caelus.unload_local_model",
+        serde_json::json!({ "model": model }),
+        15,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn get_kg_subgraph(
+    state: State<'_, AppState>,
+    node_id: String,
+    depth: Option<u32>,
+) -> Result<serde_json::Value, String> {
+    call_daemon_rpc(
+        &state,
+        "caelus.get_kg_subgraph",
+        serde_json::json!({ "node_id": node_id, "depth": depth.unwrap_or(2) }),
+        15,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn vault_audit(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    call_daemon_rpc(&state, "caelus.vault_audit", serde_json::json!({}), 30).await
+}
+
+#[tauri::command]
+async fn get_obsidian_status(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    call_daemon_rpc(&state, "caelus.get_obsidian_status", serde_json::json!({}), 10).await
+}
+
+#[tauri::command]
+async fn set_obsidian_sync_mode(state: State<'_, AppState>, sync_mode: String) -> Result<serde_json::Value, String> {
+    call_daemon_rpc(
+        &state,
+        "caelus.set_obsidian_sync_mode",
+        serde_json::json!({ "sync_mode": sync_mode }),
+        10,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn set_role_model(
+    state: State<'_, AppState>,
+    role_id: String,
+    model: Option<String>,
+) -> Result<serde_json::Value, String> {
+    call_daemon_rpc(
+        &state,
+        "caelus.set_role_model",
+        serde_json::json!({ "role_id": role_id, "model": model }),
+        10,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn run_memory_consolidation(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    call_daemon_rpc(&state, "caelus.run_consolidation", serde_json::json!({}), 60).await
 }
 
 #[tauri::command]
@@ -1938,6 +2083,20 @@ pub fn run() {
             test_cloud_provider,
             get_onboarding_state,
             complete_onboarding,
+            list_specialist_roles,
+            get_active_role,
+            set_active_role,
+            list_subagent_runs,
+            delegate_subtasks,
+            get_usage_summary,
+            get_resource_status,
+            unload_local_model,
+            get_kg_subgraph,
+            vault_audit,
+            get_obsidian_status,
+            set_obsidian_sync_mode,
+            set_role_model,
+            run_memory_consolidation,
             list_task_plans,
             create_task_plan,
             execute_task_plan,

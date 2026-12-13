@@ -354,6 +354,8 @@ class NamedPipeClient:
         model: Optional[str] = None,
         fallback_model: Optional[str] = None,
         cloud_provider: Optional[str] = None,
+        role_id: Optional[str] = None,
+        companion_id: Optional[str] = None,
     ) -> Iterator[str]:
         """Dispatches a a turn to the daemon and yields text token deltas, handling duplex approvals."""
         self.connect()
@@ -371,6 +373,10 @@ class NamedPipeClient:
             params["fallback_model"] = fallback_model
         if cloud_provider is not None:
             params["cloud_provider"] = cloud_provider
+        if role_id is not None:
+            params["role_id"] = role_id
+        if companion_id is not None:
+            params["companion_id"] = companion_id
         rpc_payload = {
             "jsonrpc": "2.0",
             "id": req_id,

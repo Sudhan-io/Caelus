@@ -500,6 +500,11 @@ class NamedPipeServer:
                 self._loop.call_soon_threadsafe(turn_fut.cancel)
             else:
                 turn_fut.cancel()
+        if hasattr(self.core_service, "cancel_active_turn"):
+            try:
+                self.core_service.cancel_active_turn(session_id)
+            except Exception:
+                pass
         return True
 
     def _init_security_descriptor(self) -> None:
@@ -799,6 +804,71 @@ class NamedPipeServer:
                 },
             )
             self._write_frame(stream, resp_frame)
+
+        elif method == "caelus.list_roles":
+            roles = self.core_service.list_roles()
+            self._write_frame(
+                stream,
+                Frame(
+                    frame_type=FrameType.RESPONSE,
+                    request_id=req_id,
+                    payload={"jsonrpc": "2.0", "id": req_id, "result": {"roles": roles}},
+                ),
+            )
+
+        elif method == "caelus.get_role":
+            sid = params.get("session_id") if isinstance(params, dict) else None
+            role_pol = self.core_service.get_active_role(session_id=sid)
+            self._write_frame(
+                stream,
+                Frame(
+                    frame_type=FrameType.RESPONSE,
+                    request_id=req_id,
+                    payload={"jsonrpc": "2.0", "id": req_id, "result": role_pol.to_dict()},
+                ),
+            )
+
+        elif method == "caelus.set_role":
+            try:
+                rid = params.get("role_id", "companion") if isinstance(params, dict) else "companion"
+                sid = params.get("session_id") if isinstance(params, dict) else None
+                role_pol = self.core_service.set_active_role(rid, session_id=sid)
+                payload = {"jsonrpc": "2.0", "id": req_id, "result": role_pol.to_dict()}
+            except Exception as exc:
+                payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32602, "message": str(exc)}}
+            self._write_frame(stream, Frame(frame_type=FrameType.RESPONSE, request_id=req_id, payload=payload))
+
+        elif method == "caelus.list_subagent_runs":
+            try:
+                lim = int(params.get("limit", 50)) if isinstance(params, dict) else 50
+                psid = params.get("parent_session_id") if isinstance(params, dict) else None
+                runs = self.core_service.list_subagent_runs(limit=lim, parent_session_id=psid)
+                payload = {"jsonrpc": "2.0", "id": req_id, "result": {"runs": runs}}
+            except Exception as exc:
+                payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": str(exc)}}
+            self._write_frame(stream, Frame(frame_type=FrameType.RESPONSE, request_id=req_id, payload=payload))
+
+        elif method == "caelus.delegate_subtasks":
+            def _run_delegate():
+                try:
+                    specs = list(params.get("specs") or []) if isinstance(params, dict) else []
+                    psid = str(params.get("parent_session_id") or "default") if isinstance(params, dict) else "default"
+                    prole = params.get("parent_role_id") if isinstance(params, dict) else None
+                    loop = self._ensure_loop()
+                    res = asyncio.run_coroutine_threadsafe(
+                        self.core_service.delegate_subtasks(
+                            specs=specs,
+                            parent_session_id=psid,
+                            parent_role_id=prole,
+                        ),
+                        loop,
+                    ).result(timeout=180.0)
+                    resp_payload = {"jsonrpc": "2.0", "id": req_id, "result": res}
+                except Exception as exc:
+                    resp_payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": str(exc)}}
+                self._write_frame(stream, Frame(frame_type=FrameType.RESPONSE, request_id=req_id, payload=resp_payload))
+
+            threading.Thread(target=_run_delegate, daemon=True).start()
 
         elif method == "caelus.list_models":
             res = self.core_service.list_local_models()
@@ -1239,6 +1309,81 @@ class NamedPipeServer:
                 payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": str(exc)}}
             self._write_frame(stream, Frame(frame_type=FrameType.RESPONSE, request_id=req_id, payload=payload))
 
+        elif method == "caelus.get_usage_summary":
+            try:
+                since_ts = params.get("since_ts") if isinstance(params, dict) else None
+                res = self.core_service.get_usage_summary(since_ts=since_ts)
+                payload = {"jsonrpc": "2.0", "id": req_id, "result": res}
+            except Exception as exc:
+                payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": str(exc)}}
+            self._write_frame(stream, Frame(frame_type=FrameType.RESPONSE, request_id=req_id, payload=payload))
+
+        elif method == "caelus.get_resource_status":
+            try:
+                res = self.core_service.get_resource_status()
+                payload = {"jsonrpc": "2.0", "id": req_id, "result": res}
+            except Exception as exc:
+                payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": str(exc)}}
+            self._write_frame(stream, Frame(frame_type=FrameType.RESPONSE, request_id=req_id, payload=payload))
+
+        elif method == "caelus.unload_local_model":
+            def _run_unload():
+                try:
+                    mod = params.get("model") if isinstance(params, dict) else None
+                    loop = self._ensure_loop()
+                    res = asyncio.run_coroutine_threadsafe(
+                        self.core_service.unload_local_model(model=mod),
+                        loop,
+                    ).result(timeout=15.0)
+                    resp_payload = {"jsonrpc": "2.0", "id": req_id, "result": res}
+                except Exception as exc:
+                    resp_payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": str(exc)}}
+                self._write_frame(stream, Frame(frame_type=FrameType.RESPONSE, request_id=req_id, payload=resp_payload))
+
+            threading.Thread(target=_run_unload, daemon=True).start()
+
+        elif method == "caelus.get_obsidian_status":
+            try:
+                res = self.core_service.get_obsidian_status()
+                payload = {"jsonrpc": "2.0", "id": req_id, "result": res}
+            except Exception as exc:
+                payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": str(exc)}}
+            self._write_frame(stream, Frame(frame_type=FrameType.RESPONSE, request_id=req_id, payload=payload))
+
+        elif method == "caelus.set_obsidian_sync_mode":
+            try:
+                sm = str(params.get("sync_mode") or "auto_watch") if isinstance(params, dict) else "auto_watch"
+                res = self.core_service.set_obsidian_sync_mode(sm)
+                payload = {"jsonrpc": "2.0", "id": req_id, "result": res}
+            except Exception as exc:
+                payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32602, "message": str(exc)}}
+            self._write_frame(stream, Frame(frame_type=FrameType.RESPONSE, request_id=req_id, payload=payload))
+
+        elif method == "caelus.set_role_model":
+            try:
+                rid = str(params.get("role_id") or "companion") if isinstance(params, dict) else "companion"
+                mod = params.get("model") if isinstance(params, dict) else None
+                res = self.core_service.set_role_model(rid, mod)
+                payload = {"jsonrpc": "2.0", "id": req_id, "result": res}
+            except Exception as exc:
+                payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32602, "message": str(exc)}}
+            self._write_frame(stream, Frame(frame_type=FrameType.RESPONSE, request_id=req_id, payload=payload))
+
+        elif method == "caelus.run_consolidation":
+            def _run_cons():
+                try:
+                    loop = self._ensure_loop()
+                    res = asyncio.run_coroutine_threadsafe(
+                        self.core_service.run_memory_consolidation(),
+                        loop,
+                    ).result(timeout=60.0)
+                    resp_payload = {"jsonrpc": "2.0", "id": req_id, "result": res}
+                except Exception as exc:
+                    resp_payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": str(exc)}}
+                self._write_frame(stream, Frame(frame_type=FrameType.RESPONSE, request_id=req_id, payload=resp_payload))
+
+            threading.Thread(target=_run_cons, daemon=True).start()
+
         else:
             err_frame = Frame(
                 frame_type=FrameType.RESPONSE,
@@ -1260,6 +1405,7 @@ class NamedPipeServer:
         prompt = params.get("prompt", "")
         session_id = params.get("session_id", "default")
         companion_id = params.get("companion_id")
+        role_id = params.get("role_id")
         routing_policy_str = params.get("routing_policy")
         allow_cloud_fallback = bool(params.get("allow_cloud_fallback", False))
         ephemeral = bool(params.get("ephemeral", False))
@@ -1305,6 +1451,7 @@ class NamedPipeServer:
                     model=model_override,
                     fallback_model=fallback_override,
                     cloud_provider=cloud_provider_override,
+                    role_id=role_id,
                 ):
                     if isinstance(event, TokenChunk):
                         chunk_frame = Frame(

@@ -159,9 +159,35 @@ class TaskStorage:
                     );
                     """
                 )
+                cur.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS subagent_runs (
+                        run_id TEXT PRIMARY KEY,
+                        parent_session_id TEXT NOT NULL,
+                        child_session_id TEXT NOT NULL,
+                        parent_role TEXT NOT NULL,
+                        target_role TEXT NOT NULL,
+                        objective TEXT NOT NULL,
+                        depth INTEGER NOT NULL DEFAULT 1,
+                        status TEXT NOT NULL,
+                        output TEXT DEFAULT '',
+                        validated INTEGER NOT NULL DEFAULT 0,
+                        validation_note TEXT DEFAULT '',
+                        tools_used_json TEXT DEFAULT '[]',
+                        token_usage_json TEXT DEFAULT '{}',
+                        duration_ms REAL DEFAULT 0.0,
+                        error TEXT,
+                        created_at REAL NOT NULL,
+                        completed_at REAL
+                    );
+                    """
+                )
                 cur.execute("CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);")
                 cur.execute(
                     "CREATE INDEX IF NOT EXISTS idx_steps_plan_id ON task_steps(plan_id, step_index);"
+                )
+                cur.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_subagent_parent ON subagent_runs(parent_session_id, created_at);"
                 )
                 cur.execute("COMMIT;")
             except Exception:
@@ -767,6 +793,170 @@ class TaskStorage:
                 raise
             finally:
                 cur.close()
+
+    def record_subagent_run(
+        self,
+        *,
+        run_id: str,
+        parent_session_id: str,
+        child_session_id: str,
+        parent_role: str,
+        target_role: str,
+        objective: str,
+        depth: int,
+        status: str,
+        created_at: Optional[float] = None,
+    ) -> None:
+        """Persists initial trace entry for a bounded subagent delegation run."""
+        with self._lock:
+            if self._conn is None:
+                raise RuntimeError("Database connection is closed.")
+            cur = self._conn.cursor()
+            try:
+                cur.execute("BEGIN IMMEDIATE;")
+                cur.execute(
+                    """
+                    INSERT INTO subagent_runs (
+                        run_id, parent_session_id, child_session_id, parent_role, target_role,
+                        objective, depth, status, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(run_id) DO UPDATE SET
+                        status = excluded.status,
+                        objective = excluded.objective;
+                    """,
+                    (
+                        run_id,
+                        parent_session_id,
+                        child_session_id,
+                        parent_role,
+                        target_role,
+                        objective,
+                        int(depth),
+                        status,
+                        float(created_at if created_at is not None else time.time()),
+                    ),
+                )
+                cur.execute("COMMIT;")
+            except Exception:
+                try:
+                    cur.execute("ROLLBACK;")
+                except Exception:
+                    pass
+                raise
+            finally:
+                cur.close()
+
+    def update_subagent_run(
+        self,
+        *,
+        run_id: str,
+        status: str,
+        output: str = "",
+        validated: bool = False,
+        validation_note: str = "",
+        tools_used: Optional[List[str]] = None,
+        token_usage: Optional[Dict[str, int]] = None,
+        duration_ms: float = 0.0,
+        error: Optional[str] = None,
+        completed_at: Optional[float] = None,
+    ) -> None:
+        """Updates a subagent_runs row with final output, validation verdict, and telemetry."""
+        with self._lock:
+            if self._conn is None:
+                raise RuntimeError("Database connection is closed.")
+            cur = self._conn.cursor()
+            try:
+                cur.execute("BEGIN IMMEDIATE;")
+                cur.execute(
+                    """
+                    UPDATE subagent_runs
+                    SET status = ?, output = ?, validated = ?, validation_note = ?,
+                        tools_used_json = ?, token_usage_json = ?, duration_ms = ?,
+                        error = ?, completed_at = ?
+                    WHERE run_id = ?;
+                    """,
+                    (
+                        status,
+                        output or "",
+                        1 if validated else 0,
+                        validation_note or "",
+                        json.dumps(list(tools_used or [])),
+                        json.dumps(dict(token_usage or {})),
+                        float(duration_ms),
+                        error,
+                        float(completed_at if completed_at is not None else time.time()),
+                        run_id,
+                    ),
+                )
+                cur.execute("COMMIT;")
+            except Exception:
+                try:
+                    cur.execute("ROLLBACK;")
+                except Exception:
+                    pass
+                raise
+            finally:
+                cur.close()
+
+    def list_subagent_runs(
+        self,
+        limit: int = 50,
+        parent_session_id: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        """Lists persisted subagent delegation audit rows ordered newest-first."""
+        with self._lock:
+            if self._conn is None:
+                raise RuntimeError("Database connection is closed.")
+            cur = self._conn.cursor()
+            try:
+                if parent_session_id:
+                    cur.execute(
+                        """
+                        SELECT * FROM subagent_runs
+                        WHERE parent_session_id = ?
+                        ORDER BY created_at DESC LIMIT ?;
+                        """,
+                        (parent_session_id, int(limit)),
+                    )
+                else:
+                    cur.execute(
+                        "SELECT * FROM subagent_runs ORDER BY created_at DESC LIMIT ?;",
+                        (int(limit),),
+                    )
+                rows = cur.fetchall()
+            finally:
+                cur.close()
+
+        out: List[Dict[str, Any]] = []
+        for row in rows:
+            try:
+                tools_used = json.loads(row["tools_used_json"] or "[]")
+            except Exception:
+                tools_used = []
+            try:
+                token_usage = json.loads(row["token_usage_json"] or "{}")
+            except Exception:
+                token_usage = {}
+            out.append({
+                "run_id": row["run_id"],
+                "parent_session_id": row["parent_session_id"],
+                "child_session_id": row["child_session_id"],
+                "parent_role": row["parent_role"],
+                "target_role": row["target_role"],
+                "objective": row["objective"],
+                "depth": int(row["depth"]),
+                "status": row["status"],
+                "output": row["output"] or "",
+                "validated": bool(row["validated"]),
+                "validation_note": row["validation_note"] or "",
+                "tools_used": tools_used,
+                "token_usage": token_usage,
+                "duration_ms": float(row["duration_ms"] or 0.0),
+                "error": row["error"],
+                "created_at": float(row["created_at"]),
+                "completed_at": float(row["completed_at"]) if row["completed_at"] is not None else None,
+            })
+        return out
 
     def close(self) -> None:
         """Closes the underlying SQLite connection."""

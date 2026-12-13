@@ -279,9 +279,27 @@ class ModelGateway(ModelProvider):
             return
 
         local_kwargs = await self._resolve_local_vision_kwargs(has_images)
-        if local_model_override and "model_override" not in local_kwargs and isinstance(self.ollama, OllamaProvider):
-            local_kwargs["model_override"] = local_model_override
+        if local_model_override and "model_override" not in local_kwargs:
+            if isinstance(self.ollama, OllamaProvider):
+                local_kwargs["model_override"] = local_model_override
+            else:
+                import inspect
+                try:
+                    sig_p = inspect.signature(self.ollama.stream_chat).parameters
+                    if "model_override" in sig_p or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_p.values()):
+                        local_kwargs["model_override"] = local_model_override
+                except Exception:
+                    pass
         await self._prepare_local_governor(local_kwargs)
+        if local_kwargs and not isinstance(self.ollama, type):
+            import inspect
+            try:
+                sig_p = inspect.signature(self.ollama.stream_chat).parameters
+                accepts_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_p.values())
+                if not accepts_varkw:
+                    local_kwargs = {k: v for k, v in local_kwargs.items() if k in sig_p}
+            except Exception:
+                pass
 
         if effective_policy == RoutingPolicy.LOCAL_ONLY:
             l_model = str(local_kwargs.get("model_override") or getattr(self.ollama, "model", "") or "")
@@ -392,6 +410,15 @@ class ModelGateway(ModelProvider):
             return resp
         local_kwargs = await self._resolve_local_vision_kwargs(has_images)
         await self._prepare_local_governor(local_kwargs)
+        if local_kwargs and not isinstance(self.ollama, type):
+            import inspect
+            try:
+                sig_p = inspect.signature(self.ollama.stream_chat).parameters
+                accepts_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_p.values())
+                if not accepts_varkw:
+                    local_kwargs = {k: v for k, v in local_kwargs.items() if k in sig_p}
+            except Exception:
+                pass
         if effective_policy == RoutingPolicy.LOCAL_ONLY:
             resp = await self.ollama.complete_chat(messages, tools, temperature, max_tokens, **local_kwargs)
             self._record_usage("ollama", str(local_kwargs.get("model_override") or getattr(self.ollama, "model", "")), getattr(resp, "usage", None))

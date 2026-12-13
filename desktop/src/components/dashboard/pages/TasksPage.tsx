@@ -24,6 +24,8 @@ interface TaskStepRecord {
   status: string;
   result?: string | null;
   error?: string | null;
+  retry_count?: number;
+  dead_letter_reason?: string | null;
   verification?: StepVerification | null;
 }
 
@@ -44,7 +46,7 @@ export const TasksPage: React.FC = () => {
   const [plans, setPlans] = useState<TaskPlanRecord[]>([]);
   const [selectedPlanId, setSelectedPlanId] = useState<string>("");
   const [selectedStepId, setSelectedStepId] = useState<string>("");
-  const [filter, setFilter] = useState<"ALL" | "COMPLETED" | "RUNNING" | "PENDING" | "FAILED">("ALL");
+  const [filter, setFilter] = useState<"ALL" | "COMPLETED" | "RUNNING" | "PENDING" | "FAILED" | "INTERRUPTED" | "DEAD_LETTER">("ALL");
   const [objectiveInput, setObjectiveInput] = useState("");
   const [isPlanning, setIsPlanning] = useState(false);
   const [isExecuting, setIsExecuting] = useState(false);
@@ -174,6 +176,8 @@ export const TasksPage: React.FC = () => {
     RUNNING: "Running",
     PENDING: "Pending",
     FAILED: "Failed",
+    INTERRUPTED: "Interrupted",
+    DEAD_LETTER: "Dead Letter",
   };
 
   const planIsRunning =
@@ -190,7 +194,7 @@ export const TasksPage: React.FC = () => {
         </div>
 
         <div className="dag-filter-strip">
-          {(["ALL", "COMPLETED", "RUNNING", "PENDING", "FAILED"] as const).map((tab) => (
+          {(["ALL", "COMPLETED", "RUNNING", "PENDING", "FAILED", "INTERRUPTED", "DEAD_LETTER"] as const).map((tab) => (
             <button
               key={tab}
               className={`dag-filter-pill tabular-nums ${filter === tab ? "active" : ""}`}
@@ -387,11 +391,19 @@ export const TasksPage: React.FC = () => {
                   </div>
                 )}
 
-                {(selectedStep.result || selectedStep.error) && (
+                {(selectedStep.result || selectedStep.error || selectedStep.dead_letter_reason) && (
                   <div className="detail-section">
-                    <span className="section-label">{selectedStep.error ? "Step error" : "Step output"}</span>
+                    <span className="section-label">
+                      {selectedStep.dead_letter_reason
+                        ? `Dead letter (retries: ${selectedStep.retry_count ?? 0})`
+                        : selectedStep.error
+                        ? "Step error"
+                        : "Step output"}
+                    </span>
                     <div className="dag-log-box font-mono">
-                      <div className="dag-log-line">{selectedStep.error || selectedStep.result}</div>
+                      <div className="dag-log-line">
+                        {selectedStep.dead_letter_reason || selectedStep.error || selectedStep.result}
+                      </div>
                     </div>
                   </div>
                 )}

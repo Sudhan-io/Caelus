@@ -52,7 +52,21 @@ export const VaultPage: React.FC<VaultPageProps> = ({ onAskAboutNote }) => {
   const [notes, setNotes] = useState<VaultNoteMeta[]>([]);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
-  const [viewTab, setViewTab] = useState<"graph" | "notes">("graph");
+  const [viewTab, setViewTab] = useState<"graph" | "notes" | "kg" | "audit">("graph");
+  const [syncMode, setSyncMode] = useState<"auto_watch" | "manual_only" | "paused">("auto_watch");
+  const [watcherActive, setWatcherActive] = useState(false);
+  const [kgStats, setKgStats] = useState<{ nodes?: number; edges?: number }>({});
+  const [kgSeedQuery, setKgSeedQuery] = useState("");
+  const [kgSubgraph, setKgSubgraph] = useState<{ nodes: Array<Record<string, unknown>>; edges: Array<Record<string, unknown>> } | null>(null);
+  const [kgLoading, setKgLoading] = useState(false);
+  const [auditReport, setAuditReport] = useState<{
+    total_notes?: number;
+    broken_links?: Array<Record<string, unknown>>;
+    orphan_notes?: string[];
+    duplicate_titles?: Record<string, string[]>;
+    stale_notes?: Array<Record<string, unknown>>;
+  } | null>(null);
+  const [auditLoading, setAuditLoading] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedFolder, setSelectedFolder] = useState<string>("All");
   const [selectedNote, setSelectedNote] = useState<VaultNoteMeta | null>(null);
@@ -91,8 +105,77 @@ export const VaultPage: React.FC<VaultPageProps> = ({ onAskAboutNote }) => {
           } catch {}
         }
       } catch {}
+      try {
+        const obs = await invoke<{
+          sync_mode?: "auto_watch" | "manual_only" | "paused";
+          watching?: boolean;
+          kg_stats?: { nodes?: number; edges?: number };
+        }>("get_obsidian_status");
+        if (obs?.sync_mode) setSyncMode(obs.sync_mode);
+        setWatcherActive(Boolean(obs?.watching));
+        if (obs?.kg_stats) setKgStats(obs.kg_stats);
+      } catch {}
     });
   }, [isTauri]);
+
+  const handleChangeSyncMode = async (nextMode: "auto_watch" | "manual_only" | "paused") => {
+    setSyncMode(nextMode);
+    if (!isTauri) return;
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      const res = await invoke<{ sync_mode?: "auto_watch" | "manual_only" | "paused"; watching?: boolean }>(
+        "set_obsidian_sync_mode",
+        { syncMode: nextMode }
+      );
+      if (res?.sync_mode) setSyncMode(res.sync_mode);
+      setWatcherActive(Boolean(res?.watching));
+    } catch (err) {
+      setErrorMsg(String(err));
+    }
+  };
+
+  const handleRunVaultAudit = async () => {
+    if (!isTauri) return;
+    setAuditLoading(true);
+    setErrorMsg("");
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      const rep = await invoke<{
+        total_notes?: number;
+        broken_links?: Array<Record<string, unknown>>;
+        orphan_notes?: string[];
+        duplicate_titles?: Record<string, string[]>;
+        stale_notes?: Array<Record<string, unknown>>;
+      }>("vault_audit");
+      setAuditReport(rep);
+      setViewTab("audit");
+    } catch (err) {
+      setErrorMsg(String(err));
+    } finally {
+      setAuditLoading(false);
+    }
+  };
+
+  const handleQueryKgSubgraph = async (nodeIdOverride?: string) => {
+    if (!isTauri) return;
+    const targetNode = (nodeIdOverride ?? kgSeedQuery).trim() || selectedNote?.id || "";
+    if (!targetNode) return;
+    setKgLoading(true);
+    setErrorMsg("");
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      const sub = await invoke<{ nodes?: Array<Record<string, unknown>>; edges?: Array<Record<string, unknown>> }>(
+        "get_kg_subgraph",
+        { nodeId: targetNode, depth: 2 }
+      );
+      setKgSubgraph({ nodes: sub?.nodes || [], edges: sub?.edges || [] });
+      setViewTab("kg");
+    } catch (err) {
+      setErrorMsg(String(err));
+    } finally {
+      setKgLoading(false);
+    }
+  };
 
   const loadVaultNotes = async (pathToLoad: string) => {
     const clean = pathToLoad.trim();
@@ -464,15 +547,37 @@ export const VaultPage: React.FC<VaultPageProps> = ({ onAskAboutNote }) => {
             {vaultPath ? "Change Vault" : "Select Vault Folder"}
           </button>
           {vaultPath && (
-            <button
-              type="button"
-              className="provider-action-btn"
-              onClick={() => void loadVaultNotes(vaultPath)}
-              disabled={loading}
-              title="Rescan markdown files and links in your vault"
-            >
-              {loading ? "Scanning..." : "Refresh"}
-            </button>
+            <>
+              <select
+                value={syncMode}
+                onChange={(e) => void handleChangeSyncMode(e.target.value as "auto_watch" | "manual_only" | "paused")}
+                className="hotkey-display font-mono"
+                style={{ fontSize: "11px" }}
+                title="Obsidian live sync mode (Phase 3 watchdog)"
+              >
+                <option value="auto_watch">Sync: Auto Watch {watcherActive ? "●" : ""}</option>
+                <option value="manual_only">Sync: Manual Only</option>
+                <option value="paused">Sync: Paused</option>
+              </select>
+              <button
+                type="button"
+                className="provider-action-btn"
+                onClick={() => void handleRunVaultAudit()}
+                disabled={auditLoading}
+                title="Run VaultAuditor (broken links, orphans, duplicates, stale notes)"
+              >
+                {auditLoading ? "Auditing..." : "Audit Vault"}
+              </button>
+              <button
+                type="button"
+                className="provider-action-btn"
+                onClick={() => void loadVaultNotes(vaultPath)}
+                disabled={loading}
+                title="Rescan markdown files and links in your vault"
+              >
+                {loading ? "Scanning..." : "Refresh"}
+              </button>
+            </>
           )}
         </div>
       </div>
@@ -508,6 +613,20 @@ export const VaultPage: React.FC<VaultPageProps> = ({ onAskAboutNote }) => {
                 onClick={() => setViewTab("notes")}
               >
                 Browse Notes ({filteredNotes.length})
+              </button>
+              <button
+                type="button"
+                className={`noir-subtab ${viewTab === "kg" ? "active" : ""}`}
+                onClick={() => setViewTab("kg")}
+              >
+                SQLite KG ({kgStats.nodes ?? 0}n / {kgStats.edges ?? 0}e)
+              </button>
+              <button
+                type="button"
+                className={`noir-subtab ${viewTab === "audit" ? "active" : ""}`}
+                onClick={() => setViewTab("audit")}
+              >
+                Vault Audit
               </button>
             </div>
 
@@ -704,6 +823,73 @@ export const VaultPage: React.FC<VaultPageProps> = ({ onAskAboutNote }) => {
                   <p className="noir-card-desc">Select any node in the Knowledge Graph to preview its content and links.</p>
                 )}
               </div>
+            </div>
+          ) : viewTab === "kg" ? (
+            <div className="card-cockpit" style={{ padding: "16px", display: "flex", flexDirection: "column", gap: "12px" }}>
+              <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
+                <input
+                  type="text"
+                  value={kgSeedQuery}
+                  onChange={(e) => setKgSeedQuery(e.target.value)}
+                  placeholder={selectedNote ? `Node/entity ID (default: ${selectedNote.id})` : "Entity or note ID..."}
+                  className="onboarding-input font-mono"
+                  style={{ flex: "1 1 240px" }}
+                />
+                <button
+                  type="button"
+                  className="dag-simulate-btn"
+                  disabled={kgLoading}
+                  onClick={() => void handleQueryKgSubgraph()}
+                >
+                  {kgLoading ? "Querying KG..." : "Inspect 2-Hop Subgraph"}
+                </button>
+              </div>
+              {kgSubgraph ? (
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px" }}>
+                  <div>
+                    <div className="card-badge" style={{ marginBottom: "6px" }}>NODES ({kgSubgraph.nodes.length})</div>
+                    <div style={{ maxHeight: "340px", overflowY: "auto", display: "flex", flexDirection: "column", gap: "6px" }}>
+                      {kgSubgraph.nodes.map((n, idx) => (
+                        <div key={idx} className="artifact-item font-mono" style={{ fontSize: "11px" }}>
+                          {String(n.title || n.id || "")} ({String(n.node_type || "node")})
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="card-badge" style={{ marginBottom: "6px" }}>TEMPORAL EDGES ({kgSubgraph.edges.length})</div>
+                    <div style={{ maxHeight: "340px", overflowY: "auto", display: "flex", flexDirection: "column", gap: "6px" }}>
+                      {kgSubgraph.edges.map((ed, idx) => (
+                        <div key={idx} className="artifact-item font-mono" style={{ fontSize: "11px" }}>
+                          {String(ed.source_id || "")} --[{String(ed.relation || "rel")}]--&gt; {String(ed.target_id || "")}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <p className="noir-card-desc">Query any note or entity ID to inspect SQLite Knowledge Graph nodes, aliases, and temporal edges.</p>
+              )}
+            </div>
+          ) : viewTab === "audit" ? (
+            <div className="card-cockpit" style={{ padding: "16px", display: "flex", flexDirection: "column", gap: "12px" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <span className="card-badge">VAULT HEALTH AUDITOR</span>
+                <button type="button" className="provider-action-btn" disabled={auditLoading} onClick={() => void handleRunVaultAudit()}>
+                  {auditLoading ? "Auditing..." : "Run Vault Audit"}
+                </button>
+              </div>
+              {auditReport ? (
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: "12px" }}>
+                  <div className="artifact-item font-mono">Total Notes: {auditReport.total_notes ?? 0}</div>
+                  <div className="artifact-item font-mono">Broken Links: {(auditReport.broken_links || []).length}</div>
+                  <div className="artifact-item font-mono">Orphan Notes: {(auditReport.orphan_notes || []).length}</div>
+                  <div className="artifact-item font-mono">Duplicate Titles: {Object.keys(auditReport.duplicate_titles || {}).length}</div>
+                  <div className="artifact-item font-mono">Stale Notes: {(auditReport.stale_notes || []).length}</div>
+                </div>
+              ) : (
+                <p className="noir-card-desc">Click &quot;Run Vault Audit&quot; to detect broken wikilinks, orphan notes, duplicate titles, and stale notes.</p>
+              )}
             </div>
           ) : (
             /* Browse Notes List + Preview */

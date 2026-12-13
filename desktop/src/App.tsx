@@ -8,6 +8,7 @@ import { fetchWorkspaceFiles } from "./utils/fileIndex";
 import { ModelsPage } from "./components/dashboard/pages/ModelsPage";
 import { ObservatoryPage, ShadowRuleItem } from "./components/dashboard/pages/ObservatoryPage";
 import { TasksPage } from "./components/dashboard/pages/TasksPage";
+import { AgentsPage, SpecialistRoleId } from "./components/dashboard/pages/AgentsPage";
 import { ProjectsPage } from "./components/dashboard/pages/ProjectsPage";
 import { VaultPage } from "./components/dashboard/pages/VaultPage";
 import { SettingsPage } from "./components/dashboard/pages/SettingsPage";
@@ -50,6 +51,31 @@ export default function App() {
     } catch {}
     return "satura";
   });
+  const [specialistRole, setSpecialistRole] = useState<SpecialistRoleId>(() => {
+    try {
+      const saved = localStorage.getItem("caelus_specialist_role");
+      if (saved && ["companion", "scholar", "architect", "advisor"].includes(saved)) {
+        return saved as SpecialistRoleId;
+      }
+    } catch {}
+    return "companion";
+  });
+  const handleSelectRole = (nextRole: SpecialistRoleId) => {
+    setSpecialistRole(nextRole);
+    try {
+      localStorage.setItem("caelus_specialist_role", nextRole);
+    } catch {}
+    if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+      import("@tauri-apps/api/core")
+        .then(({ invoke }) =>
+          invoke("set_active_role", {
+            roleId: nextRole,
+            sessionId: activeThreadIdRef.current || "desktop-client",
+          })
+        )
+        .catch(() => {});
+    }
+  };
   const [devMode, setDevMode] = useState(false);
   const [speechBubbleText, setSpeechBubbleText] = useState(
     "CAELUS Core online. Ready to orchestrate workspace operations."
@@ -448,6 +474,7 @@ export default function App() {
           quarantine_reason?: string;
           user_name?: string;
           onboarding_completed?: boolean;
+          active_role?: string;
           version: string;
         }>("get_daemon_health");
 
@@ -460,6 +487,9 @@ export default function App() {
         setQuarantineMode(Boolean(res.quarantine_mode));
         setQuarantineReason(res.quarantine_reason || "");
         if (res.user_name) setUserName(res.user_name);
+        if (res.active_role && ["companion", "scholar", "architect", "advisor"].includes(res.active_role)) {
+          setSpecialistRole(res.active_role as SpecialistRoleId);
+        }
 
         if (connected && !onboardingLoaded) {
           try {
@@ -722,6 +752,7 @@ export default function App() {
         const reply = await invoke<string>("send_prompt", {
           prompt: text,
           companionId: characterFamily,
+          roleId: specialistRole,
           sessionId: targetThreadId,
           ephemeral: false,
         });
@@ -1010,6 +1041,8 @@ export default function App() {
               onDeleteThread={handleDeleteThread}
               selectedFamily={characterFamily}
               onSelectFamily={handleSelectFamily}
+              activeRole={specialistRole}
+              onSelectRole={handleSelectRole}
               workspaceFiles={workspaceFiles}
               pendingFileInsert={pendingFileInsert}
               onConsumePendingFileInsert={() => setPendingFileInsert(null)}
@@ -1094,8 +1127,17 @@ export default function App() {
             />
           )}
 
-          {(activeRoute === "agents" ||
-            activeRoute === "memory" ||
+          {activeRoute === "agents" && (
+            <AgentsPage
+              activeCompanion={characterFamily}
+              activeRole={specialistRole}
+              onSelectRole={handleSelectRole}
+              sessionId={activeThreadId || "desktop-client"}
+              daemonConnected={daemonConnected}
+            />
+          )}
+
+          {(activeRoute === "memory" ||
             activeRoute === "research" ||
             activeRoute === "integrations") && (
             <PlannedModulePage moduleId={activeRoute} />

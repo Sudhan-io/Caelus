@@ -6,7 +6,7 @@ import asyncio
 import os
 import time
 from pathlib import Path
-from typing import Any, Callable, Dict, Optional, Set
+from typing import Any, Callable, Dict, FrozenSet, Optional, Set, Tuple
 from pydantic import BaseModel, Field
 
 from caelus.protocols import PermissionDeniedError, ToolExecutionError
@@ -251,7 +251,78 @@ class PolicyAuthorizer:
         self._config = config
         self.denial_tracker = DenialTracker()
         self.session_allowed_tools: Dict[str, Set[str]] = {}
+        self.session_roles: Dict[str, str] = {}
+        self.session_tier_ceilings: Dict[str, PermissionTier] = {}
+        self.session_allowed_ceilings: Dict[str, FrozenSet[str]] = {}
         self._custom_rules: list[RuleEntry] = []
+
+    def set_session_role(self, session_id: str, role_id: Optional[str]) -> str:
+        """Assigns a SpecialistRole policy to a session (raises ValueError if invalid)."""
+        from caelus.companions.roles import normalize_role_id
+        canonical = normalize_role_id(role_id)
+        self.session_roles[session_id] = canonical
+        return canonical
+
+    def get_session_role(self, session_id: str) -> Optional[str]:
+        """Returns the canonical SpecialistRole ID assigned to session_id, if any."""
+        return self.session_roles.get(session_id)
+
+    def set_session_ceiling(
+        self,
+        session_id: str,
+        max_tier: Optional[PermissionTier] = None,
+        allowed_tools: Optional[FrozenSet[str]] = None,
+    ) -> None:
+        """Restricts a session (e.g., delegated child subagent) to an inherited permission ceiling."""
+        if max_tier is not None:
+            self.session_tier_ceilings[session_id] = max_tier.canonical()
+        if allowed_tools is not None:
+            self.session_allowed_ceilings[session_id] = frozenset(allowed_tools)
+
+    def clear_session_scope(self, session_id: str) -> None:
+        """Removes ephemeral session RBAC, ceiling, and denial state after a child run completes."""
+        self.session_roles.pop(session_id, None)
+        self.session_tier_ceilings.pop(session_id, None)
+        self.session_allowed_ceilings.pop(session_id, None)
+        self.session_allowed_tools.pop(session_id, None)
+        if hasattr(self.denial_tracker, "reset"):
+            self.denial_tracker.reset(session_id)
+
+    def check_role_policy(
+        self,
+        tool_name: str,
+        session_id: str = "default",
+        role_id: Optional[str] = None,
+        capability_tier: Optional[PermissionTier] = None,
+    ) -> Tuple[bool, str]:
+        """Evaluates SpecialistRole RBAC + inherited delegation ceilings for tool_name."""
+        effective_role = role_id if role_id is not None else self.session_roles.get(session_id)
+        tier_ceiling = self.session_tier_ceilings.get(session_id)
+        allowed_ceiling = self.session_allowed_ceilings.get(session_id)
+
+        if effective_role is None and tier_ceiling is None and allowed_ceiling is None:
+            return True, "No specialist role scope active."
+
+        from caelus.companions.roles import get_specialist_role, tier_rank
+        if effective_role is not None:
+            role_policy = get_specialist_role(effective_role)
+            return role_policy.allows_tool(
+                tool_name,
+                capability_tier=capability_tier,
+                tier_ceiling=tier_ceiling,
+                allowed_ceiling=allowed_ceiling,
+            )
+
+        if allowed_ceiling is not None and tool_name not in allowed_ceiling:
+            return False, f"Tool '{tool_name}' is outside delegated tool ceiling."
+        if tier_ceiling is not None and capability_tier is not None:
+            if tier_rank(capability_tier) > tier_rank(tier_ceiling):
+                return (
+                    False,
+                    f"Tool '{tool_name}' tier ({capability_tier.canonical().value}) "
+                    f"exceeds inherited ceiling ({tier_ceiling.canonical().value}).",
+                )
+        return True, "Allowed by ceiling."
 
     def _effective_config(self) -> Any:
         if self._config is not None:
@@ -345,7 +416,13 @@ class PolicyAuthorizer:
             self._workspace_root = Path.cwd().resolve()
         return self._workspace_root
 
-    def evaluate_policy(self, tool_name: str, arguments: Dict[str, Any]) -> PermissionDecision:
+    def evaluate_policy(
+        self,
+        tool_name: str,
+        arguments: Dict[str, Any],
+        session_id: str = "default",
+        role_id: Optional[str] = None,
+    ) -> PermissionDecision:
         """Evaluates tool name and arguments against security policies (backward compatibility)."""
         if tool_name == "call_deferred_tool" and isinstance(arguments, dict) and "tool_name" in arguments:
             inner_name = str(arguments.get("tool_name") or "").strip()
@@ -357,7 +434,7 @@ class PolicyAuthorizer:
                     requires_confirmation=False,
                     reason=f"Invalid deferred target tool '{inner_name}'.",
                 )
-            return self.evaluate_policy(inner_name, dict(inner_args))
+            return self.evaluate_policy(inner_name, dict(inner_args), session_id=session_id, role_id=role_id)
 
         # 1. Prohibited tool check
         if tool_name.startswith("__") or tool_name in ("format_disk", "reg_delete", "disable_firewall", "elevate_uac"):
@@ -375,6 +452,21 @@ class PolicyAuthorizer:
                 tier=PermissionTier.PROHIBITED,
                 requires_confirmation=False,
                 reason=f"Action '{tool_name}' is permanently prohibited by security policy.",
+            )
+
+        # 1b. SpecialistRole RBAC & inherited delegation ceiling check
+        role_ok, role_reason = self.check_role_policy(
+            tool_name=tool_name,
+            session_id=session_id,
+            role_id=role_id,
+            capability_tier=cap.tier if cap is not None else None,
+        )
+        if not role_ok:
+            return PermissionDecision(
+                allowed=False,
+                tier=cap.tier if cap is not None else PermissionTier.PROHIBITED,
+                requires_confirmation=False,
+                reason=role_reason,
             )
 
         # Process protection check for kill_process
@@ -471,6 +563,7 @@ class PolicyAuthorizer:
         arguments: Dict[str, Any],
         session_id: str = "default",
         turn_id: str = "turn-0",
+        role_id: Optional[str] = None,
     ) -> AuthorizedToolCall:
         """Central authorization policy evaluation enforcing registry lookup, schema validation, path guard, process guard, and tiered human approval."""
         # 1. Fail-closed audit ledger state check
@@ -567,7 +660,29 @@ class PolicyAuthorizer:
                 arguments=dict(inner_args),
                 session_id=session_id,
                 turn_id=turn_id,
+                role_id=role_id,
             )
+
+        # SpecialistRole RBAC & inherited parent ceiling enforcement
+        role_ok, role_reason = self.check_role_policy(
+            tool_name=tool_name,
+            session_id=session_id,
+            role_id=role_id,
+            capability_tier=cap.tier,
+        )
+        if not role_ok:
+            self.denial_tracker.record_denial(session_id, tool_name, role_reason)
+            self.audit_ledger.append_event(
+                session_id=session_id,
+                turn_id=turn_id,
+                tool_name=tool_name,
+                arguments=arguments,
+                tier=cap.tier,
+                decision="DENY",
+                outcome="DENIED",
+                error=role_reason,
+            )
+            raise PermissionDeniedError(role_reason)
 
         # Dangerous command / interpreter-escape check
         if cap.command_arg_name and cap.command_arg_name in arguments:
@@ -649,7 +764,18 @@ class PolicyAuthorizer:
                 raise
 
         # 3b. Fail-closed Quarantine Mode enforcement before Tier-2 approval or EXECUTE_INTENT
-        if tool_name in {"search_local_history", "search_obsidian_vault", "query_knowledge_graph", "write_obsidian_note", "http_fetch"}:
+        if tool_name in {
+            "search_local_history",
+            "search_obsidian_vault",
+            "query_knowledge_graph",
+            "write_obsidian_note",
+            "http_fetch",
+            "browser_navigate",
+            "browser_inspect",
+            "browser_extract",
+            "browser_click",
+            "browser_type",
+        }:
             fw = getattr(self, "_firewall", None)
             q_active = bool(
                 getattr(self, "quarantine_mode", False)
@@ -678,6 +804,15 @@ class PolicyAuthorizer:
         if tool_name == "http_fetch":
             from caelus.tools.http_fetch import validate_http_url
             validate_http_url(str(arguments.get("url") or ""), allowed_domains=allowed_domains)
+        if tool_name == "browser_navigate":
+            fw_bm = getattr(getattr(self._firewall, "executor", None), "_browser_manager", None) if self._firewall is not None else None
+            if fw_bm is not None:
+                fw_bm.validate_navigation_url(str(arguments.get("url") or ""))
+            else:
+                from caelus.tools.browser import BrowserSessionManager
+                BrowserSessionManager(allowed_domains=allowed_domains).validate_navigation_url(
+                    str(arguments.get("url") or "")
+                )
 
         # 4. Tiered Approval Engine
         approval_id: Optional[str] = None
@@ -800,6 +935,24 @@ class ToolExecutor:
             from caelus.tools.coding_tools import HandleFirstCodingTools
             self._coding_tools = HandleFirstCodingTools(self.path_guard)
         return self._coding_tools
+
+    def get_browser_manager(self):
+        if getattr(self, "_browser_manager", None) is None:
+            from caelus.tools.browser import BrowserSessionManager
+            cfg = self._firewall.authorizer._effective_config() if (self._firewall is not None and getattr(self._firewall, "authorizer", None) is not None) else None
+            allowed_domains = getattr(cfg, "http_fetch_allowed_domains", None) if cfg is not None else None
+            data_dir = Path(getattr(cfg, "data_dir", Path.home() / ".caelus")) if cfg is not None else (Path.home() / ".caelus")
+            self._browser_manager = BrowserSessionManager(
+                profile_dir=data_dir / "browser_profiles" / "default",
+                allowed_domains=allowed_domains,
+            )
+        return self._browser_manager
+
+    def get_ocr_engine(self):
+        if getattr(self, "_ocr_engine", None) is None:
+            from caelus.tools.ocr import WindowsOcrEngine
+            self._ocr_engine = WindowsOcrEngine()
+        return self._ocr_engine
 
     @property
     def process_guard(self) -> WindowsProcessGuard:
@@ -1226,15 +1379,67 @@ class ToolExecutor:
                 sid,
             )
 
+        if tool_name in ("browser_navigate", "browser_inspect", "browser_extract", "browser_click", "browser_type", "browser_close"):
+            if tool_name != "browser_close" and _is_quarantined():
+                raise PermissionDeniedError(f"{tool_name} is blocked while Core Quarantine Mode is active.")
+            bm = self.get_browser_manager()
+            if tool_name == "browser_navigate":
+                return await bm.navigate(
+                    url=str(arguments["url"]),
+                    tab_id=str(arguments.get("tab_id", "tab-1")),
+                    timeout_ms=int(arguments.get("timeout_ms", 20000)),
+                )
+            if tool_name == "browser_inspect":
+                return await bm.inspect_page(
+                    tab_id=str(arguments.get("tab_id", "tab-1")),
+                    max_elements=int(arguments.get("max_elements", 40)),
+                )
+            if tool_name == "browser_extract":
+                return await bm.extract_content(
+                    tab_id=str(arguments.get("tab_id", "tab-1")),
+                    max_chars=int(arguments.get("max_chars", 12000)),
+                )
+            if tool_name == "browser_click":
+                return await bm.click(
+                    selector=str(arguments["selector"]),
+                    tab_id=str(arguments.get("tab_id", "tab-1")),
+                    timeout_ms=int(arguments.get("timeout_ms", 10000)),
+                )
+            if tool_name == "browser_type":
+                return await bm.type_text(
+                    selector=str(arguments["selector"]),
+                    text=str(arguments["text"]),
+                    submit=bool(arguments.get("submit", False)),
+                    tab_id=str(arguments.get("tab_id", "tab-1")),
+                    timeout_ms=int(arguments.get("timeout_ms", 10000)),
+                )
+            return await bm.close()
+
+        if tool_name == "ocr_screen_region":
+            ocr = self.get_ocr_engine()
+            return await asyncio.to_thread(
+                ocr.capture_and_ocr_region,
+                int(arguments["left"]),
+                int(arguments["top"]),
+                int(arguments["right"]),
+                int(arguments["bottom"]),
+                True,
+            )
+
         if tool_name == "uia_type_field":
             from caelus.tools.uia import uia_type_field
             sid = getattr(self._firewall, "user_sid", None) if self._firewall is not None else None
+            ocr = self.get_ocr_engine()
             return await asyncio.to_thread(
                 uia_type_field,
                 int(arguments["x"]),
                 int(arguments["y"]),
                 str(arguments["text"]),
                 sid,
+                None,
+                None,
+                True,
+                ocr,
             )
 
         if tool_name == "find_symbols":
@@ -1424,8 +1629,29 @@ class ExecutionFirewall:
         self._custom_executors[tool_name] = fn
         self.executor.register_custom_executor(tool_name, fn)
 
-    def get_tool_definitions(self):
-        """Returns authorized ToolDefinitions from the underlying registry (excluding quarantine-blocked tools)."""
+    def set_session_role(self, session_id: str, role_id: Optional[str]) -> str:
+        """Assigns a SpecialistRole policy to session_id."""
+        return self.authorizer.set_session_role(session_id, role_id)
+
+    def get_session_role(self, session_id: str) -> Optional[str]:
+        """Returns active SpecialistRole ID for session_id, if assigned."""
+        return self.authorizer.get_session_role(session_id)
+
+    def set_session_ceiling(
+        self,
+        session_id: str,
+        max_tier: Optional[PermissionTier] = None,
+        allowed_tools: Optional[FrozenSet[str]] = None,
+    ) -> None:
+        """Sets inherited permission ceiling for a delegated child session."""
+        self.authorizer.set_session_ceiling(session_id, max_tier=max_tier, allowed_tools=allowed_tools)
+
+    def clear_session_scope(self, session_id: str) -> None:
+        """Clears ephemeral session RBAC/ceiling/denial state."""
+        self.authorizer.clear_session_scope(session_id)
+
+    def get_tool_definitions(self, session_id: Optional[str] = None, role_id: Optional[str] = None):
+        """Returns authorized ToolDefinitions filtered by quarantine mode and active SpecialistRole RBAC."""
         defs = self.registry.get_tool_definitions()
         q_active = bool(
             getattr(self, "quarantine_mode", False)
@@ -1433,17 +1659,56 @@ class ExecutionFirewall:
             or (callable(getattr(self, "quarantine_check", None)) and self.quarantine_check())
         )
         if q_active:
-            blocked = {"search_local_history", "search_obsidian_vault", "query_knowledge_graph", "write_obsidian_note", "http_fetch"}
-            return [d for d in defs if getattr(d, "name", None) not in blocked]
+            blocked = {
+                "search_local_history",
+                "search_obsidian_vault",
+                "query_knowledge_graph",
+                "write_obsidian_note",
+                "http_fetch",
+                "browser_navigate",
+                "browser_inspect",
+                "browser_extract",
+                "browser_click",
+                "browser_type",
+            }
+            defs = [d for d in defs if getattr(d, "name", None) not in blocked]
+
+        sid = session_id or "default"
+        has_scope = (
+            role_id is not None
+            or sid in getattr(self.authorizer, "session_roles", {})
+            or sid in getattr(self.authorizer, "session_tier_ceilings", {})
+            or sid in getattr(self.authorizer, "session_allowed_ceilings", {})
+        )
+        if has_scope:
+            filtered = []
+            for d in defs:
+                tname = getattr(d, "name", "")
+                cap = self.registry.get(tname)
+                ok, _ = self.authorizer.check_role_policy(
+                    tool_name=tname,
+                    session_id=sid,
+                    role_id=role_id,
+                    capability_tier=cap.tier if cap is not None else None,
+                )
+                if ok:
+                    filtered.append(d)
+            return filtered
         return defs
 
     def _is_within_workspace(self, path_str: str) -> bool:
         """Checks if a path resides within the workspace root."""
         return self.path_guard.is_safe_path(path_str, mode="read")
 
-    def evaluate_tool_call(self, tool_name: str, arguments: Dict[str, Any]) -> PermissionDecision:
+    def evaluate_tool_call(
+        self,
+        tool_name: str,
+        arguments: Dict[str, Any],
+        session_id: str = "default",
+        role_id: Optional[str] = None,
+    ) -> PermissionDecision:
         """Evaluates tool name and arguments against security policies (backward compatibility)."""
-        return self.authorizer.evaluate_policy(tool_name, arguments)
+        return self.authorizer.evaluate_policy(tool_name, arguments, session_id=session_id, role_id=role_id)
 
     async def authorize_tool_call(
         self,
@@ -1451,6 +1716,7 @@ class ExecutionFirewall:
         arguments: Dict[str, Any],
         session_id: str = "default",
         turn_id: str = "turn-0",
+        role_id: Optional[str] = None,
     ) -> AuthorizedToolCall:
         """Central authorization entrypoint validating policies, boundaries, and approvals."""
         return await self.authorizer.authorize_tool_call(
@@ -1458,6 +1724,7 @@ class ExecutionFirewall:
             arguments=arguments,
             session_id=session_id,
             turn_id=turn_id,
+            role_id=role_id,
         )
 
     async def _dispatch_tool_execution(self, tool_name: str, arguments: Dict[str, Any]) -> Any:
@@ -1470,6 +1737,7 @@ class ExecutionFirewall:
         arguments: Dict[str, Any],
         session_id: str = "default",
         turn_id: str = "turn-0",
+        role_id: Optional[str] = None,
     ) -> Any:
         """Central execution gateway enforcing authorization, path safety, interactive approvals, sandboxing, and HMAC audit chaining."""
         # 1. Authorize tool call through policy authorizer
@@ -1478,6 +1746,7 @@ class ExecutionFirewall:
             arguments=arguments,
             session_id=session_id,
             turn_id=turn_id,
+            role_id=role_id,
         )
 
         # Rebind to unwrapped/authorized target & arguments (e.g., call_deferred_tool -> inner tool)

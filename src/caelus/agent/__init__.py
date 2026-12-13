@@ -2,6 +2,7 @@
 from caelus.agent.orchestrator import (
     AgentLoop,
     AgentOrchestrator,
+    CancellationToken,
     StatusUpdate,
     TokenChunk,
     ToolExecuted,
@@ -12,10 +13,20 @@ from caelus.agent.orchestrator import (
     is_complete_json_object,
     sanitize_error_message,
 )
+from caelus.agent.supervisor import (
+    MAX_CLOUD_CONCURRENT_SUBAGENTS,
+    MAX_DELEGATION_DEPTH,
+    MAX_LOCAL_CONCURRENT_SUBAGENTS,
+    SubagentRunResult,
+    SubagentSupervisor,
+    SubagentTaskSpec,
+    validate_subagent_output,
+)
 
 __all__ = [
     "AgentOrchestrator",
     "AgentLoop",
+    "CancellationToken",
     "TurnEvent",
     "TurnReset",
     "TokenChunk",
@@ -25,4 +36,11 @@ __all__ = [
     "TurnCompleted",
     "is_complete_json_object",
     "sanitize_error_message",
+    "SubagentSupervisor",
+    "SubagentTaskSpec",
+    "SubagentRunResult",
+    "validate_subagent_output",
+    "MAX_DELEGATION_DEPTH",
+    "MAX_LOCAL_CONCURRENT_SUBAGENTS",
+    "MAX_CLOUD_CONCURRENT_SUBAGENTS",
 ]

@@ -112,6 +112,20 @@ def create_parser() -> argparse.ArgumentParser:
     parser.add_argument("--voice", "-v", action="store_true", help="Enable voice input and spoken output mode")
     parser.add_argument("--prompt", "-p", type=str, default=None, help="Single prompt execution mode")
     parser.add_argument(
+        "--role",
+        type=str,
+        default=None,
+        choices=["companion", "scholar", "architect", "advisor"],
+        help="Specialist role policy (companion, scholar, architect, advisor)",
+    )
+    parser.add_argument(
+        "--companion",
+        type=str,
+        default=None,
+        choices=["satura", "thena", "luna", "orbita"],
+        help="Companion identity/voice (satura, thena, luna, orbita)",
+    )
+    parser.add_argument(
         "--standalone",
         "-s",
         action="store_true",
@@ -162,6 +176,8 @@ class CaelusREPL:
         local_model: Optional[str] = None,
         fallback_model: Optional[str] = None,
         cloud_provider: Optional[str] = None,
+        role_id: Optional[str] = None,
+        companion_id: Optional[str] = None,
     ):
         self.gateway = gateway
         self.console = console or Console()
@@ -173,6 +189,8 @@ class CaelusREPL:
         self.local_model = local_model
         self.fallback_model = fallback_model
         self.cloud_provider = cloud_provider
+        self.role_id = role_id
+        self.companion_id = companion_id
         self.retriever = retriever
         self.memory_store = memory_store or (getattr(retriever, "store", None))
         self.task_storage = task_storage
@@ -351,7 +369,9 @@ class CaelusREPL:
         if info["policy"] == RoutingPolicy.AUTO_FALLBACK.value:
             banner.append("  ⚠️ Cloud fallback authorized: queries may reach configured cloud provider if local inference fails.\n", style="bold yellow")
         banner.append(f"• Voice Spoken:   {'Enabled' if self.voice_mode else 'Disabled'}\n", style="dim")
-        banner.append("Commands: /plan <objective>, /listen, /voice, /status, /policy, /model <name>, /provider <name>, /key <prov> <key>, /clear, /exit", style="italic blue")
+        if self.role_id:
+            banner.append(f"• Specialist Role:{self.role_id.upper()}\n", style="dim")
+        banner.append("Commands: /plan <objective>, /role [scholar|architect|advisor|companion], /companion [name], /listen, /voice, /status, /policy, /model <name>, /provider <name>, /key <prov> <key>, /clear, /exit", style="italic blue")
         self.console.print(Panel(banner, border_style="cyan", title="[bold]Welcome[/bold]"))
 
     async def execute_turn(self, user_input: str):
@@ -372,6 +392,10 @@ class CaelusREPL:
                     stream_kw["fallback_model"] = self.fallback_model
                 if self.cloud_provider is not None:
                     stream_kw["cloud_provider"] = self.cloud_provider
+                if self.role_id is not None:
+                    stream_kw["role_id"] = self.role_id
+                if self.companion_id is not None:
+                    stream_kw["companion_id"] = self.companion_id
 
                 spoken_parts: list[str] = []
                 for delta in self.client.stream_turn(**stream_kw):
@@ -453,6 +477,18 @@ class CaelusREPL:
                     pass
 
             user_content = assemble_user_message_content(user_input, memories)
+            if getattr(self, "role_id", None) and self.firewall is not None and hasattr(self.firewall, "set_session_role"):
+                self.firewall.set_session_role(self.session_id, self.role_id)
+            if getattr(self, "role_id", None) or getattr(self, "companion_id", None):
+                from caelus.companions import compose_system_prompt, get_companion, get_specialist_role
+                sys_prompt = compose_system_prompt(
+                    get_companion(getattr(self, "companion_id", None)),
+                    get_specialist_role(getattr(self, "role_id", None)),
+                )
+                if self.history and self.history[0].role == Role.SYSTEM:
+                    self.history[0] = ChatMessage(role=Role.SYSTEM, content=sys_prompt)
+                else:
+                    self.history.insert(0, ChatMessage(role=Role.SYSTEM, content=sys_prompt))
             self.history.append(ChatMessage(role=Role.USER, content=user_content))
             self.orchestrator.gateway = self.gateway
             self.orchestrator.firewall = self.firewall
@@ -460,7 +496,8 @@ class CaelusREPL:
 
             splitter = _get_sentence_splitter_cls()(min_clause_words=4) if (self.voice_mode and self.voice_pipeline) else None
 
-            async for event in self.orchestrator.run_turn(self.history):
+            run_kw = {"session_id": self.session_id} if getattr(self, "role_id", None) else {}
+            async for event in self.orchestrator.run_turn(self.history, **run_kw):
                 if isinstance(event, TurnReset):
                     if self.voice_pipeline:
                         try:
@@ -730,6 +767,58 @@ class CaelusREPL:
             self.console.print(f"[green]Policy switched to: {next_pol.value}[/green]")
             return False
 
+        if verb == "/role":
+            from caelus.companions.roles import normalize_role_id, get_specialist_role
+            if len(parts) < 2:
+                cur_role = self.role_id or "companion"
+                if self.client is not None:
+                    try:
+                        res = self.client.call("caelus.get_role", {"session_id": self.session_id})
+                        cur_role = (res or {}).get("id", cur_role)
+                    except Exception:
+                        pass
+                self.console.print(f"[cyan]Active specialist role: {cur_role.upper()}[/cyan] (options: companion, scholar, architect, advisor)")
+                return False
+            try:
+                next_role = normalize_role_id(parts[1])
+            except ValueError as exc:
+                self.console.print(f"[red]{exc}[/red]")
+                return False
+            self.role_id = next_role
+            if self.client is not None:
+                try:
+                    res = self.client.call("caelus.set_role", {"role_id": next_role, "session_id": self.session_id})
+                    self.console.print(f"[green]Daemon specialist role switched to: {(res or {}).get('id', next_role).upper()}[/green]")
+                    return False
+                except Exception as exc:
+                    self.console.print(f"[red]Failed updating daemon role: {exc}[/red]")
+                    return False
+            if self.firewall is not None and hasattr(self.firewall, "set_session_role"):
+                self.firewall.set_session_role(self.session_id, next_role)
+            self.console.print(f"[green]Specialist role switched to: {get_specialist_role(next_role).id.value.upper()}[/green]")
+            return False
+
+        if verb == "/companion":
+            from caelus.companions import COMPANIONS
+            if len(parts) < 2:
+                self.console.print(f"[cyan]Active companion: {(self.companion_id or 'satura').title()}[/cyan] (options: {', '.join(COMPANIONS.keys())})")
+                return False
+            cid = parts[1].lower()
+            if cid not in COMPANIONS:
+                self.console.print(f"[red]Unknown companion '{cid}'. Options: {', '.join(COMPANIONS.keys())}[/red]")
+                return False
+            self.companion_id = cid
+            if self.client is not None:
+                try:
+                    res = self.client.call("caelus.set_companion", {"companion_id": cid})
+                    self.console.print(f"[green]Daemon companion switched to: {(res or {}).get('name', cid)}[/green]")
+                    return False
+                except Exception as exc:
+                    self.console.print(f"[red]Failed updating companion: {exc}[/red]")
+                    return False
+            self.console.print(f"[green]Companion switched to: {cid.title()}[/green]")
+            return False
+
         if verb == "/plan":
             if len(parts) < 2 or not parts[1].strip():
                 self.console.print("[yellow]Usage: /plan <objective>[/yellow]")
@@ -970,6 +1059,10 @@ async def async_main(args: Optional[argparse.Namespace] = None):
                     stream_kwargs["fallback_model"] = args.fallback
                 if getattr(args, "provider", None) is not None:
                     stream_kwargs["cloud_provider"] = args.provider
+                if getattr(args, "role", None) is not None:
+                    stream_kwargs["role_id"] = args.role
+                if getattr(args, "companion", None) is not None:
+                    stream_kwargs["companion_id"] = args.companion
 
                 spoken_parts: list[str] = []
                 for token in client.stream_turn(**stream_kwargs):
@@ -992,6 +1085,8 @@ async def async_main(args: Optional[argparse.Namespace] = None):
                 local_model=args.model,
                 fallback_model=args.fallback,
                 cloud_provider=getattr(args, "provider", None),
+                role_id=getattr(args, "role", None),
+                companion_id=getattr(args, "companion", None),
             )
             await repl.run()
         except CaelusError as e:
@@ -1096,13 +1191,24 @@ async def async_main(args: Optional[argparse.Namespace] = None):
                 args.prompt,
                 memories if memories else None,
             )
+            standalone_sid = "cli-standalone"
+            if getattr(args, "role", None):
+                firewall.set_session_role(standalone_sid, args.role)
+            if getattr(args, "role", None) or getattr(args, "companion", None):
+                from caelus.companions import compose_system_prompt, get_companion, get_specialist_role
+                sys_prompt = compose_system_prompt(
+                    get_companion(getattr(args, "companion", None)),
+                    get_specialist_role(getattr(args, "role", None)),
+                )
+                history.append(ChatMessage(role=Role.SYSTEM, content=sys_prompt))
             history.append(ChatMessage(role=Role.USER, content=user_content))
             orchestrator = AgentOrchestrator(
                 gateway=gateway,
                 firewall=firewall,
                 compactor=compactor,
             )
-            async for event in orchestrator.run_turn(history):
+            run_kw = {"session_id": standalone_sid} if getattr(args, "role", None) else {}
+            async for event in orchestrator.run_turn(history, **run_kw):
                 if isinstance(event, TokenChunk):
                     console.print(event.text, end="", highlight=False)
                 elif isinstance(event, ToolRequested):

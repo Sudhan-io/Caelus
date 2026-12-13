@@ -480,6 +480,112 @@ class ToolRegistry:
             requires_double_confirmation=True,
         ))
 
+        self.register(ToolCapability(
+            name="browser_navigate",
+            tier=PermissionTier.TIER_2_MUTATION,
+            description="Opens a public HTTP(S) URL in the isolated Playwright browser (<=3 tabs, SSRF-guarded)",
+            parameters_schema={
+                "type": "object",
+                "required": ["url"],
+                "properties": {
+                    "url": {"type": "string"},
+                    "tab_id": {"type": "string"},
+                    "timeout_ms": {"type": "integer"},
+                },
+                "additionalProperties": False,
+            },
+        ))
+
+        self.register(ToolCapability(
+            name="browser_inspect",
+            tier=PermissionTier.TIER_1_READ_ONLY,
+            description="Inspects interactive DOM and accessibility elements on an open browser tab",
+            parameters_schema={
+                "type": "object",
+                "properties": {
+                    "tab_id": {"type": "string"},
+                    "max_elements": {"type": "integer"},
+                },
+                "additionalProperties": False,
+            },
+        ))
+
+        self.register(ToolCapability(
+            name="browser_extract",
+            tier=PermissionTier.TIER_1_READ_ONLY,
+            description="Extracts readable page content wrapped in untrusted <retrieved_context> tags",
+            parameters_schema={
+                "type": "object",
+                "properties": {
+                    "tab_id": {"type": "string"},
+                    "max_chars": {"type": "integer"},
+                },
+                "additionalProperties": False,
+            },
+        ))
+
+        self.register(ToolCapability(
+            name="browser_click",
+            tier=PermissionTier.TIER_2_MUTATION,
+            description="Clicks a DOM element matching selector on an open browser tab",
+            parameters_schema={
+                "type": "object",
+                "required": ["selector"],
+                "properties": {
+                    "selector": {"type": "string"},
+                    "tab_id": {"type": "string"},
+                    "timeout_ms": {"type": "integer"},
+                },
+                "additionalProperties": False,
+            },
+        ))
+
+        self.register(ToolCapability(
+            name="browser_type",
+            tier=PermissionTier.TIER_2_MUTATION,
+            description="Fills a non-password form input, verifies readback, and optionally submits",
+            parameters_schema={
+                "type": "object",
+                "required": ["selector", "text"],
+                "properties": {
+                    "selector": {"type": "string"},
+                    "text": {"type": "string"},
+                    "submit": {"type": "boolean"},
+                    "tab_id": {"type": "string"},
+                    "timeout_ms": {"type": "integer"},
+                },
+                "additionalProperties": False,
+            },
+        ))
+
+        self.register(ToolCapability(
+            name="browser_close",
+            tier=PermissionTier.TIER_1_READ_ONLY,
+            description="Closes the isolated Playwright Chromium browser session and frees RAM",
+            parameters_schema={
+                "type": "object",
+                "properties": {},
+                "additionalProperties": False,
+            },
+        ))
+
+        self.register(ToolCapability(
+            name="ocr_screen_region",
+            tier=PermissionTier.TIER_1_READ_ONLY,
+            description="Captures a screen bounding box and runs lightweight Windows OCR",
+            parameters_schema={
+                "type": "object",
+                "required": ["left", "top", "right", "bottom"],
+                "properties": {
+                    "left": {"type": "integer"},
+                    "top": {"type": "integer"},
+                    "right": {"type": "integer"},
+                    "bottom": {"type": "integer"},
+                },
+                "additionalProperties": False,
+            },
+        ))
+
         # Prohibited Tools (Hard Deny)
         for prohibited_name in ["format_disk", "reg_delete", "disable_firewall", "elevate_uac"]:
             self.register(ToolCapability(

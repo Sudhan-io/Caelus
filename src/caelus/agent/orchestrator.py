@@ -90,12 +90,28 @@ class CancellationToken:
         self._cancelled = False
         self._reason: Optional[str] = None
         self._event = asyncio.Event()
+        self._listeners: List[Callable[[str], None]] = []
+
+    def add_cancel_listener(self, callback: Callable[[str], None]) -> None:
+        """Registers a callback invoked immediately if/when cancellation triggers."""
+        if self._cancelled:
+            try:
+                callback(self._reason or "Parent turn cancelled")
+            except Exception:
+                pass
+            return
+        self._listeners.append(callback)
 
     def cancel(self, reason: str = "Turn cancelled by user") -> None:
         """Flags cancellation with an optional diagnostic reason."""
         self._cancelled = True
         self._reason = reason
         self._event.set()
+        for cb in list(self._listeners):
+            try:
+                cb(reason)
+            except Exception:
+                pass
 
     @property
     def is_cancelled(self) -> bool:
@@ -447,9 +463,20 @@ class AgentOrchestrator:
             yield evt_cancel
             return
 
+        def _get_fw_tools() -> Optional[List[Any]]:
+            if not self.firewall:
+                return None
+            try:
+                sig = inspect.signature(self.firewall.get_tool_definitions).parameters
+                if "session_id" in sig:
+                    return self.firewall.get_tool_definitions(session_id=session_id)
+            except Exception:
+                pass
+            return self.firewall.get_tool_definitions()
+
         # 1. Project history non-destructively for active model & tools (raw history stays intact)
         self.last_compaction_error = None
-        initial_tools = tools if tools is not None else (self.firewall.get_tool_definitions() if self.firewall else None)
+        initial_tools = tools if tools is not None else _get_fw_tools()
         model_num_ctx: Optional[int] = None
         try:
             policy_val = getattr(getattr(self.gateway, "policy", None), "value", "")
@@ -546,7 +573,7 @@ class AgentOrchestrator:
                     self.current_turn_report.turn_id = current_turn_id
                     self.current_turn_report.turn_counter = turn_counter
 
-                active_tools = tools if tools is not None else (self.firewall.get_tool_definitions() if self.firewall else None)
+                active_tools = tools if tools is not None else _get_fw_tools()
                 allowed_tool_names: set[str] = _extract_allowed_tool_names(active_tools)
                 fallback_parsing_active = bool(allowed_tool_names)
 

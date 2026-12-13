@@ -6,6 +6,9 @@ import {
   IconModels,
   IconSettings,
   IconResearch,
+  IconSpark,
+  IconProjects,
+  IconObservatory,
   IconChevronsLeft,
   IconChevronsRight,
 } from "../ui/Icons";
@@ -34,9 +37,12 @@ interface RouteItem {
 const ROUTES: RouteItem[] = [
   { id: "overview", label: "Home", icon: <IconOverview size={16} /> },
   { id: "conversation", label: "Chat", icon: <IconTerminal size={16} /> },
-  { id: "projects", label: "Workspace", icon: <IconResearch size={16} /> },
+  { id: "agents", label: "Agents", icon: <IconSpark size={16} /> },
+  { id: "projects", label: "Workspace", icon: <IconProjects size={16} /> },
+  { id: "tasks", label: "Tasks", icon: <IconResearch size={16} /> },
   { id: "vault", label: "Vault", icon: <IconOverview size={16} /> },
   { id: "models", label: "Models", icon: <IconModels size={16} /> },
+  { id: "observatory", label: "Security", icon: <IconObservatory size={16} /> },
   { id: "settings", label: "Settings", icon: <IconSettings size={16} /> },
 ];
 

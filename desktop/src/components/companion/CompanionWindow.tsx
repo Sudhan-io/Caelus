@@ -496,9 +496,17 @@ export const CompanionWindow: React.FC = () => {
     try {
       if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
         const { invoke } = await import("@tauri-apps/api/core");
+        let savedRole: string | undefined;
+        try {
+          const r = localStorage.getItem("caelus_specialist_role");
+          if (r && ["companion", "scholar", "architect", "advisor"].includes(r)) {
+            savedRole = r;
+          }
+        } catch {}
         const reply = await invoke<string>("send_prompt", {
           prompt: text,
           companionId: characterFamily,
+          roleId: savedRole,
           sessionId: "companion-pill",
           ephemeral: isBtw,
         });

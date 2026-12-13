@@ -1075,6 +1075,21 @@ impl CaelusIpcClient {
         companion_id: Option<&str>,
         session_id: Option<&str>,
         ephemeral: bool,
+        on_event: F,
+    ) -> Result<String, String>
+    where
+        F: FnMut(&serde_json::Value),
+    {
+        self.dispatch_turn_with_events_and_role(prompt, companion_id, None, session_id, ephemeral, on_event)
+    }
+
+    pub fn dispatch_turn_with_events_and_role<F>(
+        &self,
+        prompt: &str,
+        companion_id: Option<&str>,
+        role_id: Option<&str>,
+        session_id: Option<&str>,
+        ephemeral: bool,
         mut on_event: F,
     ) -> Result<String, String>
     where
@@ -1083,16 +1098,22 @@ impl CaelusIpcClient {
         self.connect(Duration::from_secs(3))?;
 
         let req_id = self.req_counter.fetch_add(1, Ordering::SeqCst);
+        let mut params = serde_json::json!({
+            "prompt": prompt,
+            "session_id": session_id.unwrap_or("desktop-client"),
+            "companion_id": companion_id.unwrap_or("satura"),
+            "ephemeral": ephemeral,
+        });
+        if let Some(r) = role_id {
+            if let Some(obj) = params.as_object_mut() {
+                obj.insert("role_id".to_string(), serde_json::json!(r));
+            }
+        }
         let rpc_req = serde_json::json!({
             "jsonrpc": "2.0",
             "id": req_id,
             "method": "caelus.dispatch_turn",
-            "params": {
-                "prompt": prompt,
-                "session_id": session_id.unwrap_or("desktop-client"),
-                "companion_id": companion_id.unwrap_or("satura"),
-                "ephemeral": ephemeral,
-            },
+            "params": params,
         });
 
         let payload_bytes = serde_json::to_vec(&rpc_req)
