@@ -2246,10 +2246,11 @@ class ExecutionFirewall:
 
     _BLOCKED_APP_NAMES: FrozenSet[str] = frozenset({
         "cmd", "cmd.exe", "powershell", "powershell.exe", "pwsh", "pwsh.exe",
-        "bash", "bash.exe", "wsl", "wsl.exe", "regedit", "regedit.exe",
+        "wt", "wt.exe", "bash", "bash.exe", "wsl", "wsl.exe", "regedit", "regedit.exe",
         "taskkill", "taskkill.exe", "wscript", "wscript.exe", "cscript", "cscript.exe",
-        "mshta", "mshta.exe", "rundll32", "rundll32.exe", "certutil", "certutil.exe",
-        "bitsadmin", "bitsadmin.exe", "net", "net.exe", "sc", "sc.exe", "schtasks",
+        "mshta", "mshta.exe", "rundll32", "rundll32.exe", "msiexec", "msiexec.exe",
+        "certutil", "certutil.exe", "bitsadmin", "bitsadmin.exe", "net", "net.exe",
+        "sc", "sc.exe", "schtasks",
     })
 
     @classmethod

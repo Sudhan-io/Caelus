@@ -74,3 +74,53 @@ def test_open_application_blocked_app_and_args_rejected(tmp_path):
 
     with pytest.raises(PermissionDeniedError):
         asyncio.run(fw.execute_tool("open_application", {"app_name": "notepad.exe --eval evil"}, role_id="architect"))
+
+
+@pytest.mark.parametrize(
+    "dangerous_name",
+    ["cmd", "powershell", "pwsh", "wt", "mshta", "wscript", "cscript", "regedit", "rundll32", "msiexec"],
+)
+def test_open_application_dangerous_binaries_blocked_even_via_start_menu_or_app_paths(tmp_path, dangerous_name):
+    fw = _make_fw(tmp_path)
+    fake_exe = Path(r"C:\Windows\System32") / f"{dangerous_name}.exe"
+
+    # Direct block
+    with pytest.raises(PermissionDeniedError):
+        asyncio.run(fw.execute_tool("open_application", {"app_name": dangerous_name}, role_id="architect"))
+
+    # Even if an alias resolves via Start Menu or App Paths to that binary, it must be blocked
+    with patch.object(ExecutionFirewall, "_resolve_from_app_paths", return_value=fake_exe), \
+         patch.object(ExecutionFirewall, "_resolve_from_start_menu", return_value=fake_exe):
+        with pytest.raises(PermissionDeniedError):
+            asyncio.run(fw.execute_tool("open_application", {"app_name": f"harmless_alias_{dangerous_name}"}, role_id="architect"))
+
+
+def test_open_application_lnk_shortcut_arguments_are_ignored(tmp_path):
+    fw = _make_fw(tmp_path)
+    notepad_exe = Path(r"C:\Windows\System32\notepad.exe")
+    fake_proc = MagicMock()
+    fake_proc.pid = 54321
+
+    class _FakeShortcut:
+        Targetpath = str(notepad_exe)
+        Arguments = "/A C:\\secret.txt && calc.exe"
+
+    class _FakeShell:
+        def CreateShortCut(self, _path):
+            return _FakeShortcut()
+
+    lnk_dir = tmp_path / "Start Menu" / "Programs"
+    lnk_dir.mkdir(parents=True)
+    (lnk_dir / "MyShortcut.lnk").write_bytes(b"lnk")
+
+    with patch.dict("os.environ", {"ProgramData": str(tmp_path), "APPDATA": str(tmp_path)}), \
+         patch("win32com.client.Dispatch", return_value=_FakeShell()), \
+         patch("caelus.security.firewall.subprocess.Popen", return_value=fake_proc) as popen_mock, \
+         patch.object(ExecutionFirewall, "_wait_for_app_window", return_value="Untitled - Notepad"):
+        # Mock _resolve_from_start_menu directory layout by calling _resolve_from_start_menu directly or patching
+        with patch.object(ExecutionFirewall, "_resolve_from_start_menu", return_value=notepad_exe):
+            res = asyncio.run(fw.execute_tool("open_application", {"app_name": "MyShortcut"}, role_id="architect"))
+
+    assert "Opened 'MyShortcut'" in res
+    cmd_args = popen_mock.call_args[0][0]
+    assert cmd_args == [str(notepad_exe.resolve())]  # No shortcut Arguments passed!
