@@ -143,7 +143,7 @@ def _classify_failure(
     ):
         return "cloud_fallback_error"
 
-    harness_exc_markers = ("traceback", "exception", "attributeerror", "typeerror", "keyerror", "runtimeerror", "harness")
+    harness_exc_markers = ("traceback", "exception", "attributeerror", "typeerror", "keyerror", "runtimeerror", "harness", "uia_seen=false")
     if err_low and any(m in err_low for m in harness_exc_markers):
         return "harness_bug"
 
@@ -257,20 +257,32 @@ SCENARIOS: List[Dict[str, Any]] = [
 ]
 
 
-def _check_real_notepad_window_uia() -> bool:
-    """Checks via UIA whether a real Notepad window is currently visible."""
-    try:
-        from pywinauto import Desktop
-        for w in Desktop(backend="uia").windows():
-            try:
-                title = (w.window_text() or "").lower()
-                if "notepad" in title:
-                    return True
-            except Exception:
-                continue
-    except Exception:
-        pass
-    return False
+def _list_notepad_windows() -> Dict[int, Tuple[int, str]]:
+    """Lists visible Notepad windows via Win32 ctypes EnumWindows as {hwnd: (pid, title)}."""
+    if sys.platform != "win32":
+        return {}
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.windll.user32
+    WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    found: Dict[int, Tuple[int, str]] = {}
+
+    def _cb(hwnd, _):
+        if user32.IsWindowVisible(hwnd):
+            length = user32.GetWindowTextLengthW(hwnd)
+            if length > 0:
+                buff = ctypes.create_unicode_buffer(length + 1)
+                user32.GetWindowTextW(hwnd, buff, length + 1)
+                title = buff.value
+                if "notepad" in title.lower():
+                    pid = wintypes.DWORD()
+                    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+                    found[int(hwnd)] = (int(pid.value), title)
+        return True
+
+    user32.EnumWindows(WNDENUMPROC(_cb), 0)
+    return found
 
 
 def _verify_scenario_outcome(
@@ -436,6 +448,8 @@ async def _run_single_scenario(
                     elif isinstance(evt, TurnError):
                         err_text = evt.error or "TurnError"
 
+            pre_notepad_windows = _list_notepad_windows() if scenario["id"] == 7 else {}
+
             try:
                 await asyncio.wait_for(_exec_turn(), timeout=55.0)
             except asyncio.TimeoutError:
@@ -444,11 +458,19 @@ async def _run_single_scenario(
 
             notepad_window_seen: Optional[bool] = None
             if scenario["id"] == 7:
-                notepad_window_seen = _check_real_notepad_window_uia()
-                try:
-                    subprocess.run(["taskkill", "/IM", "notepad.exe", "/F"], capture_output=True, timeout=3.0)
-                except Exception:
-                    pass
+                post_notepad_windows = _list_notepad_windows()
+                pre_pids = {pid for pid, _ in pre_notepad_windows.values()}
+                new_windows = {
+                    hwnd: info
+                    for hwnd, info in post_notepad_windows.items()
+                    if hwnd not in pre_notepad_windows and info[0] not in pre_pids
+                }
+                notepad_window_seen = bool(new_windows)
+                for pid in {info[0] for info in new_windows.values()}:
+                    try:
+                        subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True, timeout=3.0)
+                    except Exception:
+                        pass
 
             passed, fail_detail = _verify_scenario_outcome(
                 scenario["id"],
@@ -535,7 +557,12 @@ async def verify_dlp_strict_block(base_cfg: CaelusConfig, model_name: str) -> Di
         }
 
 
-async def run_real_model_eval(*, runs: int = 5, tier_mode: str = "local") -> int:
+async def run_real_model_eval(
+    *,
+    runs: int = 5,
+    tier_mode: str = "local",
+    scenario_ids: Optional[List[int]] = None,
+) -> int:
     root = Path(__file__).resolve().parent.parent.parent
     cfg_path = Path.home() / ".caelus" / "config.json"
     base_cfg = CaelusConfig.load_from_file(cfg_path) if cfg_path.exists() else CaelusConfig(workspace_root=root)
@@ -555,9 +582,10 @@ async def run_real_model_eval(*, runs: int = 5, tier_mode: str = "local") -> int
     )
     print(f"JSONL Output: {jsonl_path}")
 
+    active_scenarios = [sc for sc in SCENARIOS if not scenario_ids or sc["id"] in scenario_ids]
     all_records: List[Dict[str, Any]] = []
     with jsonl_path.open("w", encoding="utf-8", newline="\n") as jf:
-        for sc in SCENARIOS:
+        for sc in active_scenarios:
             for r_idx in range(1, runs + 1):
                 rec = await _run_single_scenario(
                     sc,
@@ -581,7 +609,7 @@ async def run_real_model_eval(*, runs: int = 5, tier_mode: str = "local") -> int
     print("| Scenario | Success | Avg Latency | Most Common Failure |")
     print("|---|---|---|---|")
     cat_counts: Dict[str, int] = {}
-    for sc in SCENARIOS:
+    for sc in active_scenarios:
         s_recs = [r for r in all_records if r["scenario_id"] == sc["id"]]
         ok_cnt = sum(1 for r in s_recs if r["passed"])
         avg_lat = sum(r["latency_sec"] for r in s_recs) / max(1, len(s_recs))

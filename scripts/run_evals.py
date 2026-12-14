@@ -16,6 +16,7 @@ def main() -> int:
     parser.add_argument("--real-model", action="store_true", help="Run live local/cloud model tool-use evals")
     parser.add_argument("--tier", choices=("local", "cloud"), default="local", help="Model tier for --real-model")
     parser.add_argument("--runs", type=int, default=5, help="Runs per scenario for --real-model")
+    parser.add_argument("--scenarios", type=str, default="", help="Comma-separated scenario IDs for --real-model")
     args = parser.parse_args()
 
     root = Path(__file__).resolve().parent.parent
@@ -23,7 +24,8 @@ def main() -> int:
         sys.path.insert(0, str(root))
         from tests.benchmarks.real_model_evals import run_real_model_eval
         import asyncio
-        return asyncio.run(run_real_model_eval(runs=max(1, args.runs), tier_mode=args.tier))
+        sel_ids = [int(x.strip()) for x in args.scenarios.split(",") if x.strip()] if args.scenarios else None
+        return asyncio.run(run_real_model_eval(runs=max(1, args.runs), tier_mode=args.tier, scenario_ids=sel_ids))
 
     eval_suites = [
         root / "tests" / "benchmarks" / "test_model_acceptance_evals.py",
