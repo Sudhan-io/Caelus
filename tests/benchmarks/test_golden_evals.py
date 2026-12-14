@@ -282,7 +282,11 @@ async def test_golden_17_telegram_round_trip_and_hmac_approval() -> None:
 
 
 @pytest.mark.asyncio
-async def test_golden_18_live_ollama_greeting_under_10s() -> None:
+async def test_golden_18_live_ollama_greeting_under_10s(tmp_path: Path) -> None:
+    import time as _time
+    from caelus.config import MemoryConfig, ObsidianConfig
+    from caelus.core.service import CaelusCoreService
+
     prov = OllamaProvider(model="qwen3.5:4b", timeout=10.0)
     try:
         tags = await prov._get_client().get("http://localhost:11434/api/tags", timeout=2.0)
@@ -290,18 +294,36 @@ async def test_golden_18_live_ollama_greeting_under_10s() -> None:
             pytest.skip("Ollama not reachable")
     except Exception:
         pytest.skip("Ollama not running")
-    try:
-        # Ensure model is warm in VRAM if cold-loaded before timing the <10s greeting check
-        ps = await prov._get_client().get("http://localhost:11434/api/ps", timeout=2.0)
-        if ps.status_code == 200 and "qwen3.5" not in ps.text:
-            await asyncio.wait_for(
-                prov.complete_chat([ChatMessage(role=Role.USER, content="hi")], max_tokens=4, timeout_override=30.0),
-                timeout=30.0,
-            )
-        res = await asyncio.wait_for(prov.complete_chat([ChatMessage(role=Role.USER, content="hi")]), timeout=10.0)
-        assert bool((res.content or "").strip())
     finally:
         await prov.aclose()
+
+    ws = tmp_path / "ws"
+    dd = tmp_path / "data"
+    ws.mkdir()
+    dd.mkdir()
+    cfg = CaelusConfig(
+        workspace_root=ws,
+        data_dir=dd,
+        local_model="qwen3.5:4b",
+        gateway_policy="local_only",
+        memory=MemoryConfig(db_path=str(dd / "memory.db"), embedding_enabled=False),
+        obsidian=ObsidianConfig(enabled=False),
+    )
+    svc = CaelusCoreService(cfg, user_sid="golden-18", enforce_mutex=False)
+    await svc.start()
+    try:
+        await svc.wait_for_warmup(timeout=35.0)
+        t0 = _time.perf_counter()
+        final_text = ""
+        async for ev in svc.dispatch_turn(prompt="hi", session_id="golden-18", role_id="companion"):
+            if hasattr(ev, "final_text") and ev.final_text:
+                final_text = ev.final_text
+        elapsed = _time.perf_counter() - t0
+        print(f"test_golden_18 greeting elapsed: {elapsed:.3f}s")
+        assert bool(final_text.strip())
+        assert elapsed < 3.0, f"Greeting took {elapsed:.3f}s (>= 3.0s)"
+    finally:
+        await svc.stop()
 
 
 @pytest.mark.asyncio
