@@ -202,6 +202,9 @@ class OllamaProvider(ModelProvider):
         self.inference_config = inference_config or InferenceConfig()
         self._client = client
         self.auto_start = auto_start
+        self._last_running_check_at: float = 0.0
+        self._running_check_ttl_sec: float = 30.0
+        self.last_auto_start_ms: float = 0.0
 
     def _get_client(self) -> httpx.AsyncClient:
         if self._client is None or getattr(self._client, "is_closed", False):
@@ -269,6 +272,7 @@ class OllamaProvider(ModelProvider):
             payload["reasoning_effort"] = "none"
         if stream:
             payload["stream_options"] = {"include_usage": True}
+        payload["keep_alive"] = "15m"
         if max_tokens:
             payload["max_tokens"] = max_tokens
         if tools:
@@ -278,8 +282,29 @@ class OllamaProvider(ModelProvider):
     async def _maybe_auto_start(self) -> None:
         t0 = time.perf_counter()
         if self.auto_start and _is_loopback_url(self.base_url):
-            await aensure_ollama_running(self.base_url)
+            now = time.monotonic()
+            if (now - self._last_running_check_at) >= self._running_check_ttl_sec:
+                ok = await aensure_ollama_running(self.base_url)
+                if ok:
+                    self._last_running_check_at = time.monotonic()
         self.last_auto_start_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+
+    async def warmup_model(self, model_name: Optional[str] = None) -> bool:
+        """Pre-loads the configured model into VRAM with keep_alive=15m."""
+        target = (model_name or self.model or "").strip()
+        if not target:
+            return False
+        await self._maybe_auto_start()
+        client = self._get_client()
+        try:
+            resp = await client.post(
+                f"{self.base_url}/api/generate",
+                json={"model": target, "prompt": "", "keep_alive": "15m"},
+                timeout=30.0,
+            )
+            return resp.status_code == 200
+        except Exception:
+            return False
 
     async def unload_model(self, model_name: Optional[str] = None) -> bool:
         """Explicitly unloads a resident Ollama model from VRAM (keep_alive=0)."""
@@ -500,6 +525,7 @@ class OllamaProvider(ModelProvider):
 
         except (httpx.ConnectError, httpx.TransportError, httpx.ProtocolError, httpx.HTTPError) as e:
             if isinstance(e, httpx.ConnectError):
+                self._last_running_check_at = 0.0
                 raise ProviderUnavailableError(
                     f"Ollama server unreachable at {self.base_url}. Ensure 'ollama serve' is active.",
                     provider="ollama",

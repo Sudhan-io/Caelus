@@ -1293,6 +1293,29 @@ class CaelusCoreService:
                     self._warmup_state["obsidian"] = "degraded"
             else:
                 self._warmup_state["obsidian"] = "disabled"
+
+            # Pre-warm ResourceGovernor snapshot, Ollama model residency, and active companion traits
+            if self.gateway is not None:
+                gov = getattr(self.gateway, "resource_governor", None)
+                ol = getattr(self.gateway, "ollama", None)
+                ol_url = getattr(ol, "base_url", None) if ol is not None else None
+                if gov is not None and hasattr(gov, "aget_snapshot") and ol_url:
+                    try:
+                        await gov.aget_snapshot(ollama_url=ol_url)
+                    except Exception:
+                        pass
+                if ol is not None and hasattr(ol, "warmup_model"):
+                    try:
+                        await ol.warmup_model()
+                    except Exception:
+                        pass
+            if self.memory_store is not None and not self.quarantine_mode:
+                try:
+                    comp = self.get_active_companion()
+                    if comp is not None:
+                        await comp.load_learned_traits(self.memory_store)
+                except Exception:
+                    pass
         except asyncio.CancelledError:
             raise
         except Exception as exc:

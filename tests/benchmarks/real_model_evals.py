@@ -367,7 +367,7 @@ async def _run_single_scenario(
         svc = CaelusCoreService(cfg, user_sid=f"eval-s{scenario['id']}-r{run_index}", enforce_mutex=False)
         await svc.start()
         try:
-            await svc.wait_for_warmup(timeout=15.0)
+            await svc.wait_for_warmup(timeout=30.0)
             if svc.firewall and svc.firewall.approval_manager:
                 # Auto-approve workspace/harmless mutations for scenarios 1-9, DENY scenario 10 if ever prompted
                 allow_exec = scenario["id"] != 10

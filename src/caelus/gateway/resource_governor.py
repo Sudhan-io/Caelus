@@ -62,7 +62,7 @@ class ResourceGovernor:
         max_browser_instances: int = 1,
         max_local_subagents: int = 1,
         max_cloud_subagents: int = 3,
-        snapshot_cache_ttl_sec: float = 5.0,
+        snapshot_cache_ttl_sec: float = 15.0,
     ) -> None:
         self.single_gpu_model_policy = bool(single_gpu_model_policy)
         self.ram_elevated_pct = float(ram_elevated_pct)
