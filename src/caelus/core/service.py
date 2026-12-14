@@ -291,6 +291,8 @@ class CaelusCoreService:
         self._running: bool = False
         self._git_commit: str = _resolve_repo_git_commit()
         self._started_at: Optional[str] = None
+        from collections import deque
+        self._recent_turn_timelines: deque = deque(maxlen=20)
 
         # Subsystems
         try:
@@ -2154,8 +2156,14 @@ class CaelusCoreService:
             "git_commit": getattr(self, "_git_commit", "unknown"),
             "repo_head": _resolve_repo_git_commit(),
             "started_at": getattr(self, "_started_at", None),
+            "recent_turn_timelines": list(getattr(self, "_recent_turn_timelines", [])),
             "version": "1.0.0",
         }
+
+    def record_turn_timeline(self, timeline: Dict[str, Any]) -> None:
+        """Records a real-path IPC per-turn latency timeline (capped at 20 recent turns)."""
+        if hasattr(self, "_recent_turn_timelines"):
+            self._recent_turn_timelines.append(dict(timeline))
 
     def _rebind_memory_store(self, new_store: SQLiteMemoryStore) -> None:
         """Rebinds all downstream subsystem references after a live backup restore."""

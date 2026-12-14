@@ -612,6 +612,7 @@ class AgentOrchestrator:
         program_output_records: List[Tuple[str, str]] = []
         truthfulness_retried = False
         unfinished_nudge_sent = False
+        self.last_provider_request_perf: Optional[float] = None
 
         try:
             while turn_counter < self.max_tool_turns:
@@ -641,6 +642,8 @@ class AgentOrchestrator:
                 _transition_state(TurnState.STREAMING_LLM, f"Streaming LLM iteration {turn_counter}")
 
                 llm_t0 = time.perf_counter()
+                if getattr(self, "last_provider_request_perf", None) is None:
+                    self.last_provider_request_perf = llm_t0
                 subturn_usage: Optional[Dict[str, Any]] = None
                 subturn_model: Optional[str] = None
                 emitted_cold_failover = False
@@ -662,6 +665,7 @@ class AgentOrchestrator:
                             subturn_model = None
                             emitted_cold_failover = True
                             llm_t0 = time.perf_counter()
+                            self.last_provider_request_perf = llm_t0
                             evt_reset = TurnReset(
                                 failover_provider=getattr(chunk, "failover_provider", None),
                             )

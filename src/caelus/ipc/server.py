@@ -1708,6 +1708,7 @@ class NamedPipeServer:
 
     def _handle_dispatch_turn(self, stream: Any, req_id: int, params: Dict[str, Any]) -> None:
         """Schedules a streaming conversation turn on the persistent loop so pipe reads remain non-blocking."""
+        t_ipc_recv = time.perf_counter()
         prompt = params.get("prompt", "")
         session_id = params.get("session_id", "default")
         companion_id = params.get("companion_id")
@@ -1730,6 +1731,11 @@ class NamedPipeServer:
         async def _run():
             tok = _CURRENT_TURN_CTX.set((stream, session_id))
             had_turn_error = False
+            t_dispatch = time.perf_counter()
+            t_provider_req: Optional[float] = None
+            t_first_token: Optional[float] = None
+            t_last_token: Optional[float] = None
+            t_ipc_send: Optional[float] = None
 
             async def _heartbeat_loop():
                 try:
@@ -1762,6 +1768,11 @@ class NamedPipeServer:
                     image_data_url=image_data_url,
                 ):
                     if isinstance(event, TokenChunk):
+                        now_tok = time.perf_counter()
+                        if event.text:
+                            if t_first_token is None:
+                                t_first_token = now_tok
+                            t_last_token = now_tok
                         chunk_frame = Frame(
                             frame_type=FrameType.STREAM_DELTA,
                             request_id=req_id,
@@ -1870,6 +1881,7 @@ class NamedPipeServer:
                         payload={"status": "completed"},
                     )
                     self._write_frame(stream, end_frame)
+                    t_ipc_send = time.perf_counter()
 
             except asyncio.CancelledError:
                 cancel_delta = Frame(
@@ -1900,6 +1912,27 @@ class NamedPipeServer:
                 except Exception:
                     pass
                 _CURRENT_TURN_CTX.reset(tok)
+                t_end = t_ipc_send or time.perf_counter()
+                orch = getattr(self.core_service, "orchestrator", None)
+                if orch is not None and getattr(orch, "last_provider_request_perf", None) is not None:
+                    t_provider_req = orch.last_provider_request_perf
+                def _rel(t_val: Optional[float]) -> Optional[float]:
+                    return round(max(0.0, (t_val - t_ipc_recv) * 1000.0), 2) if t_val is not None else None
+                if hasattr(self.core_service, "record_turn_timeline"):
+                    gw = getattr(self.core_service, "gateway", None)
+                    pol_str = policy.value if policy else (gw.policy.value if hasattr(getattr(gw, "policy", None), "value") else str(getattr(gw, "policy", "unknown")))
+                    self.core_service.record_turn_timeline({
+                        "session_id": session_id,
+                        "prompt_preview": str(prompt or "")[:60],
+                        "routing_policy": pol_str,
+                        "ipc_receive_ms": 0.0,
+                        "dispatch_ms": _rel(t_dispatch),
+                        "provider_request_ms": _rel(t_provider_req),
+                        "first_token_ms": _rel(t_first_token),
+                        "last_token_ms": _rel(t_last_token),
+                        "ipc_send_ms": _rel(t_end),
+                        "total_ms": _rel(t_end),
+                    })
                 with self._lock:
                     self._active_turns.pop((session_id, req_id), None)
 
