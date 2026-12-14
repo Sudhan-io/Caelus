@@ -124,3 +124,43 @@ def test_open_application_lnk_shortcut_arguments_are_ignored(tmp_path):
     assert "Opened 'MyShortcut'" in res
     cmd_args = popen_mock.call_args[0][0]
     assert cmd_args == [str(notepad_exe.resolve())]  # No shortcut Arguments passed!
+
+
+def test_open_application_non_allowlisted_gui_app_requires_approval_with_path_and_publisher(tmp_path):
+    am = ApprovalManager()
+    seen_reasons = []
+
+    def _capture_handler(req):
+        seen_reasons.append(req.reason)
+        return ApprovalResponse(request_id=req.request_id, approved=True)
+
+    am.register_handler(_capture_handler)
+    fw = ExecutionFirewall(workspace_root=tmp_path, approval_manager=am)
+    # Even if open_application is session-allowed, non-allowlisted apps must still prompt with full path + publisher
+    fw.authorizer.session_allowed_tools.setdefault("default", set()).add("open_application")
+
+    gui_exe = Path(r"C:\Windows\System32\charmap.exe")
+    assert gui_exe.is_file()
+    fake_proc = MagicMock()
+    fake_proc.pid = 65432
+
+    with patch.object(ExecutionFirewall, "_resolve_from_app_paths", return_value=gui_exe), \
+         patch("caelus.security.firewall.subprocess.Popen", return_value=fake_proc), \
+         patch.object(ExecutionFirewall, "_wait_for_app_window", return_value="Character Map"):
+        res = asyncio.run(fw.execute_tool("open_application", {"app_name": "CharMapCustom"}, role_id="architect"))
+
+    assert "Opened 'CharMapCustom'" in res
+    assert len(seen_reasons) == 1
+    assert str(gui_exe.resolve()) in seen_reasons[0]
+    assert "Publisher:" in seen_reasons[0]
+
+
+def test_open_application_rejects_console_subsystem_binary(tmp_path):
+    fw = _make_fw(tmp_path)
+    console_exe = Path(r"C:\Windows\System32\findstr.exe")
+    assert console_exe.is_file()
+
+    with patch.object(ExecutionFirewall, "_resolve_from_app_paths", return_value=console_exe), \
+         patch.object(ExecutionFirewall, "_resolve_from_start_menu", return_value=None):
+        with pytest.raises(PermissionDeniedError, match="console binaries are rejected"):
+            asyncio.run(fw.execute_tool("open_application", {"app_name": "FindStrTool"}, role_id="architect"))

@@ -905,6 +905,26 @@ class PolicyAuthorizer:
             arguments = {**arguments, "x": mark["x"], "y": mark["y"]}
 
         # 4. Tiered Approval Engine
+        custom_approval_reason: Optional[str] = None
+        force_prompt_approval = False
+        if tool_name == "open_application":
+            try:
+                resolved_exe, _, is_allowlisted = ExecutionFirewall._resolve_application_executable(
+                    app_name=str(arguments.get("app_name") or ""),
+                    workspace_root=self._workspace_root or Path.cwd(),
+                    path_guard=self._path_guard,
+                )
+                if not is_allowlisted:
+                    pub = ExecutionFirewall._get_file_publisher(resolved_exe)
+                    custom_approval_reason = (
+                        f"Non-allowlisted GUI application '{arguments.get('app_name')}' "
+                        f"resolved to '{resolved_exe}' (Publisher: {pub})."
+                    )
+                    force_prompt_approval = True
+            except PermissionDeniedError:
+                raise
+            except ValueError:
+                pass
         if tool_name == "clipboard_read":
             msg_low = self.session_user_messages.get(session_id, "").lower()
             if any(kw in msg_low for kw in ("clipboard", "copied", "paste")):
@@ -915,20 +935,29 @@ class PolicyAuthorizer:
             allowed_for_session = self.session_allowed_tools.get(session_id, set())
             scope_key = self.session_scope_key(tool_name, arguments, require_per_host=per_host_approval)
             is_session_allowed = (
-                (scope_key in allowed_for_session)
-                or (not per_host_approval and tool_name in allowed_for_session)
+                not force_prompt_approval
+                and (
+                    (scope_key in allowed_for_session)
+                    or (not per_host_approval and tool_name in allowed_for_session)
+                )
             )
             if is_session_allowed and not cap.requires_double_confirmation and c_tier == PermissionTier.TIER_2_MUTATION:
                 decision = "ALLOW_SESSION"
             else:
                 decision = "REQUIRE_APPROVAL"
-                exp = explain_permission_sync(tool_name, arguments, cap.tier, reason=cap.description)
+                exp = explain_permission_sync(
+                    tool_name,
+                    arguments,
+                    cap.tier,
+                    reason=custom_approval_reason or cap.description,
+                )
+                approval_reason = custom_approval_reason or exp.explanation
                 try:
                     token = await self.approval_manager.request_approval(
                         tool_name=tool_name,
                         arguments=arguments,
                         tier=cap.tier,
-                        reason=exp.explanation,
+                        reason=approval_reason,
                         requires_double_confirmation=(
                             c_tier == PermissionTier.TIER_3_HIGH_IMPACT
                             or cap.requires_double_confirmation
@@ -2253,13 +2282,65 @@ class ExecutionFirewall:
         "sc", "sc.exe", "schtasks",
     })
 
+    @staticmethod
+    def _get_pe_subsystem(exe_path: Path) -> Optional[int]:
+        """Reads the Windows PE Optional Header Subsystem (2=GUI, 3=Console)."""
+        import struct
+        try:
+            with exe_path.open("rb") as f:
+                dos = f.read(64)
+                if len(dos) < 64 or dos[:2] != b"MZ":
+                    return None
+                e_lfanew = struct.unpack_from("<I", dos, 0x3C)[0]
+                f.seek(e_lfanew)
+                pe_hdr = f.read(24)
+                if len(pe_hdr) < 24 or pe_hdr[:4] != b"PE\x00\x00":
+                    return None
+                opt_hdr = f.read(72)
+                if len(opt_hdr) < 70:
+                    return None
+                magic = struct.unpack_from("<H", opt_hdr, 0)[0]
+                if magic not in (0x10B, 0x20B):
+                    return None
+                return struct.unpack_from("<H", opt_hdr, 68)[0]
+        except Exception:
+            return None
+
+    @staticmethod
+    def _get_file_publisher(exe_path: Path) -> str:
+        """Extracts CompanyName from Windows version info if available, else 'Unknown'."""
+        if sys.platform != "win32":
+            return "Unknown"
+        try:
+            import ctypes
+            from ctypes import wintypes
+            version = ctypes.windll.version
+            size = version.GetFileVersionInfoSizeW(str(exe_path), None)
+            if not size:
+                return "Unknown"
+            buf = ctypes.create_string_buffer(size)
+            if not version.GetFileVersionInfoW(str(exe_path), 0, size, buf):
+                return "Unknown"
+            ptr = ctypes.c_void_p()
+            length = wintypes.UINT()
+            if version.VerQueryValueW(buf, r"\VarFileInfo\Translation", ctypes.byref(ptr), ctypes.byref(length)) and length.value >= 4:
+                lang, cp = ctypes.cast(ptr, ctypes.POINTER(wintypes.WORD * 2)).contents
+                sub_block = rf"\StringFileInfo\{lang:04x}{cp:04x}\CompanyName"
+                if version.VerQueryValueW(buf, sub_block, ctypes.byref(ptr), ctypes.byref(length)) and length.value > 0:
+                    val = ctypes.wstring_at(ptr, length.value).rstrip("\x00").strip()
+                    if val:
+                        return val
+        except Exception:
+            pass
+        return "Unknown"
+
     @classmethod
     def _resolve_application_executable(
         cls,
         app_name: str,
         workspace_root: Path,
         path_guard: Optional[WindowsPathGuard] = None,
-    ) -> Tuple[Path, Tuple[str, ...]]:
+    ) -> Tuple[Path, Tuple[str, ...], bool]:
         raw = (app_name or "").strip()
         if not raw:
             raise ValueError("Error: Application name cannot be empty.")
@@ -2277,8 +2358,9 @@ class ExecutionFirewall:
 
         exe_path: Optional[Path] = None
         title_hints: Tuple[str, ...] = (norm,)
+        is_allowlisted = norm in cls._APP_ALLOWLIST
 
-        if norm in cls._APP_ALLOWLIST:
+        if is_allowlisted:
             exe_name, title_hints = cls._APP_ALLOWLIST[norm]
             exe_path = cls._find_installed_exe(exe_name)
         else:
@@ -2305,7 +2387,15 @@ class ExecutionFirewall:
             trusted_dirs=[resolved.parent],
         )
         validated = proc_guard.resolve_and_validate_executable(str(resolved))
-        return validated, title_hints
+
+        if not is_allowlisted:
+            subsystem = cls._get_pe_subsystem(validated)
+            if subsystem != 2:
+                raise PermissionDeniedError(
+                    f"Executable '{validated}' is not a Windows GUI application (subsystem={subsystem}); console binaries are rejected."
+                )
+
+        return validated, title_hints, is_allowlisted
 
     @staticmethod
     def _find_installed_exe(exe_name: str) -> Optional[Path]:
@@ -2444,7 +2534,7 @@ class ExecutionFirewall:
             return f"open_application is only supported on Windows platforms (current: {sys.platform})."
 
         try:
-            exe_path, title_hints = cls._resolve_application_executable(
+            exe_path, title_hints, _ = cls._resolve_application_executable(
                 app_name=app_name,
                 workspace_root=workspace_root,
                 path_guard=path_guard,
