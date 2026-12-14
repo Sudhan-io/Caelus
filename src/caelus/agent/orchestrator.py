@@ -608,6 +608,7 @@ class AgentOrchestrator:
             usage_totals["cache_creation_tokens"] += cache_create
 
         failed_tool_records: List[Dict[str, str]] = []
+        tool_outcome_records: List[Dict[str, str]] = []
         program_output_records: List[Tuple[str, str]] = []
         truthfulness_retried = False
         unfinished_nudge_sent = False
@@ -1171,6 +1172,11 @@ class AgentOrchestrator:
 
                     tool_dur_ms = round(max(0.0, (time.perf_counter() - t_tool_start) * 1000.0), 2)
                     scrubbed_res = sanitize_error_message(res_str)
+                    tool_outcome_records.append({
+                        "name": tc.name,
+                        "status": "error" if is_error else "ok",
+                        "summary": scrubbed_res[:160].replace("\n", " "),
+                    })
                     env_metrics: Dict[str, Any] = {"duration_ms": tool_dur_ms, "cached": False}
                     if not is_error and tc.name == "http_fetch":
                         try:
@@ -1214,6 +1220,13 @@ class AgentOrchestrator:
                     await _emit_and_yield(finalizing_evt)
                     yield finalizing_evt
 
+                    working_history.append(
+                        ChatMessage(
+                            role=Role.USER,
+                            content="Answer now using the tool results above and say what you could not complete.",
+                        )
+                    )
+
                     final_reply = []
                     final_t0 = time.perf_counter()
                     final_sub_usage: Optional[Dict[str, Any]] = None
@@ -1243,6 +1256,18 @@ class AgentOrchestrator:
                         total_gen_ms += max(0.0, (time.perf_counter() - final_t0) * 1000.0)
                         _fold_subturn_usage(final_sub_usage, final_sub_model)
                         final_text = "".join(final_reply)
+                        if not final_text.strip():
+                            summary_lines = ["Reached max tool turns. Tool call summary:"]
+                            for idx_rec, rec in enumerate(tool_outcome_records, 1):
+                                summary_lines.append(
+                                    f"{idx_rec}. {rec['name']} -> {rec['status']}: {rec['summary']}"
+                                )
+                            if not tool_outcome_records:
+                                summary_lines.append("(no tool calls recorded)")
+                            final_text = "\n".join(summary_lines)
+                            tok_evt = TokenChunk(text=final_text)
+                            await _emit_and_yield(tok_evt)
+                            yield tok_evt
                         if final_text:
                             final_end_msg = ChatMessage(role=Role.ASSISTANT, content=final_text)
                             history.append(final_end_msg)
