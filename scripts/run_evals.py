@@ -10,7 +10,21 @@ from pathlib import Path
 
 
 def main() -> int:
+    import argparse
+
+    parser = argparse.ArgumentParser(description="CAELUS Evaluation Runner")
+    parser.add_argument("--real-model", action="store_true", help="Run live local/cloud model tool-use evals")
+    parser.add_argument("--tier", choices=("local", "cloud"), default="local", help="Model tier for --real-model")
+    parser.add_argument("--runs", type=int, default=5, help="Runs per scenario for --real-model")
+    args = parser.parse_args()
+
     root = Path(__file__).resolve().parent.parent
+    if args.real_model:
+        sys.path.insert(0, str(root))
+        from tests.benchmarks.real_model_evals import run_real_model_eval
+        import asyncio
+        return asyncio.run(run_real_model_eval(runs=max(1, args.runs), tier_mode=args.tier))
+
     eval_suites = [
         root / "tests" / "benchmarks" / "test_model_acceptance_evals.py",
         root / "tests" / "benchmarks" / "test_live_agent_evals.py",
