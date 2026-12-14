@@ -128,6 +128,7 @@ class ModelGateway(ModelProvider):
         self.resource_governor = resource_governor or ResourceGovernor()
         self.egress_dlp = egress_dlp or CloudEgressDLP()
         self.cost_ledger = cost_ledger
+        self.last_cloud_fallback_reason: Optional[str] = None
 
     def reload_cloud_provider(self, cfg: Any = None) -> OpenAICompatibleProvider:
         """Rebuilds the active cloud provider from updated config/keyring."""
@@ -176,11 +177,14 @@ class ModelGateway(ModelProvider):
         self,
         messages: List[ChatMessage],
         allow_cloud_vault: bool = False,
+        strict_block: bool = False,
     ) -> List[ChatMessage]:
         dlp = getattr(self, "egress_dlp", None)
         if dlp is None:
             return messages
-        res = dlp.filter_messages(messages, allow_cloud_vault=allow_cloud_vault, strict_block=False)
+        res = dlp.filter_messages(messages, allow_cloud_vault=allow_cloud_vault, strict_block=strict_block)
+        if getattr(res, "blocked", False):
+            raise CaelusError(getattr(res, "block_reason", None) or "Cloud egress blocked by CloudEgressDLP.")
         if res.redacted_count > 0:
             logger.info("CloudEgressDLP redacted %d private vault/memory segment(s).", res.redacted_count)
         return res.sanitized_messages
@@ -336,22 +340,36 @@ class ModelGateway(ModelProvider):
 
             # AUTO_FALLBACK mode: if task_tier == "cloud" and cloud is configured & DLP-safe, prefer cloud; else local-first
             if effective_policy == RoutingPolicy.AUTO_FALLBACK and task_tier == "cloud":
-                has_cloud_key = bool(getattr(cloud_prov, "api_key", None) or getattr(cloud_prov, "base_url", None))
-                if has_cloud_key and not (has_images and not allow_cloud_vision):
+                requires_key = bool(getattr(cloud_prov, "requires_api_key", True))
+                has_cloud_key = bool(str(getattr(cloud_prov, "api_key", "") or "").strip()) or (not requires_key)
+                if not has_cloud_key:
+                    self.last_cloud_fallback_reason = "No cloud provider configured; ran on local model."
+                    logger.info("Task-tiered cloud route fell back to local: %s", self.last_cloud_fallback_reason)
+                elif has_images and not allow_cloud_vision:
+                    self.last_cloud_fallback_reason = "Cloud vision consent not granted; ran on local model."
+                    logger.info("Task-tiered cloud route fell back to local: %s", self.last_cloud_fallback_reason)
+                else:
+                    cloud_yielded = False
                     try:
                         safe_messages = self._apply_cloud_dlp(messages, allow_cloud_vault=allow_cloud_vault, strict_block=True)
                         c_pid = str(getattr(cloud_prov, "provider_id", None) or "openrouter")
                         c_model = str(getattr(cloud_prov, "model", None) or "")
                         last_usage = None
                         async for chunk in cloud_prov.stream_chat(safe_messages, tools, temperature, max_tokens):
+                            if chunk.text_delta or chunk.tool_call_delta or chunk.usage:
+                                cloud_yielded = True
                             if chunk.usage:
                                 last_usage = chunk.usage
                             yield chunk
                         if last_usage:
                             self._record_usage(c_pid, c_model, last_usage)
+                        self.last_cloud_fallback_reason = None
                         return
                     except Exception as cloud_exc:
-                        logger.info("Task-tiered cloud route fell back to local (fail-closed): %s", cloud_exc)
+                        self.last_cloud_fallback_reason = f"Cloud call failed or blocked ({type(cloud_exc).__name__}); fell back to local model."
+                        logger.warning("Task-tiered cloud route fell back to local (fail-closed): %s", cloud_exc)
+                        if cloud_yielded:
+                            yield ChatChunk(reset_turn=True, text_delta="")
 
             # AUTO_FALLBACK mode: Attempt local first
             yielded_any = False

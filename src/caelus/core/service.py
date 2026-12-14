@@ -2031,6 +2031,7 @@ class CaelusCoreService:
             "kg_stats": kg_stats,
             "warmup": dict(self._warmup_state),
             "warmup_errors": dict(self._warmup_errors),
+            "last_cloud_fallback_reason": getattr(self.gateway, "last_cloud_fallback_reason", None),
             "version": "1.0.0",
         }
 
