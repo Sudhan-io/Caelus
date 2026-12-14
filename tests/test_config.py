@@ -87,7 +87,7 @@ def test_memory_and_inference_config_defaults():
     assert cfg.memory.min_relevance_score == 0.0
 
     # InferenceConfig defaults
-    assert cfg.inference.num_ctx == 4096
+    assert cfg.inference.num_ctx == 8192
     assert cfg.inference.temperature == 0.7
     assert cfg.inference.flash_attention is False
     assert cfg.inference.cache_type_k == "f16"
