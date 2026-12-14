@@ -52,6 +52,10 @@ def test_named_pipe_server_list_workspace_files_rpc(tmp_path):
             payload={"method": "caelus.list_workspace_files", "params": {"max_results": 100}},
         )
         server._dispatch_rpc_request(None, req_frame)
+        import time
+        deadline = time.monotonic() + 2.0
+        while not written and time.monotonic() < deadline:
+            time.sleep(0.01)
     finally:
         if server._loop and not server._loop.is_closed():
             server._loop.call_soon_threadsafe(server._loop.stop)
