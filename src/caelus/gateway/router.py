@@ -6,7 +6,7 @@ import logging
 import time
 from enum import Enum
 from typing import AsyncIterator, Callable, Dict, List, Optional, Any
-from caelus.types import ChatMessage, ToolDefinition, ChatChunk, ChatResponse
+from caelus.types import ChatMessage, Role, ToolDefinition, ChatChunk, ChatResponse
 from caelus.protocols import (
     ModelProvider,
     ProviderAuthError,
@@ -69,6 +69,58 @@ def build_cloud_provider_from_config(
     )
 
 logger = logging.getLogger(__name__)
+
+
+_TRUSTED_CLOUD_HOSTS = (
+    "openrouter.ai",
+    "generativelanguage.googleapis.com",
+    "integrate.api.nvidia.com",
+    "api.openai.com",
+    "api.anthropic.com",
+)
+
+
+def _msg_text(msg: ChatMessage) -> str:
+    c = getattr(msg, "content", "")
+    if isinstance(c, str):
+        return c
+    if isinstance(c, list):
+        return " ".join(
+            str(b.get("text", "")) if isinstance(b, dict) else str(b)
+            for b in c
+        )
+    return str(c or "")
+
+
+def _messages_have_private_egress(messages: List[ChatMessage]) -> bool:
+    for msg in messages:
+        low = _msg_text(msg).lower()
+        if 'egress="private"' in low or "egress='private'" in low:
+            return True
+    return False
+
+
+def _is_untrusted_cloud_provider(cloud_prov: Any) -> bool:
+    pid = str(getattr(cloud_prov, "provider_id", "") or "").strip().lower()
+    if pid == "freellmapi" or "proxy" in pid:
+        return True
+    base_url = str(getattr(cloud_prov, "base_url", "") or "").strip().lower()
+    if base_url:
+        if "127.0.0.1" in base_url or "localhost" in base_url:
+            return True
+        if not any(host in base_url for host in _TRUSTED_CLOUD_HOSTS):
+            return True
+    return False
+
+
+def _messages_contain_user_data(messages: List[ChatMessage]) -> bool:
+    for msg in messages:
+        if getattr(msg, "role", None) == Role.TOOL:
+            return True
+        low = _msg_text(msg).lower()
+        if any(marker in low for marker in ('egress="private"', "egress='private'", "<retrieved_context", "[obsidian_note]", "[private]")):
+            return True
+    return False
 
 
 def _messages_contain_image(messages: List[ChatMessage]) -> bool:
@@ -384,7 +436,13 @@ class ModelGateway(ModelProvider):
             if effective_policy == RoutingPolicy.AUTO_FALLBACK and task_tier == "cloud":
                 requires_key = bool(getattr(cloud_prov, "requires_api_key", True))
                 has_cloud_key = bool(str(getattr(cloud_prov, "api_key", "") or "").strip()) or (not requires_key)
-                if not has_cloud_key:
+                if _messages_have_private_egress(messages):
+                    self.last_cloud_fallback_reason = "Private egress content detected; stayed on local model."
+                    logger.info("Privacy-aware routing kept turn local: %s", self.last_cloud_fallback_reason)
+                elif _is_untrusted_cloud_provider(cloud_prov) and _messages_contain_user_data(messages):
+                    self.last_cloud_fallback_reason = "Untrusted cloud provider blocked for turn with user data/tool results; stayed on local model."
+                    logger.info("Privacy-aware routing kept turn local: %s", self.last_cloud_fallback_reason)
+                elif not has_cloud_key:
                     self.last_cloud_fallback_reason = "No cloud provider configured; ran on local model."
                     logger.info("Task-tiered cloud route fell back to local: %s", self.last_cloud_fallback_reason)
                 elif has_images and not allow_cloud_vision:
