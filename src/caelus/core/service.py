@@ -2721,6 +2721,99 @@ class CaelusCoreService:
         from caelus.speech.doctor import run_voice_doctor
         return await run_voice_doctor(cfg=self.cfg, record_seconds=record_seconds)
 
+    def list_audio_devices(self) -> Dict[str, Any]:
+        """Lists input and output audio devices."""
+        from caelus.speech.doctor import list_audio_devices_info
+        return list_audio_devices_info()
+
+    def list_voices(self) -> Dict[str, Any]:
+        """Lists available Kokoro and SAPI5 voices."""
+        from caelus.speech.doctor import list_available_voices_info
+        return list_available_voices_info(self.cfg)
+
+    def get_voice_settings(self) -> Dict[str, Any]:
+        """Returns persistent speech/voice configuration."""
+        sp = self.cfg.speech
+        return {
+            "input_device": getattr(sp, "input_device", None),
+            "output_device": getattr(sp, "output_device", None),
+            "tts_voice": getattr(sp, "tts_voice", "af_heart"),
+            "tts_speed": float(getattr(sp, "tts_speed", 1.0)),
+            "stt_model_size": getattr(sp, "stt_model_size", "base.en"),
+            "companion_voices": dict(getattr(sp, "companion_voices", {}) or {}),
+        }
+
+    def update_voice_settings(self, updates: Dict[str, Any]) -> Dict[str, Any]:
+        """Updates and persists voice settings and applies them to any live VoicePipeline."""
+        sp = self.cfg.speech
+        if "input_device" in updates:
+            val = updates["input_device"]
+            sp.input_device = None if val in (None, "", -1) else int(val)
+        if "output_device" in updates:
+            val = updates["output_device"]
+            sp.output_device = None if val in (None, "", -1) else int(val)
+        if "tts_voice" in updates and updates["tts_voice"]:
+            sp.tts_voice = str(updates["tts_voice"]).strip()
+        if "tts_speed" in updates and updates["tts_speed"] is not None:
+            sp.tts_speed = max(0.5, min(2.0, float(updates["tts_speed"])))
+        if "stt_model_size" in updates and updates["stt_model_size"]:
+            sp.stt_model_size = str(updates["stt_model_size"]).strip()
+        if "companion_voices" in updates and isinstance(updates["companion_voices"], dict):
+            merged = dict(getattr(sp, "companion_voices", {}) or {})
+            for k, v in updates["companion_voices"].items():
+                if v:
+                    merged[str(k).lower()] = str(v).strip()
+            sp.companion_voices = merged
+        self._save_config()
+
+        vp = getattr(self, "_voice_pipeline", None)
+        if vp is not None:
+            if hasattr(vp, "capture") and vp.capture is not None:
+                vp.capture.device = sp.input_device
+            if hasattr(vp, "tts") and vp.tts is not None:
+                vp.tts.voice = sp.tts_voice
+                vp.tts.speed = sp.tts_speed
+        return self.get_voice_settings()
+
+    async def speak_test(
+        self,
+        text: str = "Hello, this is a Caelus voice test.",
+        voice: Optional[str] = None,
+        speed: Optional[float] = None,
+        output_device: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Synthesizes and plays a short test phrase on the configured output device."""
+        from caelus.speech.tts import TextToSpeech
+        sp = self.cfg.speech
+        use_voice = (voice or sp.tts_voice or "af_heart").strip()
+        use_speed = float(speed if speed is not None else sp.tts_speed)
+        use_dev = output_device if output_device is not None else getattr(sp, "output_device", None)
+        tts = TextToSpeech(
+            voice=use_voice,
+            speed=use_speed,
+            sample_rate=getattr(sp, "tts_sample_rate", 24000),
+            model_path=getattr(sp, "tts_model_path", None),
+            voices_path=getattr(sp, "tts_voices_path", None),
+        )
+        t0 = time.perf_counter()
+        chunks: List[bytes] = []
+        async for ch in tts.synthesize_stream(text or "Hello, this is a Caelus voice test."):
+            if ch:
+                chunks.append(ch)
+        audio_bytes = b"".join(chunks)
+        if audio_bytes:
+            import numpy as np
+            import sounddevice as sd
+            arr = np.frombuffer(audio_bytes, dtype=np.int16)
+            await asyncio.to_thread(sd.play, arr, samplerate=tts.sample_rate, device=use_dev, blocking=True)
+        return {
+            "ok": True,
+            "voice": use_voice,
+            "speed": use_speed,
+            "output_device": use_dev,
+            "duration_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+        }
+
     async def _run_ptt_capture(self, session_id: str) -> None:
         """Background PTT capture: listens (with level meter), transcribes, thinks, and speaks reply."""
         from caelus.speech.voice_commands import VoiceCommandRouter, VoiceStopGuard

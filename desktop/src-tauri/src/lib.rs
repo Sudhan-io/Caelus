@@ -1716,6 +1716,51 @@ async fn voice_ptt_stop(state: State<'_, AppState>) -> Result<serde_json::Value,
     call_daemon_rpc(&state, "caelus.voice_ptt_stop", serde_json::json!({}), 10).await
 }
 
+#[tauri::command]
+async fn list_audio_devices(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    call_daemon_rpc(&state, "caelus.list_audio_devices", serde_json::json!({}), 10).await
+}
+
+#[tauri::command]
+async fn list_voices(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    call_daemon_rpc(&state, "caelus.list_voices", serde_json::json!({}), 10).await
+}
+
+#[tauri::command]
+async fn get_voice_settings(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    call_daemon_rpc(&state, "caelus.get_voice_settings", serde_json::json!({}), 10).await
+}
+
+#[tauri::command]
+async fn update_voice_settings(
+    state: State<'_, AppState>,
+    updates: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    call_daemon_rpc(&state, "caelus.update_voice_settings", updates, 10).await
+}
+
+#[tauri::command]
+async fn speak_test(
+    state: State<'_, AppState>,
+    voice: Option<String>,
+    speed: Option<f64>,
+    output_device: Option<i64>,
+    text: Option<String>,
+) -> Result<serde_json::Value, String> {
+    call_daemon_rpc(
+        &state,
+        "caelus.speak_test",
+        serde_json::json!({
+            "voice": voice,
+            "speed": speed,
+            "output_device": output_device,
+            "text": text.unwrap_or_else(|| "Hello, this is a Caelus voice test.".to_string()),
+        }),
+        30,
+    )
+    .await
+}
+
 fn find_valid_daemon_candidates() -> Vec<(std::path::PathBuf, Vec<String>)> {
     let mut candidates: Vec<(std::path::PathBuf, Vec<String>)> = Vec::new();
     if let Ok(cur_exe) = std::env::current_exe() {
@@ -2432,6 +2477,11 @@ pub fn run() {
             trigger_ptt,
             voice_ptt_start,
             voice_ptt_stop,
+            list_audio_devices,
+            list_voices,
+            get_voice_settings,
+            update_voice_settings,
+            speak_test,
             exit_application
         ])
         .run(tauri::generate_context!())

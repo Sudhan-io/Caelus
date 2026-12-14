@@ -42,6 +42,12 @@ class SpeechConfig(BaseModel):
     tts_voice: str = Field(default="af_heart", description="Default voice identifier for Kokoro TTS (e.g. af_heart, am_adam)")
     tts_speed: float = Field(default=1.0, description="Speech playback speed multiplier")
     tts_sample_rate: int = Field(default=24000, description="Audio sample rate (24000 Hz for Kokoro, 22050 Hz for Piper)")
+    input_device: Optional[int] = Field(default=None, description="Optional sounddevice input device index (None = system default)")
+    output_device: Optional[int] = Field(default=None, description="Optional sounddevice output device index (None = system default)")
+    companion_voices: Dict[str, str] = Field(
+        default_factory=lambda: {"satura": "af_heart", "thena": "af_bella", "luna": "af_nova", "orbita": "bf_emma"},
+        description="Default voice identifier per companion",
+    )
     wake_word_enabled: bool = Field(default=False, description="Opt-in wake-word detection gate before PTT/VAD turn")
     wake_words: list[str] = Field(default_factory=lambda: ["hey caelus", "caelus"], description="Wake phrases recognized when wake_word_enabled=True")
 

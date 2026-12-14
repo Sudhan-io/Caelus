@@ -1267,7 +1267,22 @@ class NamedPipeServer:
                 payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": str(exc)}}
             self._write_frame(stream, Frame(frame_type=FrameType.RESPONSE, request_id=req_id, payload=payload))
 
-        elif method in ("caelus.voice_ptt_start", "caelus.voice_ptt_stop", "caelus.voice_stop", "caelus.voice_speak", "caelus.voice_listen_once", "caelus.voice_doctor"):
+        elif method in ("caelus.list_audio_devices", "caelus.list_voices", "caelus.get_voice_settings", "caelus.update_voice_settings"):
+            try:
+                if method == "caelus.list_audio_devices":
+                    res = self.core_service.list_audio_devices()
+                elif method == "caelus.list_voices":
+                    res = self.core_service.list_voices()
+                elif method == "caelus.get_voice_settings":
+                    res = self.core_service.get_voice_settings()
+                else:
+                    res = self.core_service.update_voice_settings(params if isinstance(params, dict) else {})
+                payload = {"jsonrpc": "2.0", "id": req_id, "result": res}
+            except Exception as exc:
+                payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": str(exc)}}
+            self._write_frame(stream, Frame(frame_type=FrameType.RESPONSE, request_id=req_id, payload=payload))
+
+        elif method in ("caelus.voice_ptt_start", "caelus.voice_ptt_stop", "caelus.voice_stop", "caelus.voice_speak", "caelus.voice_listen_once", "caelus.voice_doctor", "caelus.speak_test"):
             def _run_voice_ctl() -> None:
                 try:
                     loop = self._ensure_loop()
@@ -1289,6 +1304,15 @@ class NamedPipeServer:
                         secs = float(params.get("record_seconds", 3.0)) if isinstance(params, dict) else 3.0
                         coro = self.core_service.voice_doctor(record_seconds=secs)
                         tmo = 60.0
+                    elif method == "caelus.speak_test":
+                        p_dict = params if isinstance(params, dict) else {}
+                        coro = self.core_service.speak_test(
+                            text=str(p_dict.get("text") or "Hello, this is a Caelus voice test."),
+                            voice=p_dict.get("voice"),
+                            speed=p_dict.get("speed"),
+                            output_device=p_dict.get("output_device"),
+                        )
+                        tmo = 30.0
                     else:
                         coro = self.core_service.voice_stop()
                     res = asyncio.run_coroutine_threadsafe(coro, loop).result(timeout=tmo)

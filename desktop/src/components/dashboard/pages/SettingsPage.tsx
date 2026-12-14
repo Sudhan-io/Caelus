@@ -105,6 +105,21 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const [tgConfigured, setTgConfigured] = useState(false);
   const [tgRunning, setTgRunning] = useState(false);
   const [tgStatus, setTgStatus] = useState("");
+  const [audioInputs, setAudioInputs] = useState<Array<{ index: number; name: string }>>([]);
+  const [audioOutputs, setAudioOutputs] = useState<Array<{ index: number; name: string }>>([]);
+  const [availableVoices, setAvailableVoices] = useState<Array<{ id: string; name: string; engine: string }>>([]);
+  const [voiceInputDev, setVoiceInputDev] = useState<string>("");
+  const [voiceOutputDev, setVoiceOutputDev] = useState<string>("");
+  const [voiceId, setVoiceId] = useState<string>("af_heart");
+  const [voiceSpeed, setVoiceSpeed] = useState<number>(1.0);
+  const [companionVoices, setCompanionVoices] = useState<Record<string, string>>({
+    satura: "af_heart",
+    thena: "af_bella",
+    luna: "af_nova",
+    orbita: "bf_emma",
+  });
+  const [voiceStatus, setVoiceStatus] = useState<string>("");
+  const [voiceTestBusy, setVoiceTestBusy] = useState<boolean>(false);
 
   useEffect(() => {
     if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window) || !daemonConnected) return;
@@ -121,8 +136,55 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         setTgConfigured(Boolean(res?.token_configured));
         setTgRunning(Boolean(res?.running));
       } catch {}
+      try {
+        const [devs, vRes, vCfg] = await Promise.all([
+          invoke<{ input_devices?: Array<{ index: number; name: string }>; output_devices?: Array<{ index: number; name: string }> }>("list_audio_devices"),
+          invoke<{ kokoro_voices?: Array<{ id: string; name: string; engine: string }>; sapi5_voices?: Array<{ id: string; name: string; engine: string }> }>("list_voices"),
+          invoke<{ input_device?: number | null; output_device?: number | null; tts_voice?: string; tts_speed?: number; companion_voices?: Record<string, string> }>("get_voice_settings"),
+        ]);
+        setAudioInputs(devs?.input_devices || []);
+        setAudioOutputs(devs?.output_devices || []);
+        setAvailableVoices([...(vRes?.kokoro_voices || []), ...(vRes?.sapi5_voices || [])]);
+        if (vCfg?.input_device !== undefined && vCfg?.input_device !== null) setVoiceInputDev(String(vCfg.input_device));
+        if (vCfg?.output_device !== undefined && vCfg?.output_device !== null) setVoiceOutputDev(String(vCfg.output_device));
+        if (vCfg?.tts_voice) setVoiceId(vCfg.tts_voice);
+        if (typeof vCfg?.tts_speed === "number") setVoiceSpeed(vCfg.tts_speed);
+        if (vCfg?.companion_voices) setCompanionVoices((prev) => ({ ...prev, ...vCfg.companion_voices }));
+      } catch (vErr) {
+        setVoiceStatus(`Voice settings load error: ${String(vErr)}`);
+      }
     });
   }, [daemonConnected]);
+
+  const saveVoiceUpdates = async (updates: Record<string, unknown>) => {
+    if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) return;
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("update_voice_settings", { updates });
+      setVoiceStatus("Voice settings saved.");
+    } catch (err) {
+      setVoiceStatus(`Failed to save voice settings: ${String(err)}`);
+    }
+  };
+
+  const handleSpeakTest = async () => {
+    if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) return;
+    setVoiceTestBusy(true);
+    setVoiceStatus("");
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      const res = await invoke<{ duration_ms?: number }>("speak_test", {
+        voice: voiceId,
+        speed: voiceSpeed,
+        outputDevice: voiceOutputDev ? Number(voiceOutputDev) : null,
+      });
+      setVoiceStatus(`Test voice played (${Math.round(res?.duration_ms || 0)} ms).`);
+    } catch (err) {
+      setVoiceStatus(`Test voice error: ${String(err)}`);
+    } finally {
+      setVoiceTestBusy(false);
+    }
+  };
 
   const handleSaveTelegram = async () => {
     if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) return;
@@ -459,6 +521,126 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     ))}
                   </div>
                 </div>
+
+                <div className="setting-control-row">
+                  <div className="control-label-box">
+                    <span className="control-name">Voice input device</span>
+                    <span className="control-sub">Microphone used for Push-to-Talk</span>
+                  </div>
+                  <select
+                    className="hotkey-display"
+                    value={voiceInputDev}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setVoiceInputDev(val);
+                      void saveVoiceUpdates({ input_device: val ? Number(val) : null });
+                    }}
+                  >
+                    <option value="">System Default</option>
+                    {audioInputs.map((d) => (
+                      <option key={d.index} value={String(d.index)}>{`[${d.index}] ${d.name}`}</option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="setting-control-row">
+                  <div className="control-label-box">
+                    <span className="control-name">Voice output device</span>
+                    <span className="control-sub">Speaker/headphones used for TTS</span>
+                  </div>
+                  <select
+                    className="hotkey-display"
+                    value={voiceOutputDev}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setVoiceOutputDev(val);
+                      void saveVoiceUpdates({ output_device: val ? Number(val) : null });
+                    }}
+                  >
+                    <option value="">System Default</option>
+                    {audioOutputs.map((d) => (
+                      <option key={d.index} value={String(d.index)}>{`[${d.index}] ${d.name}`}</option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="setting-control-row">
+                  <div className="control-label-box">
+                    <span className="control-name">Voice &amp; Speed ({voiceSpeed.toFixed(2)}x)</span>
+                    <span className="control-sub">Kokoro + SAPI5 voices and playback speed</span>
+                  </div>
+                  <div style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
+                    <select
+                      className="hotkey-display"
+                      value={voiceId}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setVoiceId(val);
+                        void saveVoiceUpdates({ tts_voice: val });
+                      }}
+                    >
+                      {availableVoices.length === 0 && <option value={voiceId}>{voiceId}</option>}
+                      {availableVoices.map((v) => (
+                        <option key={`${v.engine}:${v.id}`} value={v.id}>{`[${v.engine}] ${v.name}`}</option>
+                      ))}
+                    </select>
+                    <input
+                      type="range"
+                      min="0.7"
+                      max="1.5"
+                      step="0.05"
+                      value={voiceSpeed}
+                      onChange={(e) => {
+                        const sp = Number(e.target.value);
+                        setVoiceSpeed(sp);
+                        void saveVoiceUpdates({ tts_speed: sp });
+                      }}
+                      className="opacity-slider"
+                      style={{ width: "90px" }}
+                    />
+                    <button
+                      type="button"
+                      className="caelus-chip"
+                      disabled={voiceTestBusy}
+                      onClick={() => void handleSpeakTest()}
+                    >
+                      {voiceTestBusy ? "Playing..." : "Test voice"}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="setting-control-row">
+                  <div className="control-label-box">
+                    <span className="control-name">Default voice per companion</span>
+                    <span className="control-sub">Assigned voice when switching companions</span>
+                  </div>
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px" }}>
+                    {(["satura", "thena", "luna", "orbita"] as const).map((comp) => (
+                      <label key={comp} style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "12px" }}>
+                        <span style={{ textTransform: "capitalize", minWidth: "48px" }}>{comp}</span>
+                        <select
+                          className="hotkey-display"
+                          value={companionVoices[comp] || "af_heart"}
+                          onChange={(e) => {
+                            const next = { ...companionVoices, [comp]: e.target.value };
+                            setCompanionVoices(next);
+                            void saveVoiceUpdates({ companion_voices: next });
+                          }}
+                        >
+                          {availableVoices.length === 0 && <option value={companionVoices[comp] || "af_heart"}>{companionVoices[comp] || "af_heart"}</option>}
+                          {availableVoices.map((v) => (
+                            <option key={`${comp}:${v.engine}:${v.id}`} value={v.id}>{`[${v.engine}] ${v.name}`}</option>
+                          ))}
+                        </select>
+                      </label>
+                    ))}
+                  </div>
+                </div>
+                {voiceStatus && (
+                  <div style={{ fontSize: "12px", opacity: 0.85, padding: "4px 2px", color: voiceStatus.toLowerCase().includes("error") || voiceStatus.toLowerCase().includes("failed") ? "#fda4af" : "var(--accent-cyan)" }}>
+                    {voiceStatus}
+                  </div>
+                )}
 
                 {onChangeTheme && (
                   <div className="setting-control-row">

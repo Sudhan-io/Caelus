@@ -54,6 +54,7 @@ class PushToTalkCapture(AudioCapture):
         auto_start_stream: bool = False,
         vad: Optional[VoiceActivityDetector] = None,
         on_level: Optional[Any] = None,
+        device: Optional[int] = None,
     ):
         self.sample_rate = sample_rate
         self.block_size = block_size
@@ -66,6 +67,7 @@ class PushToTalkCapture(AudioCapture):
         self._lock = threading.RLock()
         self.vad = vad
         self.on_level = on_level
+        self.device = device
         self._level_tick = 0
         self._chunk_queue: Optional[asyncio.Queue] = None
         self._loop: Optional[asyncio.AbstractEventLoop] = None
@@ -89,6 +91,7 @@ class PushToTalkCapture(AudioCapture):
                 channels=1,
                 dtype="int16",
                 blocksize=self.block_size,
+                device=self.device,
                 callback=self._audio_callback,
             )
             self._stream.start()
