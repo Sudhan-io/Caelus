@@ -286,6 +286,12 @@ class WindowsPathGuard:
 
         raw_path = Path(path_str)
         if not raw_path.is_absolute():
+            ws_name = self.workspace_root.name
+            parts = raw_path.parts
+            if ws_name and len(parts) > 1 and parts[0].lower() == ws_name.lower():
+                nested = self.workspace_root / raw_path
+                if not nested.exists():
+                    raw_path = Path(*parts[1:])
             candidate = self.workspace_root / raw_path
         else:
             candidate = raw_path

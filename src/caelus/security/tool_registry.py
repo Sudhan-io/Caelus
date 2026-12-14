@@ -74,7 +74,7 @@ class ToolRegistry:
         self.register(ToolCapability(
             name="read_file",
             tier=PermissionTier.TIER_1_READ_ONLY,
-            description="Reads file contents from within approved workspace",
+            description="Reads file contents from within approved workspace. Paths are relative to the workspace root; do not prefix the workspace folder name.",
             parameters_schema={
                 "type": "object",
                 "required": ["path"],
@@ -87,7 +87,7 @@ class ToolRegistry:
         self.register(ToolCapability(
             name="list_directory",
             tier=PermissionTier.TIER_1_READ_ONLY,
-            description="Lists directory entries within approved workspace",
+            description="Lists directory entries within approved workspace. Paths are relative to the workspace root; do not prefix the workspace folder name.",
             parameters_schema={
                 "type": "object",
                 "required": ["path"],
@@ -174,7 +174,7 @@ class ToolRegistry:
         self.register(ToolCapability(
             name="glob_files",
             tier=PermissionTier.TIER_1_READ_ONLY,
-            description="Lists workspace files matching a glob pattern",
+            description="Lists workspace files matching a glob pattern. Paths are relative to the workspace root; do not prefix the workspace folder name.",
             parameters_schema={
                 "type": "object",
                 "properties": {
@@ -234,7 +234,7 @@ class ToolRegistry:
         self.register(ToolCapability(
             name="edit_file",
             tier=PermissionTier.TIER_2_MUTATION,
-            description="Performs handle-first exact string replacement in a workspace file",
+            description="Performs handle-first exact string replacement in a workspace file. Paths are relative to the workspace root; do not prefix the workspace folder name.",
             parameters_schema={
                 "type": "object",
                 "required": ["path", "old_string", "new_string"],
@@ -268,7 +268,7 @@ class ToolRegistry:
         self.register(ToolCapability(
             name="write_file",
             tier=PermissionTier.TIER_2_MUTATION,
-            description="Creates or overwrites a file within approved workspace",
+            description="Creates or overwrites a file within approved workspace. Paths are relative to the workspace root; do not prefix the workspace folder name.",
             parameters_schema={
                 "type": "object",
                 "required": ["path", "content"],
@@ -284,7 +284,7 @@ class ToolRegistry:
         self.register(ToolCapability(
             name="append_file",
             tier=PermissionTier.TIER_2_MUTATION,
-            description="Appends text to a file within approved workspace",
+            description="Appends text to a file within approved workspace. Paths are relative to the workspace root; do not prefix the workspace folder name.",
             parameters_schema={
                 "type": "object",
                 "required": ["path", "content"],
@@ -348,7 +348,7 @@ class ToolRegistry:
         self.register(ToolCapability(
             name="delete_file",
             tier=PermissionTier.TIER_3_HIGH_IMPACT,
-            description="Permanently deletes a file within approved workspace",
+            description="Permanently deletes a file within approved workspace. Paths are relative to the workspace root; do not prefix the workspace folder name.",
             parameters_schema={
                 "type": "object",
                 "required": ["path"],

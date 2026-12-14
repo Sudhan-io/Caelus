@@ -1389,10 +1389,11 @@ class ToolExecutor:
 
         if tool_name == "delete_file":
             target_path = arguments["path"]
+            resolved_target = self.path_guard.authorize_path(target_path, mode="delete")
             deleted = await asyncio.to_thread(self.path_guard.delete_sandboxed_file, target_path)
             if deleted:
-                return f"Deleted file: {target_path}"
-            return f"File not found: {target_path}"
+                return f"Deleted file: {resolved_target}"
+            return f"File not found: {resolved_target}"
 
         if tool_name == "kill_process":
             pid = int(arguments["pid"])
