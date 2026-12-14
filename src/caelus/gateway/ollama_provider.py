@@ -2,11 +2,12 @@
 
 import asyncio
 import json
+import logging
 import os
 import shutil
 import subprocess
 import time
-from typing import AsyncIterator, Dict, List, Optional
+from typing import Any, AsyncIterator, Dict, List, Optional
 from urllib.parse import urlparse
 import httpx
 from caelus.config import InferenceConfig
@@ -17,6 +18,8 @@ from caelus.protocols import (
     ContextWindowExceededError,
     CaelusError,
 )
+
+logger = logging.getLogger(__name__)
 
 
 _EMBEDDING_MARKERS = (
@@ -355,6 +358,10 @@ class OllamaProvider(ModelProvider):
                     if not retry_without_tools:
                         # Buffer for assembling fragmented tool call JSON per call index
                         tool_call_builders: Dict[int, Dict[str, str]] = {}
+                        t_req_start = time.perf_counter()
+                        ttft_sec: Optional[float] = None
+                        reasoning_produced = False
+                        last_usage_stats: Optional[Dict[str, Any]] = None
 
                         async for line in response.aiter_lines():
                             line = line.strip()
@@ -391,6 +398,7 @@ class OllamaProvider(ModelProvider):
                                 choices = chunk_json.get("choices") or []
                                 if not choices:
                                     if chunk_usage is not None:
+                                        last_usage_stats = chunk_usage
                                         yield ChatChunk(usage=chunk_usage, model=chunk_model)
                                     continue
                                 choice = choices[0]
@@ -398,6 +406,16 @@ class OllamaProvider(ModelProvider):
                                 finish_reason = choice.get("finish_reason") if isinstance(choice, dict) else None
 
                                 text_delta = delta.get("content") or ""
+                                reasoning_delta = delta.get("reasoning") or delta.get("reasoning_content") or ""
+                                if reasoning_delta or "<think>" in text_delta:
+                                    reasoning_produced = True
+                                if ttft_sec is None and (text_delta or reasoning_delta or delta.get("tool_calls")):
+                                    ttft_sec = round(time.perf_counter() - t_req_start, 3)
+                                if chunk_usage is not None:
+                                    last_usage_stats = chunk_usage
+                                    details = chunk_usage.get("completion_tokens_details") or {}
+                                    if isinstance(details, dict) and int(details.get("reasoning_tokens") or 0) > 0:
+                                        reasoning_produced = True
                                 raw_tcs = delta.get("tool_calls") or []
 
                                 if raw_tcs:
@@ -444,6 +462,36 @@ class OllamaProvider(ModelProvider):
                                 continue
 
                 if not retry_without_tools:
+                    total_stream_sec = round(time.perf_counter() - t_req_start, 3)
+                    prompt_toks = (
+                        last_usage_stats.get("prompt_tokens")
+                        if isinstance(last_usage_stats, dict)
+                        else None
+                    )
+                    comp_toks = (
+                        last_usage_stats.get("completion_tokens")
+                        if isinstance(last_usage_stats, dict)
+                        else None
+                    )
+                    self.last_stream_telemetry = {
+                        "model": active_model,
+                        "reasoning_effort": payload.get("reasoning_effort"),
+                        "prompt_tokens": prompt_toks,
+                        "completion_tokens": comp_toks,
+                        "ttft_sec": ttft_sec,
+                        "total_time_sec": total_stream_sec,
+                        "reasoning_tokens_produced": reasoning_produced,
+                    }
+                    logger.info(
+                        "Ollama stream telemetry model=%s reasoning_effort=%s prompt_tokens=%s completion_tokens=%s ttft=%.3fs total=%.3fs reasoning_produced=%s",
+                        active_model,
+                        payload.get("reasoning_effort"),
+                        prompt_toks,
+                        comp_toks,
+                        ttft_sec if ttft_sec is not None else -1.0,
+                        total_stream_sec,
+                        reasoning_produced,
+                    )
                     break
                 payload = {k: v for k, v in payload.items() if k != "tools"}
                 stream_kwargs["json"] = payload
