@@ -146,7 +146,7 @@ async def test_core_service_obsidian_tools_and_quarantine(tmp_path: Path):
     )
     svc = CaelusCoreService(cfg=cfg, audit_ledger=ledger, enforce_mutex=False)
     await svc.start()
-    await svc.wait_for_warmup(timeout=10.0)
+    await svc.wait_for_warmup(timeout=30.0)
     try:
         from caelus.security.approval_manager import ApprovalResponse
 

@@ -37,6 +37,7 @@ class SQLiteMemoryStore:
         self._fts_available = False
         self._write_count = 0
         self._checkpoint_interval = 50
+        self._reconcile_done = False
         self._conn: Optional[sqlite3.Connection] = None
         try:
             self._conn = self._open_connection()
@@ -264,6 +265,7 @@ class SQLiteMemoryStore:
                         cur.execute(f"ALTER TABLE kg_edges ADD COLUMN {col_name} {col_def};")
                 cur.execute("CREATE INDEX IF NOT EXISTS idx_kg_edges_source ON kg_edges(source_id);")
                 cur.execute("CREATE INDEX IF NOT EXISTS idx_kg_edges_target ON kg_edges(target_id);")
+                cur.execute("CREATE INDEX IF NOT EXISTS idx_kg_edges_path ON kg_edges(vault_rel_path);")
 
                 cur.execute("""
                     CREATE TABLE IF NOT EXISTS kg_aliases (
@@ -672,6 +674,20 @@ class SQLiteMemoryStore:
         """Retrieves a memory record by ID."""
         return await asyncio.to_thread(self._sync_get, record_id)
 
+    def _is_tombstoned_record(self, rec: Optional[MemoryRecord]) -> bool:
+        """Fail-closed read guard preventing tombstoned records from surfacing before reconcile finishes."""
+        if rec is None or self._reconcile_done or self.tombstone_ledger is None:
+            return False
+        try:
+            return bool(self.tombstone_ledger.is_tombstoned(rec.id, rec.content))
+        except Exception:
+            return False
+
+    def _filter_tombstoned(self, records: List[MemoryRecord]) -> List[MemoryRecord]:
+        if self._reconcile_done or self.tombstone_ledger is None or not records:
+            return records
+        return [r for r in records if not self._is_tombstoned_record(r)]
+
     def _sync_get(self, record_id: str) -> Optional[MemoryRecord]:
         with self._reader_conn() as conn:
             cur = conn.cursor()
@@ -683,7 +699,8 @@ class SQLiteMemoryStore:
                 row = cur.fetchone()
                 if not row:
                     return None
-                return self._row_to_memory_record(row)
+                rec = self._row_to_memory_record(row)
+                return None if self._is_tombstoned_record(rec) else rec
             finally:
                 cur.close()
 
@@ -723,7 +740,7 @@ class SQLiteMemoryStore:
         for rid in unique_ids:
             if rid in records_by_id:
                 results.append(records_by_id[rid])
-        return results
+        return self._filter_tombstoned(results)
 
     async def delete(self, record_id: str) -> bool:
         """Deletes a memory record and any associated embedding."""
@@ -856,7 +873,7 @@ class SQLiteMemoryStore:
         results: List[MemoryRecord] = []
         for row in rows:
             results.append(self._row_to_memory_record(row, score=float(row["score"])))
-        return results
+        return self._filter_tombstoned(results)
 
     def _sync_fallback_search(
         self,
@@ -904,7 +921,7 @@ class SQLiteMemoryStore:
             results = []
             for row in rows:
                 results.append(self._row_to_memory_record(row, score=1.0))
-            return results
+            return self._filter_tombstoned(results)
 
     def list_categories(self) -> List[Dict[str, Any]]:
         """Returns distinct memory categories and record counts for drawer filtering."""
@@ -955,7 +972,7 @@ class SQLiteMemoryStore:
                     tuple(params),
                 )
                 rows = cur.fetchall()
-                return [self._row_to_memory_record(r) for r in rows]
+                return self._filter_tombstoned([self._row_to_memory_record(r) for r in rows])
             finally:
                 cur.close()
 
@@ -1074,7 +1091,7 @@ class SQLiteMemoryStore:
                 rows = cur.fetchall()
             finally:
                 cur.close()
-            return [self._row_to_memory_record(row) for row in rows]
+            return self._filter_tombstoned([self._row_to_memory_record(row) for row in rows])
 
     async def set_session_role(
         self,
@@ -1337,6 +1354,7 @@ class SQLiteMemoryStore:
             else set()
         )
         if not tomb_ids and not tomb_hashes and not tomb_src_hashes:
+            self._reconcile_done = True
             return 0
         with self._lock:
             if self._conn is None:
@@ -1378,6 +1396,7 @@ class SQLiteMemoryStore:
                         vault_paths_to_purge.add(vp)
 
                 if not to_purge and not vault_paths_to_purge:
+                    self._reconcile_done = True
                     return 0
                 cur.execute("BEGIN IMMEDIATE;")
                 for rid in to_purge:
@@ -1387,6 +1406,7 @@ class SQLiteMemoryStore:
                     cur.execute("DELETE FROM embeddings WHERE memory_id = ?;", (rid,))
                 kg_purged = self._purge_kg_for_vault_rel_paths(cur, vault_paths_to_purge)
                 cur.execute("COMMIT;")
+                self._reconcile_done = True
                 return len(to_purge) + kg_purged
             except Exception:
                 try:

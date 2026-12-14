@@ -297,7 +297,7 @@ class CaelusCoreService:
             init_policy = RoutingPolicy(str(getattr(self.cfg, "gateway_policy", "local_only")).lower())
         except Exception:
             init_policy = RoutingPolicy.LOCAL_ONLY
-        self.gateway = gateway or ModelGateway(policy=init_policy)
+        self.gateway = gateway or ModelGateway(policy=init_policy, defer_model_discovery=True)
         self.cost_ledger: Optional[Any] = None
         if not self.safe_mode and getattr(self.gateway, "cost_ledger", None) is None:
             try:
@@ -1057,10 +1057,6 @@ class CaelusCoreService:
                 elif self.memory_store is not None and getattr(self.memory_store, "tombstone_ledger", None) is None:
                     self.memory_store.tombstone_ledger = self.tombstone_ledger
 
-                if self.memory_store is not None and not self.quarantine_mode:
-                    if hasattr(self.memory_store, "reconcile_tombstones"):
-                        await self.memory_store.reconcile_tombstones()
-
                 if getattr(self.cfg, "memory", None):
                     self.embedding_engine = EmbeddingEngine(self.cfg.memory, defer_init=True)
                     if self.memory_store:
@@ -1296,8 +1292,42 @@ class CaelusCoreService:
         return dict(self._warmup_state)
 
     async def _run_background_warmup(self) -> None:
-        """Warms up EmbeddingEngine and Obsidian vault sync in the background after IPC bind."""
+        """Warms up model discovery, tombstone reconciliation, EmbeddingEngine, and Obsidian sync after IPC bind."""
+        async def _bg_model_warmup() -> bool:
+            if hasattr(self.gateway, "refresh_installed_model"):
+                try:
+                    await self.gateway.refresh_installed_model()
+                except Exception as gm_exc:
+                    logger.debug("Background Ollama model discovery skipped: %s", gm_exc)
+            if self.gateway is not None:
+                ol = getattr(self.gateway, "ollama", None)
+                ok = False
+                if ol is not None and hasattr(ol, "warmup_model"):
+                    ok = bool(await ol.warmup_model())
+                gov = getattr(self.gateway, "resource_governor", None)
+                ol_url = getattr(ol, "base_url", None) if ol is not None else None
+                if gov is not None and hasattr(gov, "aget_snapshot") and ol_url:
+                    try:
+                        await gov.aget_snapshot(ollama_url=ol_url)
+                    except Exception:
+                        pass
+                return ok
+            return False
+
         try:
+            self._model_warmup_task = asyncio.create_task(_bg_model_warmup())
+
+            if self.memory_store is not None and not self.quarantine_mode:
+                if hasattr(self.memory_store, "reconcile_tombstones"):
+                    self._warmup_state["tombstones"] = "reconciling"
+                    try:
+                        await self.memory_store.reconcile_tombstones()
+                        self._warmup_state["tombstones"] = "ready"
+                    except Exception as ts_exc:
+                        logger.warning("Background tombstone reconciliation failed: %s", ts_exc, exc_info=True)
+                        self._warmup_errors["tombstones"] = str(ts_exc)
+                        self._warmup_state["tombstones"] = "degraded"
+
             if self.embedding_engine is not None and getattr(self.cfg.memory, "embedding_enabled", False):
                 self._warmup_state["embeddings"] = "warming"
                 try:
@@ -1331,17 +1361,6 @@ class CaelusCoreService:
                         await comp.load_learned_traits(self.memory_store)
                 except Exception:
                     pass
-            if self.gateway is not None:
-                gov = getattr(self.gateway, "resource_governor", None)
-                ol = getattr(self.gateway, "ollama", None)
-                ol_url = getattr(ol, "base_url", None) if ol is not None else None
-                if gov is not None and hasattr(gov, "aget_snapshot") and ol_url:
-                    try:
-                        await gov.aget_snapshot(ollama_url=ol_url)
-                    except Exception:
-                        pass
-                if ol is not None and hasattr(ol, "warmup_model"):
-                    self._model_warmup_task = asyncio.create_task(ol.warmup_model())
         except asyncio.CancelledError:
             raise
         except Exception as exc:

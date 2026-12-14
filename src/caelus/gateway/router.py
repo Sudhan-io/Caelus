@@ -152,21 +152,23 @@ class ModelGateway(ModelProvider):
         resource_governor: Optional[ResourceGovernor] = None,
         egress_dlp: Optional[CloudEgressDLP] = None,
         cost_ledger: Optional[CostLedger] = None,
+        defer_model_discovery: bool = False,
     ):
         cfg = get_config()
         local_model = cfg.local_model
         if ollama_provider is None:
-            installed = get_installed_ollama_models(cfg.ollama_url)
-            if installed:
-                installed_clean = [m.split(":")[0] for m in installed]
-                cfg_clean = local_model.split(":")[0]
-                if local_model not in installed and cfg_clean not in installed_clean:
-                    logger.info(
-                        "Configured local model '%s' not found in Ollama. Auto-selecting installed model '%s'",
-                        local_model,
-                        installed[0],
-                    )
-                    local_model = installed[0]
+            if not defer_model_discovery:
+                installed = get_installed_ollama_models(cfg.ollama_url)
+                if installed:
+                    installed_clean = [m.split(":")[0] for m in installed]
+                    cfg_clean = local_model.split(":")[0]
+                    if local_model not in installed and cfg_clean not in installed_clean:
+                        logger.info(
+                            "Configured local model '%s' not found in Ollama. Auto-selecting installed model '%s'",
+                            local_model,
+                            installed[0],
+                        )
+                        local_model = installed[0]
 
             self.ollama = OllamaProvider(
                 base_url=cfg.ollama_url,
@@ -213,6 +215,24 @@ class ModelGateway(ModelProvider):
         """Rebuilds the active cloud provider from updated config/keyring."""
         self.openrouter = build_cloud_provider_from_config(cfg)
         return self.openrouter
+
+    async def refresh_installed_model(self) -> None:
+        """Non-blocking background check to auto-select an installed Ollama model if configured one is absent."""
+        if not isinstance(self.ollama, OllamaProvider):
+            return
+        local_model = getattr(self.ollama, "model", "")
+        base_url = getattr(self.ollama, "base_url", None) or get_config().ollama_url
+        installed = await asyncio.to_thread(get_installed_ollama_models, base_url)
+        if installed:
+            installed_clean = [m.split(":")[0] for m in installed]
+            cfg_clean = local_model.split(":")[0]
+            if local_model not in installed and cfg_clean not in installed_clean:
+                logger.info(
+                    "Configured local model '%s' not found in Ollama. Auto-selecting installed model '%s'",
+                    local_model,
+                    installed[0],
+                )
+                self.ollama.model = installed[0]
 
     async def stream_chat(
         self,
