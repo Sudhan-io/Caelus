@@ -143,9 +143,10 @@ async def test_golden_06_obsidian_incremental_update(tmp_path: Path) -> None:
         note.write_text("# Spec\nVersion 2 Updated", encoding="utf-8")
         await asyncio.wait_for(vault.sync_vault_to_store(store), timeout=5.0)
         recs = await store.get_all()
-        spec_recs = [r for r in recs if "Spec.md" in (r.source or "")]
+        spec_recs = [r for r in recs if (r.metadata or {}).get("vault_rel_path") == "Spec.md"]
         assert len(spec_recs) == 1
         assert "Version 2 Updated" in spec_recs[0].content
+        assert "Version 1" not in spec_recs[0].content
     finally:
         store.close()
 
@@ -282,7 +283,7 @@ async def test_golden_17_telegram_round_trip_and_hmac_approval() -> None:
 
 @pytest.mark.asyncio
 async def test_golden_18_live_ollama_greeting_under_10s() -> None:
-    prov = OllamaProvider(model="qwen3.5:4b", timeout_seconds=10)
+    prov = OllamaProvider(model="qwen3.5:4b", timeout=10.0)
     try:
         tags = await prov._get_client().get("http://localhost:11434/api/tags", timeout=2.0)
         if tags.status_code != 200:
@@ -294,3 +295,22 @@ async def test_golden_18_live_ollama_greeting_under_10s() -> None:
         assert bool((res.content or "").strip())
     finally:
         await prov.aclose()
+
+
+@pytest.mark.asyncio
+async def test_approval_manager_sync_handler() -> None:
+    mgr_sync = ApprovalManager()
+    mgr_sync.handler = lambda req: ApprovalResponse(request_id=req.request_id, approved=True, double_confirmed=True)
+    tok_sync = await mgr_sync.request_approval("write_file", {"path": "a.txt"}, PermissionTier.TIER_2_MUTATION, "sync")
+    assert tok_sync.tool_name == "write_file"
+
+
+@pytest.mark.asyncio
+async def test_approval_manager_async_handler() -> None:
+    async def _async_handler(req: Any) -> ApprovalResponse:
+        return ApprovalResponse(request_id=req.request_id, approved=True, double_confirmed=True)
+
+    mgr_async = ApprovalManager()
+    mgr_async.handler = _async_handler
+    tok_async = await mgr_async.request_approval("write_file", {"path": "b.txt"}, PermissionTier.TIER_2_MUTATION, "async")
+    assert tok_async.tool_name == "write_file"
