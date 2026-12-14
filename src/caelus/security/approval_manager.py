@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import hmac
+import inspect
 import json
 import secrets
 import threading
@@ -142,10 +143,14 @@ class ApprovalManager:
         )
 
         try:
-            response: ApprovalResponse = await asyncio.wait_for(
-                self.handler(request),
-                timeout=timeout,
-            )
+            raw_result = self.handler(request)
+            if inspect.isawaitable(raw_result):
+                response: ApprovalResponse = await asyncio.wait_for(
+                    raw_result,
+                    timeout=timeout,
+                )
+            else:
+                response = raw_result
         except (asyncio.TimeoutError, TimeoutError) as exc:
             raise PermissionDeniedError(
                 f"Approval timed out after {timeout:.1f}s (request={req_id})."
