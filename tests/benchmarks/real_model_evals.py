@@ -332,7 +332,7 @@ async def _run_single_scenario(
     model_name: str,
     tier_mode: str,
 ) -> Dict[str, Any]:
-    with tempfile.TemporaryDirectory(prefix=f"caelus-eval-s{scenario['id']}-r{run_index}-") as td:
+    with tempfile.TemporaryDirectory(prefix=f"caelus-eval-s{scenario['id']}-r{run_index}-", ignore_cleanup_errors=True) as td:
         ws, data_dir, vault = _seed_throwaway_env(Path(td))
         cfg = base_cfg.model_copy(
             update={
@@ -462,7 +462,7 @@ async def _run_single_scenario(
 
 async def verify_dlp_strict_block(base_cfg: CaelusConfig, model_name: str) -> Dict[str, Any]:
     """Proves CloudEgressDLP(strict_block=True) blocks private vault egress without crashing or calling cloud."""
-    with tempfile.TemporaryDirectory(prefix="caelus-eval-dlp-") as td:
+    with tempfile.TemporaryDirectory(prefix="caelus-eval-dlp-", ignore_cleanup_errors=True) as td:
         p = Path(td)
         cfg = base_cfg.model_copy(
             update={
