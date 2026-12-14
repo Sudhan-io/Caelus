@@ -1625,6 +1625,58 @@ def handle_memory_command(argv: list[str]) -> int:
         client.close()
 
 
+def handle_voice_command(argv: list[str]) -> int:
+    """Handles `caelus voice <subcommand>` (e.g. `caelus voice doctor`)."""
+    import argparse
+    from caelus.ipc.client import NamedPipeClient, PipeConnectionError
+
+    parser = argparse.ArgumentParser(prog="caelus voice", description="Voice pipeline diagnostics and utilities")
+    sub = parser.add_subparsers(dest="action", required=True)
+    p_doc = sub.add_parser("doctor", help="Diagnose audio devices, mic capture, VAD, STT, TTS, and voices")
+    p_doc.add_argument("--seconds", type=float, default=3.0, help="Mic recording duration in seconds (default: 3.0)")
+    p_doc.add_argument("--local", action="store_true", help="Run locally instead of calling daemon RPC")
+    args = parser.parse_args(argv)
+
+    if args.action == "doctor":
+        report = None
+        if not args.local:
+            client = NamedPipeClient(timeout=60.0)
+            try:
+                client.connect(timeout=2.0)
+                report = client.call("caelus.voice_doctor", {"record_seconds": args.seconds}, timeout=60.0)
+            except (PipeConnectionError, Exception):
+                report = None
+            finally:
+                client.close()
+        if report is None:
+            from caelus.speech.doctor import run_voice_doctor
+            report = asyncio.run(run_voice_doctor(cfg=get_config(), record_seconds=args.seconds))
+
+        dev = report.get("devices", {})
+        mic = report.get("mic_capture", {})
+        vad = report.get("vad", {})
+        stt = report.get("stt", {})
+        tts = report.get("tts", {})
+        voices = report.get("voices", {})
+        print("=== CAELUS VOICE DOCTOR ===")
+        print(f"Overall: {'PASS' if report.get('overall_passed') else 'FAIL'}")
+        print(f"[1. Devices] {'PASS' if dev.get('passed') else 'FAIL'} | in={len(dev.get('input_devices', []))} (default={dev.get('default_input_index')}: {dev.get('default_input_name')}) | out={len(dev.get('output_devices', []))} (default={dev.get('default_output_index')}: {dev.get('default_output_name')})")
+        for d in dev.get("input_devices", []):
+            mark = "*" if d.get("is_default_input") else " "
+            print(f"   {mark} IN [{d['index']}] {d['name']} (ch={d['max_input_channels']}, sr={d['default_samplerate']})")
+        print(f"[2. Mic 3s]  {'PASS' if mic.get('passed') else 'FAIL'} | rms={mic.get('rms')} peak={mic.get('peak')} samples={mic.get('samples')} privacy_blocked={mic.get('mic_privacy_blocked')} ms={mic.get('duration_ms')} err={mic.get('error') or mic.get('warning')}")
+        print(f"[3. VAD]     {'PASS' if vad.get('passed') else 'FAIL'} | backend={vad.get('backend')} frames={vad.get('frames_processed')} speech_frames={vad.get('speech_frames')} ms={vad.get('duration_ms')} err={vad.get('error')}")
+        print(f"[4. STT]     {'PASS' if stt.get('passed') else 'FAIL'} | model={stt.get('model_size')} avail={stt.get('available')} load_ms={stt.get('load_ms')} transcribe_ms={stt.get('transcribe_ms')} text={stt.get('transcript')!r} err={stt.get('error')}")
+        print(f"[5. TTS]     {'PASS' if tts.get('passed') else 'FAIL'} | engine={tts.get('engine')} voice={tts.get('voice')} synth_ms={tts.get('synth_ms')} play_ms={tts.get('play_ms')} bytes={tts.get('audio_bytes')} kokoro_model={tts.get('kokoro_model_found')} err={tts.get('error')}")
+        print(f"[6. Voices]  kokoro={len(voices.get('kokoro_voices', []))} sapi5={len(voices.get('sapi5_voices', []))} errors={voices.get('errors')}")
+        for v in voices.get("kokoro_voices", [])[:15]:
+            print(f"   - [kokoro] {v['id']}")
+        for v in voices.get("sapi5_voices", [])[:10]:
+            print(f"   - [sapi5]  {v['name']} ({v['id']})")
+        return 0 if report.get("overall_passed") else 1
+    return 1
+
+
 def handle_browser_command(argv: list[str]) -> int:
     import argparse
     from caelus.ipc.client import NamedPipeClient, PipeConnectionError
@@ -1699,6 +1751,12 @@ def main():
 
     if len(sys.argv) > 1 and sys.argv[1] == "memory":
         code = handle_memory_command(sys.argv[2:])
+        if code != 0:
+            sys.exit(code)
+        return
+
+    if len(sys.argv) > 1 and sys.argv[1] == "voice":
+        code = handle_voice_command(sys.argv[2:])
         if code != 0:
             sys.exit(code)
         return

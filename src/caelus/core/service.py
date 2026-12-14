@@ -2716,6 +2716,11 @@ class CaelusCoreService:
             "tts": diag,
         }
 
+    async def voice_doctor(self, record_seconds: float = 3.0) -> Dict[str, Any]:
+        """Runs end-to-end voice pipeline diagnostics (devices, mic, VAD, STT, TTS, voices)."""
+        from caelus.speech.doctor import run_voice_doctor
+        return await run_voice_doctor(cfg=self.cfg, record_seconds=record_seconds)
+
     async def _run_ptt_capture(self, session_id: str) -> None:
         """Background PTT capture: listens, transcribes, routes stop/command/chat turn, and speaks reply."""
         from caelus.speech.voice_commands import VoiceCommandRouter, VoiceStopGuard

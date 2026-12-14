@@ -13,7 +13,10 @@ def main():
         "--allow-cloud-fallback", "--model", "--fallback", "--voice",
         "--help", "-h", "--repl", "--version", "-V", "--standalone", "-s",
     }
-    subcommands = {"daemon", "chat", "ask", "repl", "cli", "backup"}
+    subcommands = {
+        "daemon", "chat", "ask", "repl", "cli", "backup",
+        "voice", "proactive", "mcp", "kg", "skills", "memory", "browser", "diagnostics",
+    }
     args_set = set(sys.argv[1:])
 
     if (

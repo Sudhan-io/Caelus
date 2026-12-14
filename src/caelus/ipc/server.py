@@ -1267,7 +1267,7 @@ class NamedPipeServer:
                 payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": str(exc)}}
             self._write_frame(stream, Frame(frame_type=FrameType.RESPONSE, request_id=req_id, payload=payload))
 
-        elif method in ("caelus.voice_ptt_start", "caelus.voice_ptt_stop", "caelus.voice_stop", "caelus.voice_speak", "caelus.voice_listen_once"):
+        elif method in ("caelus.voice_ptt_start", "caelus.voice_ptt_stop", "caelus.voice_stop", "caelus.voice_speak", "caelus.voice_listen_once", "caelus.voice_doctor"):
             def _run_voice_ctl() -> None:
                 try:
                     loop = self._ensure_loop()
@@ -1285,6 +1285,10 @@ class NamedPipeServer:
                         sid = str(params.get("session_id") or "voice-ptt") if isinstance(params, dict) else "voice-ptt"
                         coro = self.core_service.voice_listen_once(session_id=sid)
                         tmo = 45.0
+                    elif method == "caelus.voice_doctor":
+                        secs = float(params.get("record_seconds", 3.0)) if isinstance(params, dict) else 3.0
+                        coro = self.core_service.voice_doctor(record_seconds=secs)
+                        tmo = 60.0
                     else:
                         coro = self.core_service.voice_stop()
                     res = asyncio.run_coroutine_threadsafe(coro, loop).result(timeout=tmo)
