@@ -589,6 +589,10 @@ class AgentOrchestrator:
             usage_totals["cached_tokens"] += cached_tok
             usage_totals["cache_creation_tokens"] += cache_create
 
+        failed_tool_records: List[Dict[str, str]] = []
+        program_output_records: List[Tuple[str, str]] = []
+        truthfulness_retried = False
+
         try:
             while turn_counter < self.max_tool_turns:
                 if _is_cancelled():
@@ -846,6 +850,46 @@ class AgentOrchestrator:
                             working_history.append(fb_msg.model_copy(deep=True))
                             continue
 
+                    # Truthfulness guard (deterministic, no extra model call unless misleading)
+                    if failed_tool_records and reply_text:
+                        r_low = reply_text.lower()
+                        claims_success = bool(re.search(r"\b(done|completed|verified|successfully|created)\b", r_low))
+                        mentions_failure = any(
+                            w in r_low
+                            for w in (
+                                "fail", "failed", "error", "denied", "not allowed",
+                                "no window", "mismatch", "unable", "could not", "cannot",
+                            )
+                        )
+                        if claims_success and not mentions_failure:
+                            if not truthfulness_retried and turn_counter < self.max_tool_turns:
+                                truthfulness_retried = True
+                                failed_summary = "; ".join(f"{f['tool']} ({f['detail']})" for f in failed_tool_records)
+                                reprompt_msg = ChatMessage(
+                                    role=Role.USER,
+                                    content=f"These tool calls failed: {failed_summary}. Report accurately what succeeded and what failed.",
+                                )
+                                history.append(reprompt_msg)
+                                working_history.append(reprompt_msg.model_copy(deep=True))
+                                continue
+                            else:
+                                reply_text = "Some tool calls failed during this turn:\n" + "\n".join(
+                                    f"- {f['tool']}: {f['detail']}" for f in failed_tool_records
+                                )
+
+                    # Include verbatim program output when tools returned script/build output
+                    if program_output_records:
+                        appended_blocks = []
+                        for tname, pout in program_output_records:
+                            if pout and pout not in reply_text:
+                                appended_blocks.append(f"[{tname} output]\n{pout}")
+                        if appended_blocks:
+                            extra_out = "\n\n" + "\n\n".join(appended_blocks)
+                            reply_text = (reply_text + extra_out) if reply_text else extra_out.lstrip()
+                            evt_out = TokenChunk(text=extra_out)
+                            await _emit_and_yield(evt_out)
+                            yield evt_out
+
                     _transition_state(TurnState.COMPLETED, "Response completed without tool calls")
                     evt_done = TurnCompleted(
                         final_text=reply_text,
@@ -1021,6 +1065,28 @@ class AgentOrchestrator:
                     response_call_cache[dedup_key] = res_str
                     if tc.id:
                         executed_id_cache[tc.id] = res_str
+
+                    tool_failed = is_error
+                    res_low_chk = res_str.lower()
+                    if not tool_failed and (
+                        "no window found" in res_low_chk
+                        or "readback mismatch" in res_low_chk
+                        or "command not allowed" in res_low_chk
+                        or "permission denied" in res_low_chk
+                        or "error executing tool" in res_low_chk
+                        or bool(re.search(r"['\"]?exit_code['\"]?\s*[:=]\s*[1-9]\d*", res_low_chk))
+                        or (not is_error and "tool_result" in locals() and hasattr(tool_result, "exit_code") and int(getattr(tool_result, "exit_code", 0) or 0) != 0)
+                    ):
+                        tool_failed = True
+                    if tool_failed:
+                        failed_tool_records.append({"tool": tc.name, "detail": res_str.strip()[:240]})
+
+                    if not is_error and (
+                        tc.name in ("run_build_tests", "powershell_exec")
+                        or ("tool_result" in locals() and hasattr(tool_result, "stdout"))
+                    ):
+                        if res_str.strip():
+                            program_output_records.append((tc.name, res_str.strip()))
 
                     safe_res_for_llm = (
                         _sanitize_tool_output_tags(res_str)
