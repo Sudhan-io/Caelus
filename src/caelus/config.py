@@ -128,7 +128,7 @@ class InferenceConfig(BaseModel):
     flash_attention: bool = Field(default=False, description="Enable Flash Attention in Ollama backend if supported")
     cache_type_k: str = Field(default="f16", description="KV cache key quantization type (e.g. f16, q8_0, q4_0)")
     cache_type_v: str = Field(default="f16", description="KV cache value quantization type (e.g. f16, q8_0, q4_0)")
-    keep_alive: str = Field(default="5m", description="Model stay-in-VRAM duration after last inference")
+    keep_alive: str = Field(default="15m", description="Model stay-in-VRAM duration after last inference (e.g. '15m', '-1' for never unload)")
     prompt_lookup_decoding: bool = Field(default=False, description="Enable speculative prompt lookup decoding if supported")
 
 

@@ -1812,6 +1812,18 @@ class NamedPipeServer:
                         )
                         self._write_frame(stream, te_frame)
 
+                    elif type(event).__name__ == "ModelLoading":
+                        ml_frame = Frame(
+                            frame_type=FrameType.STREAM_DELTA,
+                            request_id=req_id,
+                            payload={
+                                "event": "model_loading",
+                                "model": getattr(event, "model", ""),
+                                "message": getattr(event, "message", "Waking up the local model..."),
+                            },
+                        )
+                        self._write_frame(stream, ml_frame)
+
                     elif type(event).__name__ == "ProvenanceAttached":
                         prov_frame = Frame(
                             frame_type=FrameType.STREAM_DELTA,

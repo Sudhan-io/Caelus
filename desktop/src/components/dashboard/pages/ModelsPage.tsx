@@ -141,6 +141,7 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
   const [configuredMap, setConfiguredMap] = useState<Record<string, boolean>>({});
   const [apiKeyDraft, setApiKeyDraft] = useState("");
   const [paramSaveStatus, setParamSaveStatus] = useState("");
+  const [keepAlive, setKeepAlive] = useState("15m");
   const [errorMsg, setErrorMsg] = useState("");
 
   const refreshHardwareAndState = async () => {
@@ -167,7 +168,7 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
           allow_cloud_vision?: boolean;
           allow_cloud_vault?: boolean;
           role_models?: Record<string, string>;
-          inference?: { temperature?: number; num_ctx?: number; max_tokens?: number | null };
+          inference?: { temperature?: number; num_ctx?: number; max_tokens?: number | null; keep_alive?: string };
         }>("get_onboarding_state");
         if (st.local_model) setSelectedModel(st.local_model);
         if (st.cloud_provider) setActiveCloudProvider(st.cloud_provider as CloudProviderId);
@@ -181,6 +182,9 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
           if (typeof st.inference.temperature === "number") setTemperature(st.inference.temperature);
           if (typeof st.inference.num_ctx === "number") setContextWindow(ctxToLabel(st.inference.num_ctx));
           if (typeof st.inference.max_tokens === "number") setMaxTokens(st.inference.max_tokens);
+          if (typeof st.inference.keep_alive === "string" && st.inference.keep_alive) {
+            setKeepAlive(st.inference.keep_alive);
+          }
         }
       } catch (err) {
         setErrorMsg((prev) => prev || `Failed to load model state: ${String(err)}`);
@@ -443,6 +447,7 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
     temperature?: number;
     num_ctx?: number;
     max_tokens?: number;
+    keep_alive?: string;
     allow_cloud_vision?: boolean;
     allow_cloud_vault?: boolean;
   }) => {
@@ -937,6 +942,29 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
                       }}
                     >
                       {tok}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="param-select-group">
+                <span className="param-title">Model residency (keep_alive)</span>
+                <div className="param-pill-row">
+                  {[
+                    { label: "5m", value: "5m" },
+                    { label: "15m", value: "15m" },
+                    { label: "30m", value: "30m" },
+                    { label: "Never unload", value: "-1" },
+                  ].map((opt) => (
+                    <button
+                      key={opt.value}
+                      className={`param-pill ${keepAlive === opt.value ? "active" : ""}`}
+                      onClick={() => {
+                        setKeepAlive(opt.value);
+                        void handlePersistInference({ keep_alive: opt.value });
+                      }}
+                    >
+                      {opt.label}
                     </button>
                   ))}
                 </div>

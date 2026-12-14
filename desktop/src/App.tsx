@@ -784,6 +784,8 @@ export default function App() {
             setStreamingStatus(`Failing over to ${failoverProviderUsed}...`);
           } else if (p.event === "status" && p.status) {
             setStreamingStatus(p.status);
+          } else if (p.event === "model_loading") {
+            setStreamingStatus((p as { message?: string }).message || "Waking up the local model...");
           } else if (p.event === "cancelled") {
             turnCancelledRef.current = true;
           } else if (p.event === "provenance" && Array.isArray(p.citations)) {

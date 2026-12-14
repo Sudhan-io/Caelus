@@ -1886,6 +1886,21 @@ class CaelusCoreService:
                 run_kw = dict(turn_tools_kw)
                 if not use_injected_orch:
                     run_kw["cancellation_token"] = turn_cancel_token
+                if turn_policy != RoutingPolicy.CLOUD_ONLY and getattr(self.gateway, "ollama", None) is not None:
+                    try:
+                        from caelus.gateway.ollama_provider import OllamaProvider
+                        from caelus.gateway.resource_governor import get_ollama_running_models
+                        if isinstance(self.gateway.ollama, OllamaProvider):
+                            ol_url = getattr(self.gateway.ollama, "base_url", None)
+                            active_local = str(effective_local_model or getattr(self.gateway.ollama, "model", "") or "")
+                            if ol_url and active_local:
+                                running_models = await asyncio.to_thread(get_ollama_running_models, ol_url)
+                                loaded_names = {str(rm.get("name") or "").strip().lower() for rm in running_models}
+                                if active_local.lower() not in loaded_names:
+                                    from caelus.agent.orchestrator import ModelLoading
+                                    yield ModelLoading(model=active_local, message="Waking up the local model...")
+                    except Exception:
+                        pass
                 async for event in turn_orch.run_turn(history, session_id=session_id, **run_kw):
                     if isinstance(event, TokenChunk):
                         tt_main.record_first_token()

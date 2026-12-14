@@ -1,0 +1,54 @@
+import asyncio
+from unittest.mock import patch
+
+from caelus.agent.orchestrator import ModelLoading, TurnCompleted
+from caelus.config import CaelusConfig, MemoryConfig, ObsidianConfig
+from caelus.core.service import CaelusCoreService
+from caelus.gateway.ollama_provider import _normalize_keep_alive
+
+
+def test_keep_alive_default_and_never_unload():
+    cfg = CaelusConfig()
+    assert cfg.inference.keep_alive == "15m"
+    assert _normalize_keep_alive("15m") == "15m"
+    assert _normalize_keep_alive("never unload") == -1
+    assert _normalize_keep_alive("never") == -1
+    assert _normalize_keep_alive("-1") == -1
+
+
+def test_model_loading_event_emitted_when_model_unloaded(tmp_path):
+    ws = tmp_path / "ws"
+    dd = tmp_path / "data"
+    ws.mkdir()
+    dd.mkdir()
+    cfg = CaelusConfig(
+        workspace_root=ws,
+        data_dir=dd,
+        local_model="qwen3.5:4b",
+        gateway_policy="local_only",
+        memory=MemoryConfig(db_path=str(dd / "memory.db"), embedding_enabled=False),
+        obsidian=ObsidianConfig(enabled=False),
+    )
+    svc = CaelusCoreService(cfg, user_sid="test-cold", enforce_mutex=False)
+
+    async def _fake_run_turn(*args, **kwargs):
+        yield TurnCompleted(final_text="Hi there", tool_calls_executed=0, turn_counter=1)
+
+    svc.orchestrator = type("FakeOrch", (), {"run_turn": staticmethod(_fake_run_turn)})()
+
+    async def _run():
+        await svc.start()
+        try:
+            with patch("caelus.gateway.resource_governor.get_ollama_running_models", return_value=[]):
+                events = []
+                async for ev in svc.dispatch_turn(prompt="hi", session_id="s-cold", role_id="companion"):
+                    events.append(ev)
+                return events
+        finally:
+            await svc.stop()
+
+    events = asyncio.run(_run())
+    loading_events = [e for e in events if isinstance(e, ModelLoading)]
+    assert len(loading_events) == 1
+    assert loading_events[0].model == "qwen3.5:4b"
+    assert "waking up" in loading_events[0].message.lower()

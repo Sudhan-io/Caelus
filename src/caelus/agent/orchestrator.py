@@ -275,6 +275,13 @@ class ProvenanceAttached(TurnEvent):
 
 
 @dataclass
+class ModelLoading(TurnEvent):
+    """Emitted when the local model is not currently loaded in VRAM and is waking up."""
+    model: str
+    message: str = "Waking up the local model..."
+
+
+@dataclass
 class ToolRequested(TurnEvent):
     """Emitted when a tool call has been requested by the LLM."""
     tool_call: ToolCall

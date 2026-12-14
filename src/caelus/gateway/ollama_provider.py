@@ -7,7 +7,7 @@ import os
 import shutil
 import subprocess
 import time
-from typing import Any, AsyncIterator, Dict, List, Optional
+from typing import Any, AsyncIterator, Dict, List, Optional, Union
 from urllib.parse import urlparse
 import httpx
 from caelus.config import InferenceConfig
@@ -31,6 +31,18 @@ _EMBEDDING_MARKERS = (
     "snowflake-arctic-embed",
     "all-minilm",
 )
+
+
+def _normalize_keep_alive(val: Optional[Union[str, int]]) -> Union[str, int]:
+    """Normalizes keep_alive config ('15m', 'never', 'never unload', '-1') for Ollama."""
+    if val is None:
+        return "15m"
+    raw = str(val).strip()
+    if not raw:
+        return "15m"
+    if raw.lower() in ("-1", "never", "never_unload", "never unload", "always"):
+        return -1
+    return raw
 
 
 def is_embedding_model(name: str) -> bool:
@@ -272,7 +284,7 @@ class OllamaProvider(ModelProvider):
             payload["reasoning_effort"] = "none"
         if stream:
             payload["stream_options"] = {"include_usage": True}
-        payload["keep_alive"] = "15m"
+        payload["keep_alive"] = _normalize_keep_alive(getattr(self.inference_config, "keep_alive", "15m"))
         if max_tokens:
             payload["max_tokens"] = max_tokens
         if tools:
@@ -297,9 +309,10 @@ class OllamaProvider(ModelProvider):
         await self._maybe_auto_start()
         client = self._get_client()
         try:
+            ka = _normalize_keep_alive(getattr(self.inference_config, "keep_alive", "15m"))
             resp = await client.post(
                 f"{self.base_url}/api/generate",
-                json={"model": target, "prompt": "", "keep_alive": "15m"},
+                json={"model": target, "prompt": "", "keep_alive": ka},
                 timeout=30.0,
             )
             return resp.status_code == 200
