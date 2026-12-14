@@ -29,7 +29,7 @@ def get_resource_path(relative_path: Union[str, Path]) -> Path:
 
 class SpeechConfig(BaseModel):
     """Configuration for local speech recognition, synthesis, and VAD."""
-    stt_model_size: str = Field(default="base.en", description="Whisper model size/variant")
+    stt_model_size: str = Field(default="base", description="Whisper model size/variant (e.g. base, small.en, large-v3-turbo)")
     stt_cpu_threads: int = Field(default=4, description="Number of CPU threads dedicated to STT decoding")
     stt_p_cores: list[int] = Field(default_factory=lambda: [0, 1, 2, 3], description="Intel physical P-Core affinity list")
     vad_model_path: Optional[str] = Field(default=None, description="Optional path to Silero VAD ONNX model")
@@ -44,7 +44,7 @@ class SpeechConfig(BaseModel):
     tts_sample_rate: int = Field(default=24000, description="Audio sample rate (24000 Hz for Kokoro, 22050 Hz for Piper)")
     input_device: Optional[int] = Field(default=None, description="Optional sounddevice input device index (None = system default)")
     output_device: Optional[int] = Field(default=None, description="Optional sounddevice output device index (None = system default)")
-    companion_voices: Dict[str, str] = Field(
+    companion_voices: dict[str, str] = Field(
         default_factory=lambda: {"satura": "af_heart", "thena": "af_bella", "luna": "af_nova", "orbita": "bf_emma"},
         description="Default voice identifier per companion",
     )

@@ -7,7 +7,7 @@ import logging
 import math
 import threading
 import weakref
-from typing import AsyncIterator, List, Optional
+from typing import Any, AsyncIterator, List, Optional
 try:
     import numpy as np
 except ImportError:

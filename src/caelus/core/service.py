@@ -2815,12 +2815,17 @@ class CaelusCoreService:
         }
 
     async def _run_ptt_capture(self, session_id: str) -> None:
-        """Background PTT capture: listens (with level meter), transcribes, thinks, and speaks reply."""
+        """Background PTT capture: listens (with level meter), transcribes, thinks, and speaks per-sentence."""
+        from caelus.speech.sentence_splitter import SentenceSplitter
         from caelus.speech.voice_commands import VoiceCommandRouter, VoiceStopGuard
 
         vp = self._ensure_voice_pipeline()
+        if hasattr(vp, "capture") and vp.capture is not None:
+            vp.capture.device = getattr(self.cfg.speech, "input_device", None)
         stage = "listening"
         had_error = False
+        t_turn0 = time.perf_counter()
+        timings: Dict[str, float] = {}
         try:
             if hasattr(vp, "capture") and vp.capture is not None:
                 vp.capture.on_level = lambda lvl: self._emit_event(
@@ -2829,25 +2834,31 @@ class CaelusCoreService:
             self._emit_event("voice_state", {"state": "listening", "level": 0.0, "session_id": session_id})
 
             # Listen until VAD/PTT stop, then emit transcribing right before STT
+            t_cap0 = time.perf_counter()
             if hasattr(vp, "capture") and hasattr(vp, "stt") and hasattr(vp.capture, "start_recording"):
                 vp.capture.start_recording()
                 t_wait0 = time.monotonic()
                 while self._ptt_active and (time.monotonic() - t_wait0) < 10.0:
                     await asyncio.sleep(0.08)
                 pcm_bytes = vp.capture.stop_recording()
+                timings["capture_ms"] = round((time.perf_counter() - t_cap0) * 1000.0, 2)
                 stage = "transcribing"
                 self._emit_event("voice_state", {"state": "transcribing", "session_id": session_id})
+                t_stt0 = time.perf_counter()
                 transcript = await vp.stt.transcribe(pcm_bytes, sample_rate=getattr(vp.capture, "sample_rate", 16000))
+                timings["stt_ms"] = round((time.perf_counter() - t_stt0) * 1000.0, 2)
             else:
                 stage = "transcribing"
                 self._emit_event("voice_state", {"state": "transcribing", "session_id": session_id})
+                t_stt0 = time.perf_counter()
                 transcript = await vp.listen_and_transcribe(timeout_sec=10.0)
+                timings["stt_ms"] = round((time.perf_counter() - t_stt0) * 1000.0, 2)
 
             clean = (transcript or "").strip()
             if not clean:
                 had_error = True
                 err_msg = "No speech detected in microphone recording."
-                logger.warning("Voice PTT (%s): %s", stage, err_msg)
+                logger.warning("Voice PTT (%s): %s | timings=%s", stage, err_msg, timings)
                 self._emit_event("voice_state", {"state": "error", "stage": "stt", "error": err_msg, "session_id": session_id})
                 return
 
@@ -2875,23 +2886,54 @@ class CaelusCoreService:
                         await vp.speak(spoken_ack)
                     return
 
+            splitter = SentenceSplitter(min_clause_words=4)
+            speaking_started = False
+            t_llm0 = time.perf_counter()
+            can_stream_tts = hasattr(vp, "tts") and hasattr(vp, "enqueue_audio")
+
+            async def _speak_sentence(sentence_text: str) -> None:
+                nonlocal speaking_started, stage
+                if not sentence_text.strip():
+                    return
+                if not speaking_started:
+                    speaking_started = True
+                    stage = "speaking"
+                    timings["llm_first_sentence_ms"] = round((time.perf_counter() - t_llm0) * 1000.0, 2)
+                    self._emit_event("voice_state", {"state": "speaking", "session_id": session_id})
+                t_tts0 = time.perf_counter()
+                if can_stream_tts:
+                    async for audio_chunk in vp.tts.synthesize_stream(sentence_text):
+                        if audio_chunk:
+                            if "tts_first_chunk_ms" not in timings:
+                                timings["tts_first_chunk_ms"] = round((time.perf_counter() - t_tts0) * 1000.0, 2)
+                            await vp.enqueue_audio(audio_chunk)
+                elif hasattr(vp, "speak"):
+                    await vp.speak(sentence_text)
+
             reply_parts: List[str] = []
             async for evt in self.dispatch_turn(session_id=session_id, prompt=clean):
-                chunk = getattr(evt, "text", None) or getattr(evt, "delta", None) or ""
+                chunk = getattr(evt, "text", None) or ""
                 if chunk:
                     reply_parts.append(str(chunk))
-                elif getattr(evt, "final_text", None):
-                    reply_parts = [str(evt.final_text)]
-            reply_text = "".join(reply_parts).strip()
-            if reply_text and hasattr(vp, "speak"):
-                stage = "speaking"
-                self._emit_event("voice_state", {"state": "speaking", "session_id": session_id})
-                await vp.speak(reply_text[:600])
+                    for sent in splitter.feed(str(chunk)):
+                        await _speak_sentence(sent)
+                elif getattr(evt, "final_text", None) and not reply_parts:
+                    for sent in splitter.feed(str(evt.final_text)):
+                        await _speak_sentence(sent)
+
+            tail = splitter.flush()
+            if tail:
+                await _speak_sentence(tail)
+            if can_stream_tts and hasattr(vp, "wait_for_playback"):
+                await vp.wait_for_playback()
+            timings["total_ms"] = round((time.perf_counter() - t_turn0) * 1000.0, 2)
+            self._last_voice_timings = dict(timings)
+            logger.info("Voice PTT turn completed: %s", timings)
         except asyncio.CancelledError:
             pass
         except Exception as exc:
             had_error = True
-            logger.error("PTT voice error at stage '%s': %s", stage, exc, exc_info=True)
+            logger.error("PTT voice error at stage '%s': %s | timings=%s", stage, exc, timings, exc_info=True)
             self._emit_event(
                 "voice_state",
                 {"state": "error", "stage": stage, "error": str(exc), "session_id": session_id},
