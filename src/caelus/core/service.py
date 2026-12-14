@@ -1531,7 +1531,10 @@ class CaelusCoreService:
         from caelus.companions.roles import compose_system_prompt
 
         user_name = (getattr(self.cfg, "user_name", "") or "").strip()
-        parts = [compose_system_prompt(companion, role_policy, user_name=user_name)]
+        parts = [
+            compose_system_prompt(companion, role_policy, user_name=user_name),
+            "If the target of an action is not named, ask one clarifying question before using any tool.",
+        ]
         if not self.quarantine_mode:
             if self.core_scratchpad is not None:
                 try:

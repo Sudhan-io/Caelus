@@ -250,30 +250,46 @@ TIER_3_TOOLS: Set[str] = {
 }
 
 
+_BASE_ADDITIVE_TOOLS: FrozenSet[str] = frozenset({
+    "read_file",
+    "write_file",
+    "list_directory",
+    "glob_files",
+    "request_tools",
+})
+
 _INTENT_TOOL_SETS: Dict[str, FrozenSet[str]] = {
-    "coding": frozenset({
-        "read_file", "write_file", "edit_file", "list_directory", "grep_search",
-        "glob_files", "find_symbols", "get_file_outline", "run_build_tests",
-        "powershell_exec", "request_tools", "tool_search", "call_deferred_tool",
+    "coding": _BASE_ADDITIVE_TOOLS | frozenset({
+        "edit_file", "grep_search", "find_symbols", "get_file_outline",
+        "run_build_tests", "powershell_exec", "tool_search", "call_deferred_tool",
     }),
-    "desktop": frozenset({
+    "desktop": _BASE_ADDITIVE_TOOLS | frozenset({
         "uia_inspect_window", "screen_som_annotate", "uia_click_mark",
         "uia_click_element", "uia_type_field", "uia_scroll", "uia_hotkey",
         "clipboard_read", "clipboard_write", "focus_application", "open_application",
-        "request_tools", "tool_search", "call_deferred_tool",
+        "tool_search", "call_deferred_tool",
     }),
-    "research": frozenset({
+    "research": _BASE_ADDITIVE_TOOLS | frozenset({
         "search_obsidian_vault", "query_knowledge_graph", "search_local_history",
         "http_fetch", "browser_navigate", "browser_inspect", "browser_extract",
-        "read_file", "write_obsidian_note", "request_tools", "tool_search", "call_deferred_tool",
+        "write_obsidian_note", "tool_search", "call_deferred_tool",
     }),
-    "default": frozenset({
-        "read_file", "write_file", "edit_file", "list_directory", "grep_search",
-        "glob_files", "search_obsidian_vault", "query_knowledge_graph",
+    "default": _BASE_ADDITIVE_TOOLS | frozenset({
+        "edit_file", "grep_search", "search_obsidian_vault", "query_knowledge_graph",
         "search_local_history", "powershell_exec", "run_build_tests",
-        "http_fetch", "request_tools", "tool_search", "call_deferred_tool",
+        "http_fetch", "tool_search", "call_deferred_tool",
     }),
 }
+
+
+_PLACEHOLDER_TARGETS: FrozenSet[str] = frozenset({"it", "this", "that", "them", "one", "something"})
+_FILENAME_RE = re.compile(
+    r"\b[a-z0-9_.-]+\.(?:txt|md|py|ts|tsx|js|jsx|json|yaml|yml|toml|rs|go|c|cpp|h|css|html|csv|log|sh|ps1)\b"
+)
+
+
+def _has_any_word(text: str, words: Tuple[str, ...]) -> bool:
+    return any(re.search(rf"\b{re.escape(w)}\b", text) for w in words)
 
 
 def classify_tool_intent(prompt: str, role_id: Optional[str] = None) -> str:
@@ -283,14 +299,19 @@ def classify_tool_intent(prompt: str, role_id: Optional[str] = None) -> str:
         "hi", "hello", "hey", "ok", "okay", "thanks", "thank you", "bye", "good morning", "good night",
     }):
         return "chat"
-    if any(k in text for k in ("click", "screenshot", "screen", "window", "clipboard", "hotkey", "scroll", "drag", "notepad", "type into")):
+    if _has_any_word(text, ("click", "screenshot", "screen", "window", "clipboard", "hotkey", "scroll", "drag", "notepad", "type into", "calculator", "calc")):
         return "desktop"
-    is_web_open = any(k in text for k in ("http://", "https://", "browser", "website", "webpage", "web page", ".com", ".org", ".net", ".io", " url"))
-    if not is_web_open and re.search(r"\b(open|launch|start|close)\s+[a-z0-9]", text):
+    is_web_open = bool(
+        re.search(r"https?://|\.(?:com|org|net|io)\b", text)
+        or _has_any_word(text, ("browser", "website", "webpage", "web page", "url"))
+    )
+    m_open = re.search(r"\b(?:open|launch|start|close)\s+([a-z0-9_.-]+)", text)
+    if not is_web_open and m_open and m_open.group(1) not in _PLACEHOLDER_TARGETS:
         return "desktop"
-    if any(k in text for k in ("code", "refactor", "pytest", "cargo", "git", "bug", "debug", "build", "edit ", "file", "test")):
+    has_filename = bool(_FILENAME_RE.search(text))
+    if has_filename or _has_any_word(text, ("code", "refactor", "pytest", "cargo", "git", "bug", "debug", "build", "edit", "file", "test", "script", "python")):
         return "coding"
-    if any(k in text for k in ("obsidian", "vault", "note", "research", "paper", "browse", "website", "url", "search ")):
+    if _has_any_word(text, ("obsidian", "vault", "note", "notes", "research", "paper", "browse", "website", "url", "search", "wikipedia")):
         return "research"
     if (role_id or "").lower() == "architect":
         return "coding"
