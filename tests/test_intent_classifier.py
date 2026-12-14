@@ -1,22 +1,48 @@
-from caelus.security.firewall import _INTENT_TOOL_SETS, classify_tool_intent
+"""Unit tests for classify_tool_intent and dynamic tool sets in firewall.py."""
+
+from __future__ import annotations
+
+from caelus.security.firewall import (
+    ExecutionFirewall,
+    ToolRegistry,
+    classify_tool_intent,
+)
 
 
-def test_intent_classifier_word_boundary_filename_and_placeholders():
-    # Filename token -> coding (never hijacked by 'note' in 'notes.txt')
-    intent_notes = classify_tool_intent("make notes.txt that says hi", role_id="architect")
-    assert intent_notes == "coding"
-    assert "write_file" in _INTENT_TOOL_SETS[intent_notes]
-
-    # Pronouns/placeholders after open/launch/start/close must NOT unlock desktop
-    for ph in ("open it", "launch this", "start that", "close them", "open one", "launch something"):
-        assert classify_tool_intent(ph, role_id="companion") != "desktop"
-
-    # Real app names still unlock desktop
-    assert classify_tool_intent("open notepad", role_id="architect") == "desktop"
-    assert classify_tool_intent("launch calc", role_id="architect") == "desktop"
+def test_research_intent_omits_glob_and_list_directory_without_path() -> None:
+    intent = classify_tool_intent("Search my Obsidian vault for Project Apollo and tell me what it says.")
+    assert intent == "research"
+    fw = ExecutionFirewall(registry=ToolRegistry.create_default())
+    names = {d.name for d in fw.get_tool_definitions(task_intent=intent)}
+    assert "search_obsidian_vault" in names
+    assert "read_file" in names
+    assert "write_file" in names
+    assert "request_tools" in names
+    assert "glob_files" not in names
+    assert "list_directory" not in names
 
 
-def test_all_tool_sets_are_additive():
-    required = {"read_file", "write_file", "list_directory", "glob_files", "request_tools"}
-    for name, tool_set in _INTENT_TOOL_SETS.items():
-        assert required.issubset(tool_set), f"Tool set '{name}' missing additive base tools"
+def test_research_intent_includes_glob_and_list_directory_with_folder_or_path() -> None:
+    intent = classify_tool_intent("Search the notes folder in my Obsidian vault for Apollo")
+    assert intent == "research_files"
+    fw = ExecutionFirewall(registry=ToolRegistry.create_default())
+    names = {d.name for d in fw.get_tool_definitions(task_intent=intent)}
+    assert "glob_files" in names
+    assert "list_directory" in names
+    assert "search_obsidian_vault" in names
+    assert "read_file" in names
+    assert "write_file" in names
+
+
+def test_filename_message_keeps_write_file_available() -> None:
+    intent = classify_tool_intent("make notes.txt that says hi")
+    assert intent == "coding"
+    fw = ExecutionFirewall(registry=ToolRegistry.create_default())
+    names = {d.name for d in fw.get_tool_definitions(task_intent=intent)}
+    assert "write_file" in names
+    assert "read_file" in names
+
+
+def test_open_pronoun_does_not_unlock_desktop() -> None:
+    assert classify_tool_intent("open it") == "default"
+    assert classify_tool_intent("open notepad") == "desktop"

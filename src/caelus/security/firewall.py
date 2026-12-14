@@ -258,6 +258,18 @@ _BASE_ADDITIVE_TOOLS: FrozenSet[str] = frozenset({
     "request_tools",
 })
 
+_RESEARCH_BASE_TOOLS: FrozenSet[str] = frozenset({
+    "read_file",
+    "write_file",
+    "request_tools",
+})
+
+_RESEARCH_SPECIFIC_TOOLS: FrozenSet[str] = frozenset({
+    "search_obsidian_vault", "query_knowledge_graph", "search_local_history",
+    "http_fetch", "browser_navigate", "browser_inspect", "browser_extract",
+    "write_obsidian_note", "tool_search", "call_deferred_tool",
+})
+
 _INTENT_TOOL_SETS: Dict[str, FrozenSet[str]] = {
     "coding": _BASE_ADDITIVE_TOOLS | frozenset({
         "edit_file", "grep_search", "find_symbols", "get_file_outline",
@@ -269,11 +281,8 @@ _INTENT_TOOL_SETS: Dict[str, FrozenSet[str]] = {
         "clipboard_read", "clipboard_write", "focus_application", "open_application",
         "tool_search", "call_deferred_tool",
     }),
-    "research": _BASE_ADDITIVE_TOOLS | frozenset({
-        "search_obsidian_vault", "query_knowledge_graph", "search_local_history",
-        "http_fetch", "browser_navigate", "browser_inspect", "browser_extract",
-        "write_obsidian_note", "tool_search", "call_deferred_tool",
-    }),
+    "research": _RESEARCH_BASE_TOOLS | _RESEARCH_SPECIFIC_TOOLS,
+    "research_files": _BASE_ADDITIVE_TOOLS | _RESEARCH_SPECIFIC_TOOLS,
     "default": _BASE_ADDITIVE_TOOLS | frozenset({
         "edit_file", "grep_search", "search_obsidian_vault", "query_knowledge_graph",
         "search_local_history", "powershell_exec", "run_build_tests",
@@ -309,14 +318,19 @@ def classify_tool_intent(prompt: str, role_id: Optional[str] = None) -> str:
     if not is_web_open and m_open and m_open.group(1) not in _PLACEHOLDER_TARGETS:
         return "desktop"
     has_filename = bool(_FILENAME_RE.search(text))
+    has_path_or_folder = bool(
+        has_filename
+        or re.search(r"(?:[a-z]:\\|[\w.-]+[/\\][\w.-]+)", text)
+        or _has_any_word(text, ("folder", "directory", "dir", "path"))
+    )
     if has_filename or _has_any_word(text, ("code", "refactor", "pytest", "cargo", "git", "bug", "debug", "build", "edit", "file", "test", "script", "python")):
         return "coding"
     if _has_any_word(text, ("obsidian", "vault", "note", "notes", "research", "paper", "browse", "website", "url", "search", "wikipedia")):
-        return "research"
+        return "research_files" if has_path_or_folder else "research"
     if (role_id or "").lower() == "architect":
         return "coding"
     if (role_id or "").lower() == "scholar":
-        return "research"
+        return "research_files" if has_path_or_folder else "research"
     return "default"
 
 
