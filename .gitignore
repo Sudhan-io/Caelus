@@ -58,3 +58,6 @@ ehthumbs.db
 [Dd]esktop.ini
 $RECYCLE.BIN/
 
+# Benchmark / eval outputs
+eval_runs/
+
