@@ -428,6 +428,11 @@ class AgentOrchestrator:
         total_tool_calls_executed = 0
         turn_counter = 0
         stop_hook_retries = 0
+        self.last_phase_timings: Dict[str, float] = {
+            "model_call_ms": 0.0,
+            "critique_gate_ms": 0.0,
+            "event_emission_ms": 0.0,
+        }
 
         self.current_state = TurnState.IDLE
         self.current_turn_report = TurnStateReport(
@@ -465,10 +470,14 @@ class AgentOrchestrator:
                 self.current_turn_report.turn_counter = turn_counter
 
         async def _emit_and_yield(event: TurnEvent):
+            t_em = time.perf_counter()
             if event_callback is not None:
                 res = event_callback(event)
                 if inspect.isawaitable(res):
                     await res
+            self.last_phase_timings["event_emission_ms"] = round(
+                self.last_phase_timings["event_emission_ms"] + (time.perf_counter() - t_em) * 1000.0, 2
+            )
 
         # Check early cancellation
         if _is_cancelled():
@@ -728,6 +737,7 @@ class AgentOrchestrator:
                         tool_calls_executed=total_tool_calls_executed,
                         turn_counter=turn_counter,
                     )
+                    self.last_phase_timings["model_call_ms"] = round(total_gen_ms, 2)
                     await _emit_and_yield(evt_done)
                     yield evt_done
                     return
@@ -812,11 +822,15 @@ class AgentOrchestrator:
                             for m in working_history
                             if m.role == Role.SYSTEM and m.content
                         )
+                        t_crit = time.perf_counter()
                         critique_res = await self.critique_gate.evaluate(
                             reply_text=reply_text,
                             user_prompt=last_user_prompt,
                             tool_outputs=recent_tool_outputs,
                             retrieved_context=retrieved_ctx,
+                        )
+                        self.last_phase_timings["critique_gate_ms"] = round(
+                            self.last_phase_timings["critique_gate_ms"] + (time.perf_counter() - t_crit) * 1000.0, 2
                         )
                         if not critique_res.passed and critique_res.feedback:
                             stop_hook_retries += 1
@@ -834,6 +848,7 @@ class AgentOrchestrator:
                         model=last_model,
                         gen_duration_ms=round(total_gen_ms, 2),
                     )
+                    self.last_phase_timings["model_call_ms"] = round(total_gen_ms, 2)
                     await _emit_and_yield(evt_done)
                     yield evt_done
                     break

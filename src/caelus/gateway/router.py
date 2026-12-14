@@ -3,8 +3,9 @@
 import asyncio
 import inspect
 import logging
+import time
 from enum import Enum
-from typing import AsyncIterator, Callable, List, Optional, Any
+from typing import AsyncIterator, Callable, Dict, List, Optional, Any
 from caelus.types import ChatMessage, ToolDefinition, ChatChunk, ChatResponse
 from caelus.protocols import (
     ModelProvider,
@@ -129,6 +130,7 @@ class ModelGateway(ModelProvider):
         self.egress_dlp = egress_dlp or CloudEgressDLP()
         self.cost_ledger = cost_ledger
         self.last_cloud_fallback_reason: Optional[str] = None
+        self.last_phase_timings: Dict[str, float] = {}
 
     def reload_cloud_provider(self, cfg: Any = None) -> OpenAICompatibleProvider:
         """Rebuilds the active cloud provider from updated config/keyring."""
@@ -219,11 +221,14 @@ class ModelGateway(ModelProvider):
             logger.debug("CostLedger write failed: %s", exc)
 
     async def _prepare_local_governor(self, local_kwargs: dict) -> None:
+        t0 = time.perf_counter()
         gov = getattr(self, "resource_governor", None)
         if gov is None or not isinstance(self.ollama, OllamaProvider):
+            self.last_phase_timings["resource_governor_ms"] = 0.0
             return
         target_model = str(local_kwargs.get("model_override") or getattr(self.ollama, "model", "") or "")
         if not target_model:
+            self.last_phase_timings["resource_governor_ms"] = 0.0
             return
         req_ctx = getattr(getattr(self.ollama, "inference_config", None), "num_ctx", None)
         unload_fn = getattr(self.ollama, "unload_model", None)
@@ -238,6 +243,8 @@ class ModelGateway(ModelProvider):
                 local_kwargs["num_ctx_override"] = prep["num_ctx_override"]
         except Exception as exc:
             logger.debug("ResourceGovernor prep skipped: %s", exc)
+        finally:
+            self.last_phase_timings["resource_governor_ms"] = round((time.perf_counter() - t0) * 1000.0, 2)
 
     def classify_task_tier(self, prompt: str, *, role_id: Optional[str] = None) -> str:
         """Deterministic task-complexity router: 'local' for simple turns, 'cloud' for complex multi-step work."""

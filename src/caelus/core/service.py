@@ -1600,10 +1600,12 @@ class CaelusCoreService:
             target_fw_sid = f"{session_id}:btw" if ephemeral else session_id
             self.firewall.set_session_role(target_fw_sid, role_policy.id.value)
 
+        t_traits0 = time.perf_counter()
         if self.quarantine_mode:
             companion.learned_traits = []
         elif self.memory_store is not None:
             await companion.load_learned_traits(self.memory_store)
+        learned_traits_ms = round((time.perf_counter() - t_traits0) * 1000.0, 2)
 
         if routing_policy is not None:
             turn_policy = routing_policy
@@ -1735,6 +1737,7 @@ class CaelusCoreService:
 
         async with self._get_session_lock(session_id):
             # Load or initialize session history
+            t_sess0 = time.perf_counter()
             if session_id not in self._session_histories:
                 history: List[ChatMessage] = []
                 if self.memory_store and not self.quarantine_mode:
@@ -1747,8 +1750,10 @@ class CaelusCoreService:
                 self._session_histories[session_id] = history
             else:
                 history = self._session_histories[session_id]
+            session_db_init_ms = round((time.perf_counter() - t_sess0) * 1000.0, 2)
 
             # Ensure companion persona + specialist role system prompt is up-to-date at index 0
+            t_sys0 = time.perf_counter()
             persona_prompt = self._compose_turn_system_prompt(
                 companion, role_policy, query=extract_user_query(prompt)
             )
@@ -1756,8 +1761,10 @@ class CaelusCoreService:
                 history[0] = ChatMessage(role=Role.SYSTEM, content=persona_prompt)
             else:
                 history.insert(0, ChatMessage(role=Role.SYSTEM, content=persona_prompt))
+            system_prompt_build_ms = round((time.perf_counter() - t_sys0) * 1000.0, 2)
 
             # Hybrid retrieval augmentation (blocked in Quarantine Mode)
+            t_ret0 = time.perf_counter()
             query = extract_user_query(prompt)
             augmented_prompt = prompt
             retrieved = []
@@ -1783,6 +1790,7 @@ class CaelusCoreService:
                         )
                 except Exception as ret_err:
                     logger.warning("Hybrid retrieval error: %s", ret_err)
+            retrieval_ms = round((time.perf_counter() - t_ret0) * 1000.0, 2)
 
             if (
                 not self.quarantine_mode
@@ -1891,6 +1899,7 @@ class CaelusCoreService:
                         self.retriever.unmark_surfaced(session_id, retrieved)
 
             # Persist session & personality growth if completed without error
+            t_pers0 = time.perf_counter()
             if not had_error and self.memory_store and not self.quarantine_mode:
                 try:
                     await self.memory_store.save_session(session_id, history, role_id=role_policy.id.value)
@@ -1922,6 +1931,25 @@ class CaelusCoreService:
                                 await self.graph_rag.index_text_entities(rec.content, provenance_id=rec.id)
                     except Exception as ext_err:
                         logger.debug("Post-turn semantic extraction skipped: %s", ext_err)
+            persistence_ms = round((time.perf_counter() - t_pers0) * 1000.0, 2)
+            gw_timings = dict(getattr(self.gateway, "last_phase_timings", {}) or {})
+            orch_timings = dict(getattr(turn_orch, "last_phase_timings", {}) or {})
+            ol_tel = dict(getattr(getattr(self.gateway, "ollama", None), "last_stream_telemetry", {}) or {})
+            self.last_turn_phase_timings = {
+                "resource_governor_ms": gw_timings.get("resource_governor_ms", 0.0),
+                "aensure_ollama_running_ms": getattr(getattr(self.gateway, "ollama", None), "last_auto_start_ms", 0.0),
+                "learned_traits_ms": learned_traits_ms,
+                "session_db_init_ms": session_db_init_ms,
+                "retrieval_ms": retrieval_ms,
+                "system_prompt_build_ms": system_prompt_build_ms,
+                "model_call_ms": orch_timings.get("model_call_ms", 0.0),
+                "critique_gate_ms": orch_timings.get("critique_gate_ms", 0.0),
+                "persistence_ms": persistence_ms,
+                "event_emission_ms": orch_timings.get("event_emission_ms", 0.0),
+                "prompt_tokens": ol_tel.get("prompt_tokens"),
+                "tool_set": tool_intent,
+            }
+            logger.info("Turn phase timings: %s", self.last_turn_phase_timings)
 
     async def get_kg_subgraph(self, entity: str, depth: int = 2, limit: int = 25) -> Dict[str, Any]:
         """Queries the Knowledge Graph / GraphRAG subgraph for an entity or query string."""

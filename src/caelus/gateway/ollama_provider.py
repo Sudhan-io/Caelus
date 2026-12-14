@@ -276,8 +276,10 @@ class OllamaProvider(ModelProvider):
         return payload
 
     async def _maybe_auto_start(self) -> None:
+        t0 = time.perf_counter()
         if self.auto_start and _is_loopback_url(self.base_url):
             await aensure_ollama_running(self.base_url)
+        self.last_auto_start_ms = round((time.perf_counter() - t0) * 1000.0, 2)
 
     async def unload_model(self, model_name: Optional[str] = None) -> bool:
         """Explicitly unloads a resident Ollama model from VRAM (keep_alive=0)."""
