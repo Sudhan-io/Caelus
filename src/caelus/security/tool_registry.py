@@ -123,7 +123,7 @@ class ToolRegistry:
         self.register(ToolCapability(
             name="search_obsidian_vault",
             tier=PermissionTier.TIER_1_READ_ONLY,
-            description="Searches indexed Obsidian Markdown notes and tags in the configured vault",
+            description="notes and knowledge in the user's Obsidian vault",
             parameters_schema={
                 "type": "object",
                 "required": ["query"],
@@ -153,7 +153,7 @@ class ToolRegistry:
         self.register(ToolCapability(
             name="grep_search",
             tier=PermissionTier.TIER_1_READ_ONLY,
-            description="Searches workspace files using ripgrep with secret exclusion globs",
+            description="text search in workspace code files, NOT for notes or knowledge",
             parameters_schema={
                 "type": "object",
                 "required": ["pattern"],
