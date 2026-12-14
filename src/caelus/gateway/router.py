@@ -131,6 +131,27 @@ class ModelGateway(ModelProvider):
         self.cost_ledger = cost_ledger
         self.last_cloud_fallback_reason: Optional[str] = None
         self.last_phase_timings: Dict[str, float] = {}
+        self.call_log: List[Dict[str, Any]] = []
+
+    def drain_call_log(self) -> List[Dict[str, Any]]:
+        """Returns and clears the recorded per-call provider/model/status entries."""
+        entries = list(self.call_log)
+        self.call_log.clear()
+        return entries
+
+    def _record_call_log(
+        self,
+        provider: str,
+        model: str,
+        status: Any = 200,
+        error: Optional[str] = None,
+    ) -> None:
+        self.call_log.append({
+            "provider": str(provider or "unknown"),
+            "model": str(model or ""),
+            "status": status,
+            "error": str(error) if error else None,
+        })
 
     def reload_cloud_provider(self, cfg: Any = None) -> OpenAICompatibleProvider:
         """Rebuilds the active cloud provider from updated config/keyring."""
@@ -303,10 +324,15 @@ class ModelGateway(ModelProvider):
                 c_pid = str(getattr(cloud_prov, "provider_id", None) or "openrouter")
                 c_model = str(getattr(cloud_prov, "model", None) or "")
                 last_usage = None
-                async for chunk in cloud_prov.stream_chat(safe_messages, tools, temperature, max_tokens):
-                    if chunk.usage:
-                        last_usage = chunk.usage
-                    yield chunk
+                try:
+                    async for chunk in cloud_prov.stream_chat(safe_messages, tools, temperature, max_tokens):
+                        if chunk.usage:
+                            last_usage = chunk.usage
+                        yield chunk
+                    self._record_call_log(c_pid, c_model, status=200)
+                except Exception as exc:
+                    self._record_call_log(c_pid, c_model, status=getattr(exc, "status_code", "error"), error=str(exc))
+                    raise
                 if last_usage:
                     self._record_usage(c_pid, c_model, last_usage)
                 return
@@ -337,10 +363,15 @@ class ModelGateway(ModelProvider):
             if effective_policy == RoutingPolicy.LOCAL_ONLY:
                 l_model = str(local_kwargs.get("model_override") or getattr(self.ollama, "model", "") or "")
                 last_usage = None
-                async for chunk in self.ollama.stream_chat(messages, tools, temperature, max_tokens, **local_kwargs):
-                    if chunk.usage:
-                        last_usage = chunk.usage
-                    yield chunk
+                try:
+                    async for chunk in self.ollama.stream_chat(messages, tools, temperature, max_tokens, **local_kwargs):
+                        if chunk.usage:
+                            last_usage = chunk.usage
+                        yield chunk
+                    self._record_call_log("ollama", l_model, status=200)
+                except Exception as exc:
+                    self._record_call_log("ollama", l_model, status=getattr(exc, "status_code", "error"), error=str(exc))
+                    raise
                 if last_usage:
                     self._record_usage("ollama", l_model, last_usage)
                 return
@@ -362,12 +393,22 @@ class ModelGateway(ModelProvider):
                         c_pid = str(getattr(cloud_prov, "provider_id", None) or "openrouter")
                         c_model = str(getattr(cloud_prov, "model", None) or "")
                         last_usage = None
-                        async for chunk in cloud_prov.stream_chat(safe_messages, tools, temperature, max_tokens):
-                            if chunk.text_delta or chunk.tool_call_delta or chunk.usage:
-                                cloud_yielded = True
-                            if chunk.usage:
-                                last_usage = chunk.usage
-                            yield chunk
+                        try:
+                            async for chunk in cloud_prov.stream_chat(safe_messages, tools, temperature, max_tokens):
+                                if chunk.text_delta or chunk.tool_call_delta or chunk.usage:
+                                    cloud_yielded = True
+                                if chunk.usage:
+                                    last_usage = chunk.usage
+                                yield chunk
+                            self._record_call_log(c_pid, c_model, status=200)
+                        except Exception as cloud_inner_exc:
+                            self._record_call_log(
+                                c_pid,
+                                c_model,
+                                status=getattr(cloud_inner_exc, "status_code", "error"),
+                                error=str(cloud_inner_exc),
+                            )
+                            raise
                         if last_usage:
                             self._record_usage(c_pid, c_model, last_usage)
                         self.last_cloud_fallback_reason = None
@@ -389,9 +430,11 @@ class ModelGateway(ModelProvider):
                     if chunk.usage:
                         last_usage = chunk.usage
                     yield chunk
+                self._record_call_log("ollama", l_model, status=200)
                 if last_usage:
                     self._record_usage("ollama", l_model, last_usage)
             except (ProviderUnavailableError, ContextWindowExceededError, CaelusError, Exception) as exc:
+                self._record_call_log("ollama", l_model, status=getattr(exc, "status_code", "error"), error=str(exc))
                 if has_images and not allow_cloud_vision:
                     raise CaelusError(
                         f"Local vision inference failed ({exc}) and cloud vision fallback is blocked without explicit allow_cloud_vision consent."

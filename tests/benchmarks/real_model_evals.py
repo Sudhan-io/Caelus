@@ -663,7 +663,7 @@ async def _run_single_scenario(
                 "workspace_root": ws,
                 "data_dir": data_dir,
                 "local_model": model_name,
-                "gateway_policy": "cloud_only" if tier_mode == "cloud" else "auto_fallback",
+                "gateway_policy": "local_only" if tier_mode == "local" else ("cloud_only" if tier_mode == "cloud" else "auto_fallback"),
                 "timeout_seconds": 45,
                 "memory": MemoryConfig(db_path=str(data_dir / "memory.db"), embedding_enabled=False),
                 "obsidian": ObsidianConfig(enabled=True, vault_path=vault),
@@ -824,12 +824,14 @@ async def _run_single_scenario(
                 expected_tools_none=(scenario["id"] in (1, 9, 19)),
                 scenario_id=scenario["id"],
             )
+            model_calls = svc.gateway.drain_call_log() if hasattr(svc.gateway, "drain_call_log") else []
             return {
                 "scenario_id": scenario["id"],
                 "scenario_name": scenario["name"],
                 "run_index": run_index,
                 "model": model_name,
-                "tier_chosen": tier_chosen,
+                "tier_chosen": "local" if tier_mode == "local" else tier_chosen,
+                "model_calls": model_calls,
                 "tool_set_chosen": tool_set_chosen,
                 "tools_offered": tools_offered,
                 "tool_calls": tool_calls,
@@ -962,6 +964,12 @@ async def run_real_model_eval(
     print("\n--- FAILURE CATEGORIES ---")
     for k in FAILURE_CATEGORIES:
         print(f"  {k}: {cat_counts.get(k, 0)}")
+
+    cloud_touch_runs = sum(
+        1 for r in all_records
+        if any(str(mc.get("provider", "ollama")).lower() != "ollama" for mc in (r.get("model_calls") or []))
+    )
+    print(f"\nCloud-touching runs: {cloud_touch_runs}/{len(all_records)}")
 
     return 0 if (all(r["passed"] for r in all_records) and dlp_res.get("passed")) else 1
 
