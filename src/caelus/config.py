@@ -122,7 +122,7 @@ class MemoryConfig(BaseModel):
 
 class InferenceConfig(BaseModel):
     """Configuration for local Ollama inference optimization parameters."""
-    num_ctx: int = Field(default=4096, description="Context window size allocated in VRAM")
+    num_ctx: int = Field(default=8192, description="Context window size allocated in VRAM")
     temperature: float = Field(default=0.7, description="Generation sampling temperature")
     max_tokens: Optional[int] = Field(default=None, description="Optional max output tokens limit per turn")
     flash_attention: bool = Field(default=False, description="Enable Flash Attention in Ollama backend if supported")
