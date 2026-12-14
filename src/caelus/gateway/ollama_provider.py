@@ -310,9 +310,10 @@ class OllamaProvider(ModelProvider):
         client = self._get_client()
         try:
             ka = _normalize_keep_alive(getattr(self.inference_config, "keep_alive", "15m"))
+            nctx = int(getattr(self.inference_config, "num_ctx", 4096) or 4096)
             resp = await client.post(
                 f"{self.base_url}/api/generate",
-                json={"model": target, "prompt": "", "keep_alive": ka},
+                json={"model": target, "prompt": "", "keep_alive": ka, "options": {"num_ctx": nctx}},
                 timeout=30.0,
             )
             return resp.status_code == 200
