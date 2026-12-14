@@ -319,9 +319,9 @@ async def test_golden_18_live_ollama_greeting_under_10s(tmp_path: Path) -> None:
             if hasattr(ev, "final_text") and ev.final_text:
                 final_text = ev.final_text
         elapsed = _time.perf_counter() - t0
-        print(f"test_golden_18 greeting elapsed: {elapsed:.3f}s")
+        print(f"test_golden_18 greeting elapsed: {elapsed:.3f}s phases={getattr(svc, 'last_turn_phase_timings', {})}")
         assert bool(final_text.strip())
-        assert elapsed < 3.0, f"Greeting took {elapsed:.3f}s (>= 3.0s)"
+        assert elapsed < 3.0, f"Greeting took {elapsed:.3f}s (>= 3.0s), phases={getattr(svc, 'last_turn_phase_timings', {})}"
     finally:
         await svc.stop()
 

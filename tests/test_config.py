@@ -92,7 +92,7 @@ def test_memory_and_inference_config_defaults():
     assert cfg.inference.flash_attention is False
     assert cfg.inference.cache_type_k == "f16"
     assert cfg.inference.cache_type_v == "f16"
-    assert cfg.inference.keep_alive == "5m"
+    assert cfg.inference.keep_alive == "15m"
     assert cfg.inference.prompt_lookup_decoding is False
 
     # MemoryRecord check

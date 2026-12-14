@@ -34,12 +34,13 @@ def test_model_loading_event_emitted_when_model_unloaded(tmp_path):
     async def _fake_run_turn(*args, **kwargs):
         yield TurnCompleted(final_text="Hi there", tool_calls_executed=0, turn_counter=1)
 
-    svc.orchestrator = type("FakeOrch", (), {"run_turn": staticmethod(_fake_run_turn)})()
-
     async def _run():
         await svc.start()
         try:
+            await svc.wait_for_warmup(timeout=20.0)
+            svc.orchestrator = type("FakeOrch", (), {"run_turn": staticmethod(_fake_run_turn)})()
             with patch("caelus.gateway.resource_governor.get_ollama_running_models", return_value=[]):
+                svc.gateway.resource_governor._snapshot_cache.clear()
                 events = []
                 async for ev in svc.dispatch_turn(prompt="hi", session_id="s-cold", role_id="companion"):
                     events.append(ev)

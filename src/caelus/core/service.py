@@ -1889,12 +1889,17 @@ class CaelusCoreService:
                 if turn_policy != RoutingPolicy.CLOUD_ONLY and getattr(self.gateway, "ollama", None) is not None:
                     try:
                         from caelus.gateway.ollama_provider import OllamaProvider
-                        from caelus.gateway.resource_governor import get_ollama_running_models
                         if isinstance(self.gateway.ollama, OllamaProvider):
                             ol_url = getattr(self.gateway.ollama, "base_url", None)
                             active_local = str(effective_local_model or getattr(self.gateway.ollama, "model", "") or "")
+                            gov = getattr(self.gateway, "resource_governor", None)
                             if ol_url and active_local:
-                                running_models = await asyncio.to_thread(get_ollama_running_models, ol_url)
+                                if gov is not None and hasattr(gov, "aget_snapshot"):
+                                    snap = await gov.aget_snapshot(ollama_url=ol_url)
+                                    running_models = snap.running_ollama_models
+                                else:
+                                    from caelus.gateway.resource_governor import get_ollama_running_models
+                                    running_models = await asyncio.to_thread(get_ollama_running_models, ol_url)
                                 loaded_names = {str(rm.get("name") or "").strip().lower() for rm in running_models}
                                 if active_local.lower() not in loaded_names:
                                     from caelus.agent.orchestrator import ModelLoading
