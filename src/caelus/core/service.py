@@ -334,6 +334,8 @@ class CaelusCoreService:
         self._maintenance_lock = asyncio.Lock()
         self._restoring: bool = False
         self._active_turns: int = 0
+        self._warmup_state: Dict[str, str] = {"embeddings": "idle", "obsidian": "idle"}
+        self._warmup_task: Optional[asyncio.Task[None]] = None
         self.quarantine_mode: bool = False
         self.quarantine_reason: str = ""
         comp_cfg = getattr(self.cfg, "companion", None)
@@ -1037,7 +1039,7 @@ class CaelusCoreService:
                         await self.memory_store.reconcile_tombstones()
 
                 if getattr(self.cfg, "memory", None):
-                    self.embedding_engine = EmbeddingEngine(self.cfg.memory)
+                    self.embedding_engine = EmbeddingEngine(self.cfg.memory, defer_init=True)
                     if self.memory_store:
                         self.retriever = HybridRetriever(
                             store=self.memory_store,
@@ -1053,7 +1055,7 @@ class CaelusCoreService:
             self.quarantine_mode = True
             self.quarantine_reason = f"MemoryInitError: {mem_err}"
 
-        # 3b. Initialize Obsidian Vault, live watchdog coordinator, VaultAuditor & GraphRAGEngine
+        # 3b. Prepare Obsidian Vault & VaultAuditor (heavy initial sync runs asynchronously after pipe bind)
         try:
             obs_cfg = getattr(self.cfg, "obsidian", None)
             if obs_cfg is not None and obs_cfg.enabled and obs_cfg.resolved_vault_path is not None:
@@ -1065,7 +1067,6 @@ class CaelusCoreService:
                     self.obsidian_vault = vault
                     self.vault_auditor = VaultAuditor(vault=vault, store=self.memory_store)
                     if self.memory_store is not None and not self.quarantine_mode:
-                        await vault.sync_vault_to_store(self.memory_store)
                         self.obsidian_sync = ObsidianSyncCoordinator(
                             vault=vault,
                             store=self.memory_store,
@@ -1077,7 +1078,6 @@ class CaelusCoreService:
                             ),
                             is_quarantined_fn=lambda: self.quarantine_mode,
                         )
-                        self.obsidian_sync.start()
         except Exception as obs_err:
             logger.warning("Obsidian vault initialization failed: %s", obs_err)
 
@@ -1242,7 +1242,38 @@ class CaelusCoreService:
             self.proactive_engine.start()
 
         self._running = True
+        if not self.quarantine_mode:
+            self._warmup_task = asyncio.create_task(self._run_background_warmup())
+        else:
+            self._warmup_state = {"embeddings": "disabled", "obsidian": "disabled"}
         logger.info("CaelusCoreService started successfully (User SID: %s)", self.user_sid)
+
+    async def _run_background_warmup(self) -> None:
+        """Warms up EmbeddingEngine and Obsidian vault sync in the background after IPC bind."""
+        try:
+            if self.embedding_engine is not None and getattr(self.cfg.memory, "embedding_enabled", False):
+                self._warmup_state["embeddings"] = "warming"
+                ok = await self.embedding_engine.warmup()
+                self._warmup_state["embeddings"] = "ready" if ok else "fallback_fts5"
+            else:
+                self._warmup_state["embeddings"] = "disabled"
+
+            if self.obsidian_vault is not None and self.memory_store is not None and not self.quarantine_mode:
+                self._warmup_state["obsidian"] = "warming"
+                await self.obsidian_vault.sync_vault_to_store(self.memory_store)
+                if self.obsidian_sync is not None and self._running:
+                    self.obsidian_sync.start()
+                self._warmup_state["obsidian"] = "ready"
+            else:
+                self._warmup_state["obsidian"] = "disabled"
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning("Background warmup warning: %s", exc)
+            if self._warmup_state.get("embeddings") == "warming":
+                self._warmup_state["embeddings"] = "fallback_fts5"
+            if self._warmup_state.get("obsidian") == "warming":
+                self._warmup_state["obsidian"] = "degraded"
 
     async def stop(self) -> None:
         """Gracefully shuts down memory stores, audit ledgers, and releases mutex."""
@@ -1250,6 +1281,13 @@ class CaelusCoreService:
             return
 
         self._running = False
+        if self._warmup_task is not None and not self._warmup_task.done():
+            self._warmup_task.cancel()
+            try:
+                await self._warmup_task
+            except asyncio.CancelledError:
+                pass
+        self._warmup_task = None
 
         if self.obsidian_sync is not None:
             try:
@@ -1871,6 +1909,15 @@ class CaelusCoreService:
         """Runs read-only Obsidian vault structural audit (broken links, orphans, duplicates, stale)."""
         if self.quarantine_mode:
             raise RuntimeError("Obsidian vault audit is disabled while Core Quarantine Mode is active.")
+        if self._warmup_state.get("obsidian") == "warming":
+            return {
+                "status": "warming_up",
+                "total_notes": 0,
+                "broken_links": [],
+                "orphan_notes": [],
+                "duplicate_titles": {},
+                "stale_notes": [],
+            }
         if self.vault_auditor is None:
             return {"total_notes": 0, "broken_links": [], "orphan_notes": [], "duplicate_titles": {}, "stale_notes": []}
         report = await self.vault_auditor.audit()
@@ -1912,6 +1959,7 @@ class CaelusCoreService:
             "active_role": self.active_role_id,
             "subagent_runs_count": len(self.list_subagent_runs(limit=100)) if self._running else 0,
             "kg_stats": kg_stats,
+            "warmup": dict(self._warmup_state),
             "version": "1.0.0",
         }
 
@@ -2830,7 +2878,10 @@ class CaelusCoreService:
             if isinstance(e, dict)
         ]
         summary = getattr(res, "formatted_context", None) or ""
+        warming = self._warmup_state.get("obsidian") == "warming" or self._warmup_state.get("embeddings") == "warming"
         return {
+            "status": "warming_up" if warming else "ready",
+            "warming_up": warming,
             "query": query,
             "entities": entities,
             "edges": edges,

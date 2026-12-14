@@ -407,3 +407,35 @@ def test_egress_dlp_redacts_multiline_obsidian_note_completely() -> None:
     assert "Secret continuation line 2" not in out
     assert "Secret continuation line 3" not in out
     assert "Public non-vault summary" in out
+
+
+@pytest.mark.asyncio
+async def test_fast_daemon_boot_background_warmup_and_fts5_fallback(tmp_path: Path) -> None:
+    data_dir = tmp_path / "data"
+    vault_dir = tmp_path / "vault"
+    vault_dir.mkdir(parents=True, exist_ok=True)
+    (vault_dir / "note.md").write_text("# Test Note\nFast boot FTS5 fallback check.", encoding="utf-8")
+
+    cfg = CaelusConfig(
+        workspace_root=tmp_path,
+        data_dir=data_dir,
+        memory=MemoryConfig(db_path=str(data_dir / "memory.db"), embedding_enabled=False),
+        obsidian=ObsidianConfig(enabled=True, vault_path=vault_dir),
+    )
+    svc = CaelusCoreService(cfg, user_sid="test-sid-fast-boot", enforce_mutex=False)
+    await svc.start()
+    try:
+        # Simulate warming state before background warmup finishes
+        svc._warmup_state["obsidian"] = "warming"
+        audit_res = await svc.audit_obsidian_vault()
+        assert audit_res.get("status") == "warming_up"
+        kg_res = await svc.query_knowledge_graph("Test Note")
+        assert kg_res.get("status") == "warming_up"
+        assert kg_res.get("warming_up") is True
+        assert "warmup" in svc.health_check()
+        # HybridRetriever works in FTS5-only mode while embeddings are unavailable
+        assert svc.retriever is not None
+        hits = await svc.retriever.retrieve("Test Note")
+        assert isinstance(hits, list)
+    finally:
+        await svc.stop()

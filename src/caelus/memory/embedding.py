@@ -71,17 +71,39 @@ class FastEmbedBackend:
 class EmbeddingEngine:
     """Manages text embedding generation with fallback when dependencies are missing."""
 
-    def __init__(self, config: MemoryConfig, backend: Optional[Any] = None) -> None:
+    def __init__(self, config: MemoryConfig, backend: Optional[Any] = None, *, defer_init: bool = False) -> None:
         self.config = config
         self._backend = backend
+        self._warming: bool = False
 
-        if self._backend is None and self.config.embedding_enabled:
-            try:
-                self._backend = FastEmbedBackend(self.config.embedding_model)
-                logger.info(f"Initialized FastEmbed backend with {self.config.embedding_model}")
-            except Exception as e:
-                logger.debug(f"FastEmbed backend unavailable: {e}. Falling back to lexical-only memory.")
-                self._backend = None
+        if self._backend is None and self.config.embedding_enabled and not defer_init:
+            self._init_backend_sync()
+
+    def _init_backend_sync(self) -> bool:
+        if self._backend is not None:
+            return True
+        if not self.config.embedding_enabled:
+            return False
+        try:
+            self._backend = FastEmbedBackend(self.config.embedding_model)
+            logger.info(f"Initialized FastEmbed backend with {self.config.embedding_model}")
+            return True
+        except Exception as e:
+            logger.debug(f"FastEmbed backend unavailable: {e}. Falling back to lexical-only memory.")
+            self._backend = None
+            return False
+
+    async def warmup(self) -> bool:
+        """Initializes the FastEmbed ONNX backend off the event loop."""
+        if self._backend is not None:
+            return True
+        if not self.config.embedding_enabled:
+            return False
+        self._warming = True
+        try:
+            return await asyncio.to_thread(self._init_backend_sync)
+        finally:
+            self._warming = False
 
     def is_available(self) -> bool:
         """Returns True if embedding backend is active and enabled."""
