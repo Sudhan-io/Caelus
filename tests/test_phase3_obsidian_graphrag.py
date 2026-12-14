@@ -162,6 +162,7 @@ async def test_core_service_wires_watcher_auditor_and_quarantine(tmp_path: Path)
     )
     svc = CaelusCoreService(cfg=cfg, user_sid="S-1-5-21-test-p3-001", enforce_mutex=False)
     await svc.start()
+    await svc.wait_for_warmup(timeout=10.0)
     try:
         audit = await svc.audit_obsidian_vault()
         assert audit["total_notes"] == 1

@@ -312,6 +312,8 @@ class CaelusCoreService:
         self.graph_rag: Optional[Any] = None
 
         self.orchestrator: Optional[AgentOrchestrator] = None
+        self.critique_gate: Optional[Any] = None
+        self.tombstone_ledger: Optional[Any] = None
         self.consolidator: Optional[AutoDreamConsolidator] = None
         self.memory_extractor: Optional[Any] = None
         self.procedural_store: Optional[Any] = None
@@ -335,6 +337,8 @@ class CaelusCoreService:
         self._restoring: bool = False
         self._active_turns: int = 0
         self._warmup_state: Dict[str, str] = {"embeddings": "idle", "obsidian": "idle"}
+        self._warmup_errors: Dict[str, str] = {}
+        self._warmup_done: Optional[asyncio.Event] = None
         self._warmup_task: Optional[asyncio.Task[None]] = None
         self.quarantine_mode: bool = False
         self.quarantine_reason: str = ""
@@ -1242,38 +1246,65 @@ class CaelusCoreService:
             self.proactive_engine.start()
 
         self._running = True
+        self._warmup_errors.clear()
+        self._warmup_done = asyncio.Event()
         if not self.quarantine_mode:
             self._warmup_task = asyncio.create_task(self._run_background_warmup())
         else:
             self._warmup_state = {"embeddings": "disabled", "obsidian": "disabled"}
+            self._warmup_done.set()
         logger.info("CaelusCoreService started successfully (User SID: %s)", self.user_sid)
+
+    async def wait_for_warmup(self, timeout: Optional[float] = 15.0) -> Dict[str, str]:
+        """Waits for background embedding and Obsidian warmup to complete."""
+        evt = self._warmup_done
+        if evt is not None and not evt.is_set():
+            if timeout is None:
+                await evt.wait()
+            else:
+                await asyncio.wait_for(evt.wait(), timeout=timeout)
+        return dict(self._warmup_state)
 
     async def _run_background_warmup(self) -> None:
         """Warms up EmbeddingEngine and Obsidian vault sync in the background after IPC bind."""
         try:
             if self.embedding_engine is not None and getattr(self.cfg.memory, "embedding_enabled", False):
                 self._warmup_state["embeddings"] = "warming"
-                ok = await self.embedding_engine.warmup()
-                self._warmup_state["embeddings"] = "ready" if ok else "fallback_fts5"
+                try:
+                    ok = await self.embedding_engine.warmup()
+                    self._warmup_state["embeddings"] = "ready" if ok else "fallback_fts5"
+                except Exception as emb_exc:
+                    logger.warning("Embedding warmup failed: %s", emb_exc, exc_info=True)
+                    self._warmup_errors["embeddings"] = str(emb_exc)
+                    self._warmup_state["embeddings"] = "fallback_fts5"
             else:
                 self._warmup_state["embeddings"] = "disabled"
 
             if self.obsidian_vault is not None and self.memory_store is not None and not self.quarantine_mode:
                 self._warmup_state["obsidian"] = "warming"
-                await self.obsidian_vault.sync_vault_to_store(self.memory_store)
-                if self.obsidian_sync is not None and self._running:
-                    self.obsidian_sync.start()
-                self._warmup_state["obsidian"] = "ready"
+                try:
+                    await self.obsidian_vault.sync_vault_to_store(self.memory_store)
+                    if self.obsidian_sync is not None and self._running:
+                        self.obsidian_sync.start()
+                    self._warmup_state["obsidian"] = "ready"
+                except Exception as obs_exc:
+                    logger.warning("Obsidian warmup failed: %s", obs_exc, exc_info=True)
+                    self._warmup_errors["obsidian"] = str(obs_exc)
+                    self._warmup_state["obsidian"] = "degraded"
             else:
                 self._warmup_state["obsidian"] = "disabled"
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            logger.warning("Background warmup warning: %s", exc)
+            logger.warning("Background warmup warning: %s", exc, exc_info=True)
+            self._warmup_errors["warmup"] = str(exc)
             if self._warmup_state.get("embeddings") == "warming":
                 self._warmup_state["embeddings"] = "fallback_fts5"
             if self._warmup_state.get("obsidian") == "warming":
                 self._warmup_state["obsidian"] = "degraded"
+        finally:
+            if self._warmup_done is not None:
+                self._warmup_done.set()
 
     async def stop(self) -> None:
         """Gracefully shuts down memory stores, audit ledgers, and releases mutex."""
@@ -1282,10 +1313,18 @@ class CaelusCoreService:
 
         self._running = False
         if self._warmup_task is not None and not self._warmup_task.done():
-            self._warmup_task.cancel()
             try:
-                await self._warmup_task
-            except asyncio.CancelledError:
+                cur_loop = asyncio.get_running_loop()
+                task_loop = self._warmup_task.get_loop()
+                if task_loop is cur_loop:
+                    self._warmup_task.cancel()
+                    try:
+                        await self._warmup_task
+                    except asyncio.CancelledError:
+                        pass
+                elif not task_loop.is_closed():
+                    task_loop.call_soon_threadsafe(self._warmup_task.cancel)
+            except Exception:
                 pass
         self._warmup_task = None
 
@@ -1954,16 +1993,18 @@ class CaelusCoreService:
 
     def health_check(self) -> Dict[str, Any]:
         """Returns structured health diagnostics for the running service daemon."""
-        kg_stats = {"nodes": 0, "edges": 0}
+        kg_stats: Dict[str, Any] = {"nodes": 0, "edges": 0}
         if (
             self.memory_store is not None
             and not getattr(self.memory_store, "_closed", False)
             and hasattr(self.memory_store, "get_kg_stats_sync")
         ):
             try:
-                kg_stats = self.memory_store.get_kg_stats_sync()
+                kg_stats = dict(self.memory_store.get_kg_stats_sync())
             except Exception:
                 kg_stats = {"nodes": 0, "edges": 0}
+        if self._warmup_state.get("obsidian") == "warming" or self._warmup_state.get("embeddings") == "warming":
+            kg_stats["warming_up"] = True
         return {
             "status": "running" if self._running else "stopped",
             "safe_mode": self.safe_mode,
@@ -1989,6 +2030,7 @@ class CaelusCoreService:
             "subagent_runs_count": len(self.list_subagent_runs(limit=100)) if self._running else 0,
             "kg_stats": kg_stats,
             "warmup": dict(self._warmup_state),
+            "warmup_errors": dict(self._warmup_errors),
             "version": "1.0.0",
         }
 
