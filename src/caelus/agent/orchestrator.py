@@ -816,14 +816,12 @@ class AgentOrchestrator:
                         unfinished_nudge_sent = True
                         if not reply_text:
                             empty_asst = ChatMessage(role=Role.ASSISTANT, content="(no output)")
-                            history.append(empty_asst)
-                            working_history.append(empty_asst.model_copy(deep=True))
+                            working_history.append(empty_asst)
                         nudge_msg = ChatMessage(
                             role=Role.USER,
                             content="Continue: call the tool or give the final answer.",
                         )
-                        history.append(nudge_msg)
-                        working_history.append(nudge_msg.model_copy(deep=True))
+                        working_history.append(nudge_msg)
                         continue
 
                     if (
