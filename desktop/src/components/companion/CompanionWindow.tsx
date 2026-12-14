@@ -171,11 +171,25 @@ export const CompanionWindow: React.FC = () => {
             markActivity();
             setCompanionState((prev) => (prev === "LISTENING" ? "IDLE" : prev));
           });
-          await reg<{ state?: string }>("caelus://voice-state", (event) => {
-            const vs = event.payload?.state;
-            if (vs === "listening") setCompanionState("LISTENING");
-            else if (vs === "speaking") setCompanionState("AUDIO_SPEAKING");
-            else if (vs === "idle") setCompanionState((prev) => (prev === "LISTENING" || prev === "AUDIO_SPEAKING" ? "IDLE" : prev));
+          await reg<{ state?: string; level?: number; transcript?: string; error?: string; stage?: string }>("caelus://voice-state", (event) => {
+            const p = event.payload || {};
+            const vs = p.state;
+            if (vs === "listening") {
+              setCompanionState("LISTENING");
+            } else if (vs === "transcribing") {
+              setCompanionState("THINKING");
+              setSpeechBubbleText("Transcribing speech...");
+            } else if (vs === "thinking") {
+              setCompanionState("THINKING");
+              if (p.transcript) setSpeechBubbleText(`Voice: "${p.transcript}"`);
+            } else if (vs === "speaking") {
+              setCompanionState("AUDIO_SPEAKING");
+            } else if (vs === "error") {
+              setCompanionState("ERROR");
+              setSpeechBubbleText(`Voice error${p.stage ? ` (${p.stage})` : ""}: ${p.error || "failed"}`);
+            } else if (vs === "idle") {
+              setCompanionState((prev) => (prev === "LISTENING" || prev === "AUDIO_SPEAKING" || prev === "THINKING" ? "IDLE" : prev));
+            }
           });
           await reg<{ transcript?: string; text?: string; session_id?: string } | string>(
             "caelus://voice-transcript",

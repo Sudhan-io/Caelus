@@ -126,6 +126,10 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
 }) => {
   const [activeModelName, setActiveModelName] = useState<string>("");
   const [pttActive, setPttActive] = useState(false);
+  const [voiceState, setVoiceState] = useState<"idle" | "listening" | "transcribing" | "thinking" | "speaking" | "error">("idle");
+  const [voiceLevel, setVoiceLevel] = useState(0);
+  const [voiceTranscript, setVoiceTranscript] = useState("");
+  const [voiceError, setVoiceError] = useState("");
   const [screenBusy, setScreenBusy] = useState(false);
   const [screenError, setScreenError] = useState<string>("");
   const [screenContext, setScreenContext] = useState<{
@@ -148,7 +152,8 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
   useEffect(() => {
     if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) return;
     let cancelled = false;
-    let unlisten: (() => void) | undefined;
+    let unlistenTranscript: (() => void) | undefined;
+    let unlistenState: (() => void) | undefined;
     import("@tauri-apps/api/event").then(({ listen }) => {
       listen<{ transcript?: string; text?: string; session_id?: string } | string>(
         "caelus://voice-transcript",
@@ -159,17 +164,52 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
             typeof p === "string" ? p.trim() : String(p?.transcript || p?.text || "").trim();
           if (!transcript) return;
           setPttActive(false);
+          setVoiceTranscript(transcript);
           setInputText((prev) => (prev.trim() ? `${prev.trim()} ${transcript}` : transcript));
           setTimeout(() => textareaRef.current?.focus(), 20);
         }
       ).then((fn) => {
         if (cancelled) fn();
-        else unlisten = fn;
+        else unlistenTranscript = fn;
+      });
+      listen<{ state?: string; level?: number; transcript?: string; error?: string; stage?: string }>(
+        "caelus://voice-state",
+        (ev) => {
+          if (cancelled) return;
+          const p = ev.payload || {};
+          const st = String(p.state || "idle").toLowerCase();
+          if (st === "listening") {
+            setVoiceState("listening");
+            setVoiceError("");
+            if (typeof p.level === "number") setVoiceLevel(Math.max(0, Math.min(1, p.level)));
+          } else if (st === "transcribing") {
+            setVoiceState("transcribing");
+            setPttActive(false);
+          } else if (st === "thinking") {
+            setVoiceState("thinking");
+            if (p.transcript) setVoiceTranscript(p.transcript);
+          } else if (st === "speaking") {
+            setVoiceState("speaking");
+          } else if (st === "error") {
+            setVoiceState("error");
+            setPttActive(false);
+            const msg = p.error || "Voice pipeline error";
+            setVoiceError(p.stage ? `[${p.stage}] ${msg}` : msg);
+          } else {
+            setVoiceState("idle");
+            setVoiceLevel(0);
+            setPttActive(false);
+          }
+        }
+      ).then((fn) => {
+        if (cancelled) fn();
+        else unlistenState = fn;
       });
     });
     return () => {
       cancelled = true;
-      unlisten?.();
+      unlistenTranscript?.();
+      unlistenState?.();
     };
   }, []);
 
@@ -1042,8 +1082,40 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
                 color: pttActive ? "#fda4af" : undefined,
               }}
             >
-              {pttActive ? "Stop Mic" : "Voice"}
+              {pttActive ? "Stop Mic" : voiceState === "transcribing" ? "Transcribing..." : voiceState === "speaking" ? "Speaking..." : "Voice"}
             </button>
+            {(voiceState !== "idle" || voiceError) && (
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: "8px",
+                  fontSize: "11px",
+                  padding: "3px 8px",
+                  borderRadius: "8px",
+                  background: voiceError ? "rgba(244, 63, 94, 0.14)" : "rgba(56, 189, 248, 0.12)",
+                  color: voiceError ? "#fda4af" : "#7dd3fc",
+                  maxWidth: "260px",
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                  whiteSpace: "nowrap",
+                  alignSelf: "center",
+                }}
+                title={voiceError || voiceTranscript || voiceState}
+              >
+                <span style={{ textTransform: "uppercase", fontWeight: 600 }}>{voiceState}</span>
+                {voiceState === "listening" && (
+                  <div style={{ width: "44px", height: "5px", background: "rgba(255,255,255,0.15)", borderRadius: "3px", overflow: "hidden" }}>
+                    <div style={{ width: `${Math.round(voiceLevel * 100)}%`, height: "100%", background: "#38bdf8", transition: "width 60ms linear" }} />
+                  </div>
+                )}
+                {voiceError ? (
+                  <span>{voiceError}</span>
+                ) : voiceTranscript && (voiceState === "thinking" || voiceState === "speaking") ? (
+                  <span style={{ opacity: 0.85 }}>&ldquo;{voiceTranscript}&rdquo;</span>
+                ) : null}
+              </div>
+            )}
             <textarea
               ref={textareaRef}
               placeholder={`Message ${activeMeta.label}...`}

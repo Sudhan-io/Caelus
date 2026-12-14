@@ -53,6 +53,7 @@ class PushToTalkCapture(AudioCapture):
         pre_buffer_ms: int = 200,
         auto_start_stream: bool = False,
         vad: Optional[VoiceActivityDetector] = None,
+        on_level: Optional[Any] = None,
     ):
         self.sample_rate = sample_rate
         self.block_size = block_size
@@ -64,6 +65,8 @@ class PushToTalkCapture(AudioCapture):
         self._chunks: List[bytes] = []
         self._lock = threading.RLock()
         self.vad = vad
+        self.on_level = on_level
+        self._level_tick = 0
         self._chunk_queue: Optional[asyncio.Queue] = None
         self._loop: Optional[asyncio.AbstractEventLoop] = None
 
@@ -113,6 +116,18 @@ class PushToTalkCapture(AudioCapture):
         with self._lock:
             if self._recording:
                 self._chunks.append(data_bytes)
+                self._level_tick += 1
+                if self.on_level is not None and (self._level_tick % 3 == 0):
+                    try:
+                        if np is not None:
+                            arr = np.frombuffer(data_bytes, dtype=np.int16)
+                            rms = float(np.sqrt(np.mean(arr.astype(np.float32) ** 2))) if arr.size else 0.0
+                        else:
+                            rms = 0.0
+                        norm_lvl = min(1.0, rms / 4000.0)
+                        self.on_level(norm_lvl)
+                    except Exception:
+                        pass
                 if self._chunk_queue is not None and self._loop is not None:
                     try:
                         if not self._loop.is_closed():

@@ -2722,16 +2722,45 @@ class CaelusCoreService:
         return await run_voice_doctor(cfg=self.cfg, record_seconds=record_seconds)
 
     async def _run_ptt_capture(self, session_id: str) -> None:
-        """Background PTT capture: listens, transcribes, routes stop/command/chat turn, and speaks reply."""
+        """Background PTT capture: listens (with level meter), transcribes, thinks, and speaks reply."""
         from caelus.speech.voice_commands import VoiceCommandRouter, VoiceStopGuard
 
         vp = self._ensure_voice_pipeline()
+        stage = "listening"
+        had_error = False
         try:
-            transcript = await vp.listen_and_transcribe(timeout_sec=10.0)
+            if hasattr(vp, "capture") and vp.capture is not None:
+                vp.capture.on_level = lambda lvl: self._emit_event(
+                    "voice_state", {"state": "listening", "level": round(float(lvl), 3), "session_id": session_id}
+                )
+            self._emit_event("voice_state", {"state": "listening", "level": 0.0, "session_id": session_id})
+
+            # Listen until VAD/PTT stop, then emit transcribing right before STT
+            if hasattr(vp, "capture") and hasattr(vp, "stt") and hasattr(vp.capture, "start_recording"):
+                vp.capture.start_recording()
+                t_wait0 = time.monotonic()
+                while self._ptt_active and (time.monotonic() - t_wait0) < 10.0:
+                    await asyncio.sleep(0.08)
+                pcm_bytes = vp.capture.stop_recording()
+                stage = "transcribing"
+                self._emit_event("voice_state", {"state": "transcribing", "session_id": session_id})
+                transcript = await vp.stt.transcribe(pcm_bytes, sample_rate=getattr(vp.capture, "sample_rate", 16000))
+            else:
+                stage = "transcribing"
+                self._emit_event("voice_state", {"state": "transcribing", "session_id": session_id})
+                transcript = await vp.listen_and_transcribe(timeout_sec=10.0)
+
             clean = (transcript or "").strip()
             if not clean:
+                had_error = True
+                err_msg = "No speech detected in microphone recording."
+                logger.warning("Voice PTT (%s): %s", stage, err_msg)
+                self._emit_event("voice_state", {"state": "error", "stage": "stt", "error": err_msg, "session_id": session_id})
                 return
+
             self._emit_event("voice_transcript", {"transcript": clean, "session_id": session_id})
+            stage = "thinking"
+            self._emit_event("voice_state", {"state": "thinking", "transcript": clean, "session_id": session_id})
 
             if VoiceStopGuard.is_stop_phrase(clean):
                 VoiceStopGuard.trigger_abort(self.user_sid, vp)
@@ -2747,6 +2776,8 @@ class CaelusCoreService:
                 )
                 if routed is not None:
                     spoken_ack = f"Executed {routed['tool_name']}."
+                    stage = "speaking"
+                    self._emit_event("voice_state", {"state": "speaking", "session_id": session_id})
                     if hasattr(vp, "speak"):
                         await vp.speak(spoken_ack)
                     return
@@ -2760,14 +2791,22 @@ class CaelusCoreService:
                     reply_parts = [str(evt.final_text)]
             reply_text = "".join(reply_parts).strip()
             if reply_text and hasattr(vp, "speak"):
+                stage = "speaking"
+                self._emit_event("voice_state", {"state": "speaking", "session_id": session_id})
                 await vp.speak(reply_text[:600])
         except asyncio.CancelledError:
             pass
         except Exception as exc:
-            logger.debug("PTT capture error: %s", exc)
+            had_error = True
+            logger.error("PTT voice error at stage '%s': %s", stage, exc, exc_info=True)
+            self._emit_event(
+                "voice_state",
+                {"state": "error", "stage": stage, "error": str(exc), "session_id": session_id},
+            )
         finally:
             self._ptt_active = False
-            self._emit_event("voice_state", {"state": "idle", "session_id": session_id})
+            if not had_error:
+                self._emit_event("voice_state", {"state": "idle", "session_id": session_id})
 
     async def capture_screen_context(self, monitor_index: int = 0) -> Dict[str, Any]:
         """Captures non-CAELUS screen context (UIA + OCR + SoM PNG data URL) for 'Look at My Screen'."""
