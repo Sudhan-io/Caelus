@@ -1256,13 +1256,21 @@ class CaelusCoreService:
         logger.info("CaelusCoreService started successfully (User SID: %s)", self.user_sid)
 
     async def wait_for_warmup(self, timeout: Optional[float] = 15.0) -> Dict[str, str]:
-        """Waits for background embedding and Obsidian warmup to complete."""
+        """Waits for background embedding, Obsidian, and model warmup to complete."""
+        t_start = time.monotonic()
         evt = self._warmup_done
         if evt is not None and not evt.is_set():
             if timeout is None:
                 await evt.wait()
             else:
                 await asyncio.wait_for(evt.wait(), timeout=timeout)
+        mw_task = getattr(self, "_model_warmup_task", None)
+        if mw_task is not None and not mw_task.done():
+            if timeout is None:
+                await mw_task
+            else:
+                remaining = max(0.1, float(timeout) - (time.monotonic() - t_start))
+                await asyncio.wait_for(mw_task, timeout=remaining)
         return dict(self._warmup_state)
 
     async def _run_background_warmup(self) -> None:

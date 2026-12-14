@@ -350,7 +350,7 @@ class OllamaProvider(ModelProvider):
         self.last_auto_start_ms = round((time.perf_counter() - t0) * 1000.0, 2)
 
     async def warmup_model(self, model_name: Optional[str] = None) -> bool:
-        """Pre-loads the configured model into VRAM with keep_alive=15m."""
+        """Pre-loads the configured model into VRAM using the same /api/chat options as live turns."""
         target = (model_name or self.model or "").strip()
         if not target:
             return False
@@ -358,10 +358,20 @@ class OllamaProvider(ModelProvider):
         client = self._get_client()
         try:
             ka = _normalize_keep_alive(getattr(self.inference_config, "keep_alive", "15m"))
-            nctx = int(getattr(self.inference_config, "num_ctx", 4096) or 4096)
+            payload: dict = {
+                "model": target,
+                "messages": [],
+                "stream": False,
+                "keep_alive": ka,
+                "options": self._build_options(0.7),
+            }
+            lower_m = target.lower()
+            if any(tag in lower_m for tag in ("qwen3", "deepseek-r1", "gpt-oss", "qwq")):
+                payload["reasoning_effort"] = "none"
+                payload["think"] = False
             resp = await client.post(
-                f"{self.base_url}/api/generate",
-                json={"model": target, "prompt": "", "keep_alive": ka, "options": {"num_ctx": nctx}},
+                f"{self.base_url}/api/chat",
+                json=payload,
                 timeout=30.0,
             )
             return resp.status_code == 200
