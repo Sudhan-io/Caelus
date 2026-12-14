@@ -15,6 +15,7 @@ def main() -> int:
         root / "tests" / "benchmarks" / "test_model_acceptance_evals.py",
         root / "tests" / "benchmarks" / "test_live_agent_evals.py",
         root / "tests" / "benchmarks" / "test_hardware_envelope.py",
+        root / "tests" / "benchmarks" / "test_golden_evals.py",
     ]
     t0 = time.perf_counter()
     proc = subprocess.run(
