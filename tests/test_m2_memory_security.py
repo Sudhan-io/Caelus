@@ -626,7 +626,7 @@ async def test_cli_non_interactive_prompt_tool_execution_via_firewall(monkeypatc
                 tool_call_delta=ToolCall(
                     id="call_read_01",
                     name="read_file",
-                    arguments=f'{{"path": "{str(test_file).replace("\\\\", "/")}"}}',
+                    arguments=f'{{"path": "{test_file.as_posix()}"}}',
                 )
             )
         else:

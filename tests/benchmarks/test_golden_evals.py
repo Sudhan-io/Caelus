@@ -313,6 +313,9 @@ async def test_golden_18_live_ollama_greeting_under_10s(tmp_path: Path) -> None:
     await svc.start()
     try:
         await svc.wait_for_warmup(timeout=35.0)
+        mw_task = getattr(svc, "_model_warmup_task", None)
+        if mw_task is not None and not mw_task.done():
+            await asyncio.wait_for(mw_task, timeout=35.0)
         t0 = _time.perf_counter()
         final_text = ""
         async for ev in svc.dispatch_turn(prompt="hi", session_id="golden-18", role_id="companion"):
