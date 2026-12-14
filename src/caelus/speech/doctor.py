@@ -86,8 +86,29 @@ def list_available_voices_info(cfg: Optional[CaelusConfig] = None) -> Dict[str, 
             eng.stop()
         except Exception:
             pass
-    except Exception as exc:
-        errors.append(f"sapi5_voices: {exc}")
+    except Exception:
+        try:
+            import json
+            import subprocess
+            ps_cmd = (
+                "Add-Type -AssemblyName System.Speech; "
+                "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+                "@($s.GetInstalledVoices() | ForEach-Object { $_.VoiceInfo.Name }) | ConvertTo-Json -Compress"
+            )
+            out = subprocess.check_output(
+                ["powershell", "-NoProfile", "-Command", ps_cmd],
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=5.0,
+            ).strip()
+            if out:
+                names = json.loads(out)
+                if isinstance(names, str):
+                    names = [names]
+                for nm in names:
+                    sapi5_voices.append({"id": str(nm), "name": str(nm), "engine": "sapi5"})
+        except Exception as exc2:
+            errors.append(f"sapi5_voices: {exc2}")
 
     return {
         "kokoro_voices": kokoro_voices,
