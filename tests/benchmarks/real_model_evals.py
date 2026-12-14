@@ -702,11 +702,12 @@ async def _run_single_scenario(
             raw_response = ""
             err_text = ""
             prompt_tokens_list: List[int] = []
+            max_prompt_tokens_val: int = 0
             ollama_ps_start = _get_ollama_ps_text()
             t0 = time.perf_counter()
 
             async def _exec_turn() -> None:
-                nonlocal raw_response, err_text
+                nonlocal raw_response, err_text, max_prompt_tokens_val
                 async for evt in svc.dispatch_turn(
                     prompt=prompt,
                     session_id=f"eval-{scenario['id']}-r{run_index}",
@@ -740,9 +741,12 @@ async def _run_single_scenario(
                                 break
                     elif isinstance(evt, TurnCompleted):
                         raw_response = evt.final_text or ""
-                        pt = (evt.usage or {}).get("prompt_tokens") if isinstance(evt.usage, dict) else None
-                        if pt is not None:
-                            prompt_tokens_list.append(int(pt))
+                        u = evt.usage or {}
+                        if isinstance(u, dict):
+                            if u.get("prompt_tokens") is not None:
+                                prompt_tokens_list.append(int(u["prompt_tokens"]))
+                            if u.get("max_prompt_tokens") is not None:
+                                max_prompt_tokens_val = max(max_prompt_tokens_val, int(u["max_prompt_tokens"]))
                     elif isinstance(evt, TurnError):
                         err_text = evt.error or "TurnError"
 
@@ -821,6 +825,7 @@ async def _run_single_scenario(
                 "approval_requests": approval_requests,
                 "quality": ("good" if ("on track" in (raw_response or "").lower()) else "partial_no_summary") if scenario["id"] == 20 else None,
                 "prompt_tokens_per_call": prompt_tokens_list or [getattr(svc, "last_turn_phase_timings", {}).get("prompt_tokens")],
+                "max_prompt_tokens": max_prompt_tokens_val or (getattr(svc, "last_turn_phase_timings", {}).get("prompt_tokens") or 0),
                 "ollama_ps_start": ollama_ps_start,
                 "all_tool_json_valid": all(tc.get("valid_json", True) for tc in tool_calls),
                 "raw_response": raw_response,

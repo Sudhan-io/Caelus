@@ -553,6 +553,7 @@ class AgentOrchestrator:
         executed_id_cache: Dict[str, str] = {}
         usage_totals: Dict[str, int] = {
             "prompt_tokens": 0,
+            "max_prompt_tokens": 0,
             "completion_tokens": 0,
             "total_tokens": 0,
             "cached_tokens": 0,
@@ -584,6 +585,8 @@ class AgentOrchestrator:
                 or 0
             )
             usage_totals["prompt_tokens"] += p_tok
+            if p_tok > usage_totals["max_prompt_tokens"]:
+                usage_totals["max_prompt_tokens"] = p_tok
             usage_totals["completion_tokens"] += c_tok
             usage_totals["total_tokens"] += t_tok
             usage_totals["cached_tokens"] += cached_tok

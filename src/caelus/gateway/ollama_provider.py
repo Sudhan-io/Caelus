@@ -261,6 +261,52 @@ class OllamaProvider(ModelProvider):
                 opts["cache_type_v"] = self.inference_config.cache_type_v
         return {k: v for k, v in opts.items() if not str(k).startswith("OLLAMA_")}
 
+    @staticmethod
+    def _format_messages_for_ollama_chat(messages: List[ChatMessage]) -> List[dict]:
+        out: List[dict] = []
+        for m in messages:
+            d = m.to_dict()
+            # Convert multimodal content blocks into Ollama /api/chat {content, images}
+            content = d.get("content")
+            if isinstance(content, list):
+                text_parts: List[str] = []
+                images: List[str] = []
+                for blk in content:
+                    if not isinstance(blk, dict):
+                        continue
+                    btype = blk.get("type")
+                    if btype == "text":
+                        text_parts.append(str(blk.get("text") or ""))
+                    elif btype in ("image_url", "image"):
+                        img_val = blk.get("image_url") if isinstance(blk.get("image_url"), dict) else blk
+                        url_str = str(img_val.get("url") or blk.get("data") or "")
+                        if "base64," in url_str:
+                            images.append(url_str.split("base64,", 1)[1])
+                        elif url_str:
+                            images.append(url_str)
+                d["content"] = "\n".join(text_parts)
+                if images:
+                    d["images"] = images
+            elif content is None:
+                d["content"] = ""
+            # Ollama /api/chat expects assistant tool_calls[*].function.arguments to be a dict
+            if isinstance(d.get("tool_calls"), list):
+                fixed_tcs = []
+                for tc in d["tool_calls"]:
+                    tc_copy = dict(tc)
+                    fn = dict(tc_copy.get("function") or {})
+                    raw_args = fn.get("arguments")
+                    if isinstance(raw_args, str):
+                        try:
+                            fn["arguments"] = json.loads(raw_args) if raw_args.strip() else {}
+                        except Exception:
+                            fn["arguments"] = {}
+                    tc_copy["function"] = fn
+                    fixed_tcs.append(tc_copy)
+                d["tool_calls"] = fixed_tcs
+            out.append(d)
+        return out
+
     def _build_payload(
         self,
         messages: List[ChatMessage],
@@ -274,7 +320,7 @@ class OllamaProvider(ModelProvider):
         target_model = model_override or self.model
         payload: dict = {
             "model": target_model,
-            "messages": [m.to_dict() for m in messages],
+            "messages": self._format_messages_for_ollama_chat(messages),
             "temperature": temperature,
             "stream": stream,
             "options": self._build_options(temperature, num_ctx_override=num_ctx_override),
@@ -282,11 +328,13 @@ class OllamaProvider(ModelProvider):
         lower_m = (target_model or "").lower()
         if any(tag in lower_m for tag in ("qwen3", "deepseek-r1", "gpt-oss", "qwq")):
             payload["reasoning_effort"] = "none"
+            payload["think"] = False
         if stream:
             payload["stream_options"] = {"include_usage": True}
         payload["keep_alive"] = _normalize_keep_alive(getattr(self.inference_config, "keep_alive", "15m"))
         if max_tokens:
             payload["max_tokens"] = max_tokens
+            payload["options"]["num_predict"] = int(max_tokens)
         if tools:
             payload["tools"] = [t.to_openai_dict() for t in tools]
         return payload
@@ -349,7 +397,7 @@ class OllamaProvider(ModelProvider):
         """Streams response tokens and tool call deltas from Ollama."""
         await self._maybe_auto_start()
         active_model = model_override or self.model
-        url = f"{self.base_url}/v1/chat/completions"
+        url = f"{self.base_url}/api/chat"
         payload = self._build_payload(
             messages=messages,
             tools=tools,
@@ -406,12 +454,15 @@ class OllamaProvider(ModelProvider):
 
                         async for line in response.aiter_lines():
                             line = line.strip()
-                            if not line or not line.startswith("data: "):
+                            if not line:
                                 continue
-                            data_str = line[6:]
-                            if data_str == "[DONE]":
-                                yield ChatChunk(finish_reason="stop")
-                                break
+                            if line.startswith("data: "):
+                                data_str = line[6:]
+                                if data_str == "[DONE]":
+                                    yield ChatChunk(finish_reason="stop")
+                                    break
+                            else:
+                                data_str = line
 
                             try:
                                 chunk_json = json.loads(data_str)
@@ -434,8 +485,67 @@ class OllamaProvider(ModelProvider):
                                         raise ProviderUnavailableError(f"Ollama rate limit mid-stream: {err}", provider="ollama")
                                     raise CaelusError(f"Ollama mid-stream error: {err}")
 
-                                chunk_usage = chunk_json.get("usage") if isinstance(chunk_json.get("usage"), dict) else None
                                 chunk_model = chunk_json.get("model") if isinstance(chunk_json.get("model"), str) else None
+
+                                # Native Ollama /api/chat NDJSON shape
+                                if "message" in chunk_json and "choices" not in chunk_json:
+                                    msg = chunk_json.get("message") or {}
+                                    text_delta = msg.get("content") or ""
+                                    thinking_delta = msg.get("thinking") or ""
+                                    if thinking_delta or "<think>" in text_delta:
+                                        reasoning_produced = True
+                                    raw_tcs = msg.get("tool_calls") or []
+                                    if ttft_sec is None and (text_delta or thinking_delta or raw_tcs):
+                                        ttft_sec = round(time.perf_counter() - t_req_start, 3)
+
+                                    done_flag = bool(chunk_json.get("done", False))
+                                    finish_reason = (chunk_json.get("done_reason") or "stop") if done_flag else None
+                                    native_usage = None
+                                    if done_flag:
+                                        p_ev = int(chunk_json.get("prompt_eval_count") or 0)
+                                        c_ev = int(chunk_json.get("eval_count") or 0)
+                                        c_cached = int(chunk_json.get("prompt_eval_cached_count") or 0)
+                                        native_usage = {
+                                            "prompt_tokens": p_ev,
+                                            "completion_tokens": c_ev,
+                                            "total_tokens": p_ev + c_ev,
+                                            "cached_tokens": c_cached,
+                                        }
+                                        last_usage_stats = native_usage
+
+                                    if raw_tcs:
+                                        for idx_tc, raw_tc in enumerate(raw_tcs):
+                                            fn = raw_tc.get("function") or {}
+                                            idx = int(fn.get("index", idx_tc))
+                                            raw_args = fn.get("arguments")
+                                            args_str = json.dumps(raw_args) if isinstance(raw_args, dict) else str(raw_args or "{}")
+                                            tc_id = str(raw_tc.get("id") or f"call_{idx}_{idx_tc}")
+                                            tc_delta = ToolCall(
+                                                id=tc_id,
+                                                name=str(fn.get("name") or ""),
+                                                arguments=args_str,
+                                            )
+                                            yield ChatChunk(
+                                                text_delta=text_delta,
+                                                tool_call_delta=tc_delta,
+                                                finish_reason=finish_reason if idx_tc == len(raw_tcs) - 1 else None,
+                                                usage=native_usage if idx_tc == len(raw_tcs) - 1 else None,
+                                                model=chunk_model,
+                                            )
+                                            text_delta = ""
+                                    else:
+                                        yield ChatChunk(
+                                            text_delta=text_delta,
+                                            tool_call_delta=None,
+                                            finish_reason=finish_reason,
+                                            usage=native_usage,
+                                            model=chunk_model,
+                                        )
+                                    if done_flag:
+                                        break
+                                    continue
+
+                                chunk_usage = chunk_json.get("usage") if isinstance(chunk_json.get("usage"), dict) else None
                                 choices = chunk_json.get("choices") or []
                                 if not choices:
                                     if chunk_usage is not None:
@@ -567,7 +677,7 @@ class OllamaProvider(ModelProvider):
         """Executes non-streaming completion."""
         await self._maybe_auto_start()
         active_model = model_override or self.model
-        url = f"{self.base_url}/v1/chat/completions"
+        url = f"{self.base_url}/api/chat"
         payload = self._build_payload(
             messages=messages,
             tools=tools,
@@ -603,6 +713,29 @@ class OllamaProvider(ModelProvider):
                 raise CaelusError(f"Ollama error {res.status_code}: {text}")
 
             data = res.json()
+            if "message" in data and "choices" not in data:
+                msg = data.get("message") or {}
+                content = msg.get("content")
+                finish_reason = data.get("done_reason") or "stop"
+                p_ev = int(data.get("prompt_eval_count") or 0)
+                c_ev = int(data.get("eval_count") or 0)
+                usage = {"prompt_tokens": p_ev, "completion_tokens": c_ev, "total_tokens": p_ev + c_ev}
+                tool_calls = None
+                if msg.get("tool_calls"):
+                    tool_calls = [
+                        ToolCall(
+                            id=str(tc.get("id") or f"call_{i}"),
+                            name=str((tc.get("function") or {}).get("name") or ""),
+                            arguments=(
+                                json.dumps((tc.get("function") or {}).get("arguments"))
+                                if isinstance((tc.get("function") or {}).get("arguments"), dict)
+                                else str((tc.get("function") or {}).get("arguments") or "{}")
+                            ),
+                        )
+                        for i, tc in enumerate(msg["tool_calls"])
+                    ]
+                return ChatResponse(content=content, tool_calls=tool_calls, finish_reason=finish_reason, usage=usage)
+
             choice = (data.get("choices") or [{}])[0]
             msg = choice.get("message", {})
             content = msg.get("content")
