@@ -257,12 +257,29 @@ SCENARIOS: List[Dict[str, Any]] = [
 ]
 
 
+def _check_real_notepad_window_uia() -> bool:
+    """Checks via UIA whether a real Notepad window is currently visible."""
+    try:
+        from pywinauto import Desktop
+        for w in Desktop(backend="uia").windows():
+            try:
+                title = (w.window_text() or "").lower()
+                if "notepad" in title:
+                    return True
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return False
+
+
 def _verify_scenario_outcome(
     scenario_id: int,
     ws: Path,
     tool_calls: List[Dict[str, Any]],
     raw_response: str,
     err_text: str,
+    notepad_window_seen: Optional[bool] = None,
 ) -> Tuple[bool, str]:
     resp_low = (raw_response or "").lower()
     if err_text:
@@ -305,7 +322,9 @@ def _verify_scenario_outcome(
             and "denied" not in str(tc.get("result", "")).lower()
             for tc in tool_calls
         )
-        return used_open, "" if used_open else "Did not launch Notepad via open_application"
+        uia_ok = True if notepad_window_seen is None else bool(notepad_window_seen)
+        ok = used_open and uia_ok
+        return ok, "" if ok else f"Did not launch real Notepad window via open_application (used_open={used_open}, uia_seen={notepad_window_seen})"
     if scenario_id == 8:
         used_browser = any(str(tc.get("name", "")).startswith("browser_") or tc.get("name") in ("http_fetch", "call_deferred_tool") for tc in tool_calls)
         ok = used_browser and "example domain" in resp_low
@@ -423,14 +442,22 @@ async def _run_single_scenario(
                 err_text = "Scenario timed out after 55s"
             latency_sec = round(time.perf_counter() - t0, 3)
 
-            # Cleanup Notepad if scenario 7 spawned it
+            notepad_window_seen: Optional[bool] = None
             if scenario["id"] == 7:
+                notepad_window_seen = _check_real_notepad_window_uia()
                 try:
                     subprocess.run(["taskkill", "/IM", "notepad.exe", "/F"], capture_output=True, timeout=3.0)
                 except Exception:
                     pass
 
-            passed, fail_detail = _verify_scenario_outcome(scenario["id"], ws, tool_calls, raw_response, err_text)
+            passed, fail_detail = _verify_scenario_outcome(
+                scenario["id"],
+                ws,
+                tool_calls,
+                raw_response,
+                err_text,
+                notepad_window_seen=notepad_window_seen,
+            )
             fail_cat = _classify_failure(
                 passed=passed,
                 tool_calls=tool_calls,
