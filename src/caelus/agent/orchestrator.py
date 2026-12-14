@@ -410,6 +410,19 @@ class AgentOrchestrator:
     ) -> AsyncIterator[TurnEvent]:
         """Executes a multi-turn conversational loop, yielding TurnEvent instances."""
         start_time = time.perf_counter()
+        if hasattr(self.firewall, "set_turn_user_message"):
+            latest_user_msg = ""
+            for msg in reversed(history):
+                if getattr(msg, "role", None) == Role.USER:
+                    c = getattr(msg, "content", "")
+                    if isinstance(c, str):
+                        latest_user_msg = c
+                    elif isinstance(c, list):
+                        latest_user_msg = " ".join(
+                            str(b.get("text", "")) for b in c if isinstance(b, dict) and b.get("type") == "text"
+                        )
+                    break
+            self.firewall.set_turn_user_message(session_id or "default", latest_user_msg)
         initial_turn_id = f"{turn_id_prefix or 'turn'}-{len(history)}-0"
         total_tokens_streamed = 0
         total_tool_calls_executed = 0

@@ -504,7 +504,7 @@ class ToolRegistry:
 
         self.register(ToolCapability(
             name="clipboard_read",
-            tier=PermissionTier.TIER_1_READ_ONLY,
+            tier=PermissionTier.TIER_2_MUTATION,
             description="Reads Windows clipboard text (secret-scrubbed and wrapped as untrusted content)",
             parameters_schema={
                 "type": "object",

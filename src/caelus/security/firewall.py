@@ -210,7 +210,6 @@ TIER_1_TOOLS: Set[str] = {
     "call_deferred_tool",
     "request_tools",
     "uia_inspect_window",
-    "clipboard_read",
     "screen_som_annotate",
     "find_symbols",
     "get_file_outline",
@@ -229,6 +228,7 @@ TIER_2_TOOLS: Set[str] = {
     "write_obsidian_note",
     "screen_capture",
     "http_fetch",
+    "clipboard_read",
     "clipboard_write",
     "apply_multi_file_patch",
     "browser_navigate",
@@ -326,7 +326,15 @@ class PolicyAuthorizer:
         self.session_roles: Dict[str, str] = {}
         self.session_tier_ceilings: Dict[str, PermissionTier] = {}
         self.session_allowed_ceilings: Dict[str, FrozenSet[str]] = {}
+        self.session_user_messages: Dict[str, str] = {}
         self._custom_rules: list[RuleEntry] = []
+
+    def set_turn_user_message(self, session_id: str, message: Optional[str]) -> None:
+        """Records the active user message for context-sensitive permission gating."""
+        if message:
+            self.session_user_messages[session_id] = str(message)
+        else:
+            self.session_user_messages.pop(session_id, None)
 
     def set_session_role(self, session_id: str, role_id: Optional[str]) -> str:
         """Assigns a SpecialistRole policy to a session (raises ValueError if invalid)."""
@@ -897,6 +905,10 @@ class PolicyAuthorizer:
             arguments = {**arguments, "x": mark["x"], "y": mark["y"]}
 
         # 4. Tiered Approval Engine
+        if tool_name == "clipboard_read":
+            msg_low = self.session_user_messages.get(session_id, "").lower()
+            if any(kw in msg_low for kw in ("clipboard", "copied", "paste")):
+                c_tier = PermissionTier.TIER_1_READ_ONLY
         approval_id: Optional[str] = None
         decision = "ALLOW"
         if c_tier in (PermissionTier.TIER_2_MUTATION, PermissionTier.TIER_3_HIGH_IMPACT):
@@ -1860,6 +1872,11 @@ class ExecutionFirewall:
                 if tool_name == "http_fetch":
                     for k in [item for item in bucket if item.startswith("http_fetch:")]:
                         bucket.discard(k)
+
+    def set_turn_user_message(self, session_id: str, message: Optional[str]) -> None:
+        """Forwards active turn user message to PolicyAuthorizer for context-sensitive gating."""
+        if hasattr(self.authorizer, "set_turn_user_message"):
+            self.authorizer.set_turn_user_message(session_id, message)
 
     def get_shadowed_rules(self) -> list[Dict[str, str]]:
         """Returns shadowed security rules detected by ShadowDetector."""
