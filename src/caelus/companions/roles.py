@@ -154,6 +154,7 @@ _SCHOLAR_DENIED: FrozenSet[str] = frozenset({
     "uia_click_mark",
     "clipboard_write",
     "focus_application",
+    "open_application",
 })
 
 _ADVISOR_ALLOWED: FrozenSet[str] = frozenset({
@@ -214,6 +215,7 @@ _COMPANION_ALLOWED: FrozenSet[str] = frozenset({
     "http_fetch",
     "write_obsidian_note",
     "focus_application",
+    "open_application",
     "uia_inspect_window",
     "screen_capture",
     "screen_som_annotate",

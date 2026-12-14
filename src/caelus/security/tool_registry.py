@@ -309,6 +309,27 @@ class ToolRegistry:
             },
         ))
 
+        self.register(ToolCapability(
+            name="open_application",
+            tier=PermissionTier.TIER_2_MUTATION,
+            description=(
+                "Open, launch, start, or run an allowlisted desktop application "
+                "(Notepad, Calculator, Chrome, Edge, File Explorer, VS Code, or Start Menu app) "
+                "and return its window title."
+            ),
+            parameters_schema={
+                "type": "object",
+                "required": ["app_name"],
+                "properties": {
+                    "app_name": {
+                        "type": "string",
+                        "description": "Application name to open (e.g. Notepad, Calculator, Chrome, Edge, File Explorer, VS Code).",
+                    }
+                },
+                "additionalProperties": False,
+            },
+        ))
+
         # Tier 3: High-Impact Operations (Requires Double Confirmation)
         self.register(ToolCapability(
             name="powershell_exec",

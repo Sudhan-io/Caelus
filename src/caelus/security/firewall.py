@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
+import subprocess
+import sys
 import time
 from pathlib import Path
 from typing import Any, Callable, Dict, FrozenSet, Optional, Set, Tuple
@@ -222,6 +225,7 @@ TIER_2_TOOLS: Set[str] = {
     "append_file",
     "edit_file",
     "focus_application",
+    "open_application",
     "write_obsidian_note",
     "screen_capture",
     "http_fetch",
@@ -255,7 +259,7 @@ _INTENT_TOOL_SETS: Dict[str, FrozenSet[str]] = {
     "desktop": frozenset({
         "uia_inspect_window", "screen_som_annotate", "uia_click_mark",
         "uia_click_element", "uia_type_field", "uia_scroll", "uia_hotkey",
-        "clipboard_read", "clipboard_write", "focus_application",
+        "clipboard_read", "clipboard_write", "focus_application", "open_application",
         "request_tools", "tool_search", "call_deferred_tool",
     }),
     "research": frozenset({
@@ -280,6 +284,9 @@ def classify_tool_intent(prompt: str, role_id: Optional[str] = None) -> str:
     }):
         return "chat"
     if any(k in text for k in ("click", "screenshot", "screen", "window", "clipboard", "hotkey", "scroll", "drag", "notepad", "type into")):
+        return "desktop"
+    is_web_open = any(k in text for k in ("http://", "https://", "browser", "website", "webpage", "web page", ".com", ".org", ".net", ".io", " url"))
+    if not is_web_open and re.search(r"\b(open|launch|start|close)\s+[a-z0-9]", text):
         return "desktop"
     if any(k in text for k in ("code", "refactor", "pytest", "cargo", "git", "bug", "debug", "build", "edit ", "file", "test")):
         return "coding"
@@ -1369,6 +1376,13 @@ class ToolExecutor:
             window_title = arguments["window_title"]
             return await asyncio.to_thread(ExecutionFirewall._focus_window, window_title)
 
+        if tool_name == "open_application":
+            app_name = arguments["app_name"]
+            return await asyncio.to_thread(
+                self._open_application_guarded,
+                app_name,
+            )
+
         if tool_name == "powershell_exec":
             cmd_str = arguments["command"]
             return await self.process_guard.run_powershell(cmd_str)
@@ -1728,6 +1742,13 @@ class ToolExecutor:
             )
 
         return f"Tool '{tool_name}' executed."
+
+    def _open_application_guarded(self, app_name: str) -> str:
+        return ExecutionFirewall._open_application(
+            app_name=app_name,
+            workspace_root=self.workspace_root,
+            path_guard=self.path_guard,
+        )
 
 
 class ExecutionFirewall:
@@ -2189,6 +2210,245 @@ class ExecutionFirewall:
             return f"Error focusing application window: {exc}"
 
         return f"No window found matching '{window_title}'."
+
+    _APP_ALLOWLIST: Dict[str, Tuple[str, Tuple[str, ...]]] = {
+        "notepad": ("notepad.exe", ("notepad",)),
+        "calculator": ("calc.exe", ("calculator", "calc")),
+        "calc": ("calc.exe", ("calculator", "calc")),
+        "chrome": ("chrome.exe", ("chrome", "google chrome")),
+        "google chrome": ("chrome.exe", ("chrome", "google chrome")),
+        "edge": ("msedge.exe", ("edge", "microsoft edge")),
+        "microsoft edge": ("msedge.exe", ("edge", "microsoft edge")),
+        "file explorer": ("explorer.exe", ("file explorer", "explorer")),
+        "explorer": ("explorer.exe", ("file explorer", "explorer")),
+        "vs code": ("code.exe", ("visual studio code", "vs code", "code")),
+        "vscode": ("code.exe", ("visual studio code", "vs code", "code")),
+        "visual studio code": ("code.exe", ("visual studio code", "vs code", "code")),
+    }
+
+    _BLOCKED_APP_NAMES: FrozenSet[str] = frozenset({
+        "cmd", "cmd.exe", "powershell", "powershell.exe", "pwsh", "pwsh.exe",
+        "bash", "bash.exe", "wsl", "wsl.exe", "regedit", "regedit.exe",
+        "taskkill", "taskkill.exe", "wscript", "wscript.exe", "cscript", "cscript.exe",
+        "mshta", "mshta.exe", "rundll32", "rundll32.exe", "certutil", "certutil.exe",
+        "bitsadmin", "bitsadmin.exe", "net", "net.exe", "sc", "sc.exe", "schtasks",
+    })
+
+    @classmethod
+    def _resolve_application_executable(
+        cls,
+        app_name: str,
+        workspace_root: Path,
+        path_guard: Optional[WindowsPathGuard] = None,
+    ) -> Tuple[Path, Tuple[str, ...]]:
+        raw = (app_name or "").strip()
+        if not raw:
+            raise ValueError("Error: Application name cannot be empty.")
+        # Reject arbitrary command-line arguments or shell metacharacters
+        if any(ch in raw for ch in (";", "&", "|", ">", "<", "$", "`", "\"", "'", "\n", "\r", "=", "*")) or re.search(r"\s--?|\s/", raw):
+            raise PermissionDeniedError(
+                f"Application name '{raw}' contains disallowed arguments or shell characters."
+            )
+
+        norm = raw.lower()
+        if norm in cls._BLOCKED_APP_NAMES or Path(norm).name in cls._BLOCKED_APP_NAMES:
+            raise PermissionDeniedError(
+                f"Application '{raw}' is blocked by WindowsProcessGuard policy."
+            )
+
+        exe_path: Optional[Path] = None
+        title_hints: Tuple[str, ...] = (norm,)
+
+        if norm in cls._APP_ALLOWLIST:
+            exe_name, title_hints = cls._APP_ALLOWLIST[norm]
+            exe_path = cls._find_installed_exe(exe_name)
+        else:
+            # Resolve from App Paths registry or Start Menu shortcuts
+            exe_path = cls._resolve_from_app_paths(norm) or cls._resolve_from_start_menu(norm)
+            if exe_path is not None and exe_path.name.lower() in cls._BLOCKED_APP_NAMES:
+                raise PermissionDeniedError(
+                    f"Application '{raw}' resolves to blocked binary '{exe_path.name}'."
+                )
+
+        if exe_path is None or not exe_path.is_file():
+            raise ValueError(
+                f"Error: Application '{raw}' is not in the allowlist and could not be found in Start Menu or App Paths."
+            )
+
+        resolved = exe_path.resolve()
+        if path_guard is not None and ".." in str(exe_path):
+            raise PermissionDeniedError(f"Path traversal not permitted for '{exe_path}'.")
+
+        # Validate executable via WindowsProcessGuard (blocks temp/workspace substitution)
+        proc_guard = WindowsProcessGuard(
+            workspace_root=workspace_root,
+            allowlist={resolved.name, str(resolved)},
+            trusted_dirs=[resolved.parent],
+        )
+        validated = proc_guard.resolve_and_validate_executable(str(resolved))
+        return validated, title_hints
+
+    @staticmethod
+    def _find_installed_exe(exe_name: str) -> Optional[Path]:
+        import shutil
+        found = shutil.which(exe_name)
+        if found:
+            return Path(found)
+        candidates = [
+            Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / exe_name,
+            Path(os.environ.get("SystemRoot", r"C:\Windows")) / exe_name,
+            Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Google" / "Chrome" / "Application" / exe_name,
+            Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Microsoft" / "Edge" / "Application" / exe_name,
+            Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Microsoft VS Code" / exe_name,
+        ]
+        for c in candidates:
+            if str(c) and c.is_file():
+                return c
+        return ExecutionFirewall._resolve_from_app_paths(exe_name)
+
+    @staticmethod
+    def _resolve_from_app_paths(name_or_exe: str) -> Optional[Path]:
+        if sys.platform != "win32":
+            return None
+        try:
+            import winreg
+            key_names = [name_or_exe] if name_or_exe.endswith(".exe") else [f"{name_or_exe}.exe", name_or_exe]
+            for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+                for kn in key_names:
+                    subkey = rf"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{kn}"
+                    try:
+                        with winreg.OpenKey(hive, subkey) as k:
+                            val, _ = winreg.QueryValueEx(k, "")
+                            if val:
+                                p = Path(str(val).strip().strip('"'))
+                                if p.is_file():
+                                    return p
+                    except OSError:
+                        continue
+        except Exception:
+            pass
+        return None
+
+    @staticmethod
+    def _resolve_from_start_menu(app_name: str) -> Optional[Path]:
+        if sys.platform != "win32":
+            return None
+        start_dirs = [
+            Path(os.environ.get("ProgramData", r"C:\ProgramData")) / "Microsoft" / "Windows" / "Start Menu" / "Programs",
+            Path(os.environ.get("APPDATA", "")) / "Microsoft" / "Windows" / "Start Menu" / "Programs",
+        ]
+        target = app_name.lower()
+        for root_dir in start_dirs:
+            if not root_dir.is_dir():
+                continue
+            for lnk in root_dir.rglob("*.lnk"):
+                if target == lnk.stem.lower() or target in lnk.stem.lower():
+                    try:
+                        import win32com.client
+                        shell = win32com.client.Dispatch("WScript.Shell")
+                        tgt = Path(shell.CreateShortCut(str(lnk)).Targetpath)
+                        if tgt.is_file() and tgt.suffix.lower() == ".exe":
+                            return tgt
+                    except Exception:
+                        continue
+        return None
+
+    @staticmethod
+    def _wait_for_app_window(
+        title_hints: Tuple[str, ...],
+        pid: Optional[int] = None,
+        timeout: float = 5.0,
+    ) -> Optional[str]:
+        import time as _time
+        deadline = _time.monotonic() + timeout
+        while _time.monotonic() < deadline:
+            # Prefer UIA inspection when pywinauto is available
+            try:
+                from pywinauto import Desktop
+                for w in Desktop(backend="uia").windows():
+                    try:
+                        w_title = w.window_text() or ""
+                        w_pid = w.process_id()
+                        if not w_title:
+                            continue
+                        if (pid and w_pid == pid) or any(h in w_title.lower() for h in title_hints):
+                            return w_title
+                    except Exception:
+                        continue
+            except Exception:
+                pass
+
+            # Win32 EnumWindows fallback
+            try:
+                import ctypes
+                from ctypes import wintypes
+                user32 = ctypes.windll.user32
+                WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+                found_title: Optional[str] = None
+
+                def _cb(hwnd, _):
+                    nonlocal found_title
+                    if found_title is None and user32.IsWindowVisible(hwnd):
+                        length = user32.GetWindowTextLengthW(hwnd)
+                        if length > 0:
+                            buff = ctypes.create_unicode_buffer(length + 1)
+                            user32.GetWindowTextW(hwnd, buff, length + 1)
+                            txt = buff.value
+                            if pid is not None:
+                                w_pid = wintypes.DWORD()
+                                user32.GetWindowThreadProcessId(hwnd, ctypes.byref(w_pid))
+                                if w_pid.value == pid:
+                                    found_title = txt
+                                    return False
+                            if any(h in txt.lower() for h in title_hints):
+                                found_title = txt
+                                return False
+                    return True
+
+                user32.EnumWindows(WNDENUMPROC(_cb), 0)
+                if found_title:
+                    return found_title
+            except Exception:
+                pass
+
+            _time.sleep(0.25)
+        return None
+
+    @classmethod
+    def _open_application(
+        cls,
+        app_name: str,
+        workspace_root: Path,
+        path_guard: Optional[WindowsPathGuard] = None,
+    ) -> str:
+        if sys.platform != "win32":
+            return f"open_application is only supported on Windows platforms (current: {sys.platform})."
+
+        try:
+            exe_path, title_hints = cls._resolve_application_executable(
+                app_name=app_name,
+                workspace_root=workspace_root,
+                path_guard=path_guard,
+            )
+        except PermissionDeniedError:
+            raise
+        except Exception as exc:
+            return str(exc)
+
+        try:
+            proc = subprocess.Popen(
+                [str(exe_path)],
+                shell=False,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except Exception as exc:
+            return f"Error launching '{app_name}': {exc}"
+
+        win_title = cls._wait_for_app_window(title_hints=title_hints, pid=proc.pid, timeout=5.0)
+        if win_title:
+            return f"Opened '{app_name}' (window: '{win_title}')."
+        return f"Error: Launched '{app_name}' ({exe_path.name}) but no window appeared within 5s."
 
 
 # Backwards compatibility alias

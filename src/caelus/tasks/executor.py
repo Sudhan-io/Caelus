@@ -354,6 +354,7 @@ class TaskExecutor:
             "powershell_exec",
             "kill_process",
             "focus_application",
+            "open_application",
             "screen_capture",
             "http_fetch",
             "uia_click_element",
