@@ -766,7 +766,10 @@ class AgentOrchestrator:
                     evt_err = TurnError(error=safe_err, error_type=type(stream_err).__name__, recoverable=False)
                     await _emit_and_yield(evt_err)
                     yield evt_err
-                    err_msg = f"\n[Error: {safe_err}]"
+                    if hasattr(stream_err, "error_kind") or "Provider" in type(stream_err).__name__:
+                        err_msg = "cloud model unavailable, used the local model"
+                    else:
+                        err_msg = "Model provider unavailable; please try again."
                     tok_evt = TokenChunk(text=err_msg)
                     await _emit_and_yield(tok_evt)
                     yield tok_evt

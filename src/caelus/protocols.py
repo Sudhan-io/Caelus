@@ -22,17 +22,46 @@ class CaelusError(Exception):
 
 
 class ProviderUnavailableError(CaelusError):
-    """Raised when an LLM provider (Ollama, OpenRouter) is unreachable or down."""
-    def __init__(self, message: str, provider: str = "unknown"):
+    """Raised when an LLM provider (Ollama, OpenRouter, etc.) is unreachable or down."""
+    error_kind: str = "unavailable"
+
+    def __init__(self, message: str, provider: str = "unknown", status_code: Optional[int] = None):
         super().__init__(message)
         self.provider = provider
+        self.status_code = status_code
+
+
+class ProviderRateLimitError(ProviderUnavailableError):
+    """Raised when a provider returns HTTP 429 rate limit."""
+    error_kind: str = "rate_limit"
+
+    def __init__(self, message: str, provider: str = "unknown", status_code: int = 429):
+        super().__init__(message, provider=provider, status_code=status_code)
+
+
+class ProviderTimeoutError(ProviderUnavailableError):
+    """Raised when a provider request times out."""
+    error_kind: str = "timeout"
+
+
+class ProviderBadRequestError(CaelusError):
+    """Raised when a provider rejects a request with HTTP 400/4xx (bad request)."""
+    error_kind: str = "bad_request"
+
+    def __init__(self, message: str, provider: str = "unknown", status_code: int = 400):
+        super().__init__(message)
+        self.provider = provider
+        self.status_code = status_code
 
 
 class ProviderAuthError(CaelusError):
     """Raised when authentication credentials for a provider are missing or invalid."""
-    def __init__(self, message: str, provider: str = "unknown"):
+    error_kind: str = "auth"
+
+    def __init__(self, message: str, provider: str = "unknown", status_code: Optional[int] = None):
         super().__init__(message)
         self.provider = provider
+        self.status_code = status_code
 
 
 class ContextWindowExceededError(CaelusError):

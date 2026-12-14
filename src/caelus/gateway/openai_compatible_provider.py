@@ -14,6 +14,9 @@ from caelus.protocols import (
     CaelusError,
     ModelProvider,
     ProviderAuthError,
+    ProviderBadRequestError,
+    ProviderRateLimitError,
+    ProviderTimeoutError,
     ProviderUnavailableError,
 )
 from caelus.types import ChatChunk, ChatMessage, ChatResponse, ToolCall, ToolDefinition
@@ -212,6 +215,7 @@ class OpenAICompatibleProvider(ModelProvider):
                             raise ProviderAuthError(
                                 f"{self.display_name} authentication failed (HTTP {response.status_code}). Invalid API key.",
                                 provider=self.provider_id,
+                                status_code=response.status_code,
                             )
                         if response.status_code in (429, 502, 503, 504) and attempt < self.max_retries:
                             should_retry = True
@@ -219,18 +223,28 @@ class OpenAICompatibleProvider(ModelProvider):
                                 attempt, self.base_backoff_sec, getattr(response, "headers", None)
                             )
                         elif response.status_code == 429:
-                            raise ProviderUnavailableError(
+                            raise ProviderRateLimitError(
                                 f"{self.display_name} rate limit reached (HTTP 429).",
                                 provider=self.provider_id,
+                                status_code=429,
                             )
                         elif response.status_code in (502, 503, 504):
                             raise ProviderUnavailableError(
                                 f"{self.display_name} transient HTTP {response.status_code}: {decoded}",
                                 provider=self.provider_id,
+                                status_code=response.status_code,
+                            )
+                        elif 400 <= response.status_code < 500:
+                            raise ProviderBadRequestError(
+                                f"{self.display_name} returned HTTP {response.status_code}: {decoded}",
+                                provider=self.provider_id,
+                                status_code=response.status_code,
                             )
                         else:
-                            raise CaelusError(
-                                f"{self.display_name} returned HTTP {response.status_code}: {decoded}"
+                            raise ProviderUnavailableError(
+                                f"{self.display_name} returned HTTP {response.status_code}: {decoded}",
+                                provider=self.provider_id,
+                                status_code=response.status_code,
                             )
                     if not should_retry:
                         tool_call_builders: Dict[int, Dict[str, str]] = {}
@@ -256,11 +270,14 @@ class OpenAICompatibleProvider(ModelProvider):
                                     elif err == 429:
                                         is_429 = True
                                     if is_429:
-                                        raise ProviderUnavailableError(
+                                        raise ProviderRateLimitError(
                                             f"{self.display_name} rate limit reached mid-stream (HTTP 429): {err}",
                                             provider=self.provider_id,
                                         )
-                                    raise CaelusError(f"{self.display_name} mid-stream error: {err}")
+                                    raise ProviderBadRequestError(
+                                        f"{self.display_name} mid-stream error: {err}",
+                                        provider=self.provider_id,
+                                    )
 
                                 chunk_usage = chunk_json.get("usage") if isinstance(chunk_json.get("usage"), dict) else None
                                 chunk_model = chunk_json.get("model") if isinstance(chunk_json.get("model"), str) else None
@@ -335,7 +352,7 @@ class OpenAICompatibleProvider(ModelProvider):
                     provider=self.provider_id,
                 ) from e
             if isinstance(e, httpx.TimeoutException):
-                raise ProviderUnavailableError(
+                raise ProviderTimeoutError(
                     f"{self.display_name} request timed out after {self.timeout}s.",
                     provider=self.provider_id,
                 ) from e
@@ -375,6 +392,7 @@ class OpenAICompatibleProvider(ModelProvider):
                     raise ProviderAuthError(
                         f"{self.display_name} authentication failed (HTTP {res.status_code}).",
                         provider=self.provider_id,
+                        status_code=res.status_code,
                     )
                 if res.status_code in (429, 502, 503, 504) and attempt < self.max_retries:
                     delay = self._compute_retry_delay(
@@ -384,16 +402,28 @@ class OpenAICompatibleProvider(ModelProvider):
                         await asyncio.sleep(delay)
                     continue
                 if res.status_code == 429:
-                    raise ProviderUnavailableError(
+                    raise ProviderRateLimitError(
                         f"{self.display_name} rate limit reached (HTTP 429).",
                         provider=self.provider_id,
+                        status_code=429,
                     )
                 if res.status_code in (502, 503, 504):
                     raise ProviderUnavailableError(
                         f"{self.display_name} transient HTTP {res.status_code}: {res.text}",
                         provider=self.provider_id,
+                        status_code=res.status_code,
                     )
-                raise CaelusError(f"{self.display_name} error {res.status_code}: {res.text}")
+                if 400 <= res.status_code < 500:
+                    raise ProviderBadRequestError(
+                        f"{self.display_name} error {res.status_code}: {res.text}",
+                        provider=self.provider_id,
+                        status_code=res.status_code,
+                    )
+                raise ProviderUnavailableError(
+                    f"{self.display_name} error {res.status_code}: {res.text}",
+                    provider=self.provider_id,
+                    status_code=res.status_code,
+                )
 
             data = res.json()
             choice = (data.get("choices") or [{}])[0]
@@ -424,7 +454,7 @@ class OpenAICompatibleProvider(ModelProvider):
             if isinstance(e, httpx.ConnectError):
                 raise ProviderUnavailableError(f"{self.display_name} service unreachable.", provider=self.provider_id) from e
             if isinstance(e, httpx.TimeoutException):
-                raise ProviderUnavailableError(f"{self.display_name} timed out after {self.timeout}s.", provider=self.provider_id) from e
+                raise ProviderTimeoutError(f"{self.display_name} timed out after {self.timeout}s.", provider=self.provider_id) from e
             raise ProviderUnavailableError(f"{self.display_name} HTTP error: {e}", provider=self.provider_id) from e
 
     async def test_connection(self) -> Dict[str, object]:

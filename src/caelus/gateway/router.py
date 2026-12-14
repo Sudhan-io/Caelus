@@ -9,6 +9,10 @@ from typing import AsyncIterator, Callable, Dict, List, Optional, Any
 from caelus.types import ChatMessage, ToolDefinition, ChatChunk, ChatResponse
 from caelus.protocols import (
     ModelProvider,
+    ProviderAuthError,
+    ProviderBadRequestError,
+    ProviderRateLimitError,
+    ProviderTimeoutError,
     ProviderUnavailableError,
     ContextWindowExceededError,
     CaelusError,
@@ -393,29 +397,50 @@ class ModelGateway(ModelProvider):
                         c_pid = str(getattr(cloud_prov, "provider_id", None) or "openrouter")
                         c_model = str(getattr(cloud_prov, "model", None) or "")
                         last_usage = None
-                        try:
-                            async for chunk in cloud_prov.stream_chat(safe_messages, tools, temperature, max_tokens):
-                                if chunk.text_delta or chunk.tool_call_delta or chunk.usage:
-                                    cloud_yielded = True
-                                if chunk.usage:
-                                    last_usage = chunk.usage
-                                yield chunk
-                            self._record_call_log(c_pid, c_model, status=200)
-                        except Exception as cloud_inner_exc:
-                            self._record_call_log(
-                                c_pid,
-                                c_model,
-                                status=getattr(cloud_inner_exc, "status_code", "error"),
-                                error=str(cloud_inner_exc),
-                            )
-                            raise
+                        for cloud_attempt in range(2):
+                            try:
+                                async for chunk in cloud_prov.stream_chat(safe_messages, tools, temperature, max_tokens):
+                                    if chunk.text_delta or chunk.tool_call_delta or chunk.usage:
+                                        cloud_yielded = True
+                                    if chunk.usage:
+                                        last_usage = chunk.usage
+                                    yield chunk
+                                self._record_call_log(c_pid, c_model, status=200)
+                                break
+                            except (ProviderRateLimitError, ProviderTimeoutError) as retry_exc:
+                                self._record_call_log(
+                                    c_pid,
+                                    c_model,
+                                    status=getattr(retry_exc, "status_code", getattr(retry_exc, "error_kind", "error")),
+                                    error=str(retry_exc),
+                                )
+                                if cloud_attempt == 0 and not cloud_yielded:
+                                    backoff_s = float(getattr(self, "cloud_retry_backoff_sec", 0.25))
+                                    if backoff_s > 0:
+                                        await asyncio.sleep(backoff_s)
+                                    continue
+                                raise
+                            except Exception as cloud_inner_exc:
+                                self._record_call_log(
+                                    c_pid,
+                                    c_model,
+                                    status=getattr(cloud_inner_exc, "status_code", getattr(cloud_inner_exc, "error_kind", "error")),
+                                    error=str(cloud_inner_exc),
+                                )
+                                raise
                         if last_usage:
                             self._record_usage(c_pid, c_model, last_usage)
                         self.last_cloud_fallback_reason = None
                         return
                     except Exception as cloud_exc:
-                        self.last_cloud_fallback_reason = f"Cloud call failed or blocked ({type(cloud_exc).__name__}); fell back to local model."
+                        err_kind = getattr(cloud_exc, "error_kind", type(cloud_exc).__name__)
+                        self.last_cloud_fallback_reason = f"cloud model unavailable, used the local model; fell back to local ({err_kind})"
                         logger.warning("Task-tiered cloud route fell back to local (fail-closed): %s", cloud_exc)
+                        if self.emit_notice:
+                            try:
+                                self.emit_notice("cloud model unavailable, used the local model")
+                            except Exception:
+                                pass
                         if cloud_yielded:
                             yield ChatChunk(reset_turn=True, text_delta="")
 
