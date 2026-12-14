@@ -252,6 +252,23 @@ class _ScopedGatewayProxy:
             await self._gateway.aclose()
 
 
+def _resolve_repo_git_commit() -> str:
+    """Returns the short git commit hash of the CAELUS repository."""
+    import subprocess
+    try:
+        repo_root = Path(__file__).resolve().parents[3]
+        out = subprocess.check_output(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=str(repo_root),
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=1.5,
+        ).strip()
+        return out or "unknown"
+    except Exception:
+        return "unknown"
+
+
 class CaelusCoreService:
     """Headless daemon managing intelligence subsystems, memory, gateway, and cognitive execution."""
 
@@ -272,6 +289,8 @@ class CaelusCoreService:
         self.safe_mode = bool(safe_mode)
         self._mutex_handle: Any = None
         self._running: bool = False
+        self._git_commit: str = _resolve_repo_git_commit()
+        self._started_at: Optional[str] = None
 
         # Subsystems
         try:
@@ -1246,6 +1265,9 @@ class CaelusCoreService:
             self.proactive_engine.start()
 
         self._running = True
+        if self._started_at is None:
+            from datetime import datetime, timezone
+            self._started_at = datetime.now(timezone.utc).isoformat()
         self._warmup_errors.clear()
         self._warmup_done = asyncio.Event()
         if not self.quarantine_mode:
@@ -2110,6 +2132,9 @@ class CaelusCoreService:
             "warmup": dict(self._warmup_state),
             "warmup_errors": dict(self._warmup_errors),
             "last_cloud_fallback_reason": getattr(self.gateway, "last_cloud_fallback_reason", None),
+            "git_commit": getattr(self, "_git_commit", "unknown"),
+            "repo_head": _resolve_repo_git_commit(),
+            "started_at": getattr(self, "_started_at", None),
             "version": "1.0.0",
         }
 

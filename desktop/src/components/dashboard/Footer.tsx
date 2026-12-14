@@ -4,12 +4,16 @@ interface FooterProps {
   userSid: string;
   gatewayPolicy: string;
   daemonVersion: string;
+  gitCommit?: string;
+  startedAt?: string;
 }
 
 export const Footer: React.FC<FooterProps> = ({
   userSid,
   gatewayPolicy,
   daemonVersion,
+  gitCommit,
+  startedAt,
 }) => {
   const getPolicyAuthorization = (policy: string) => {
     switch (policy.toLowerCase()) {
@@ -49,7 +53,11 @@ export const Footer: React.FC<FooterProps> = ({
       </div>
 
       <div className="footer-version-tag">
-        <span>CORE BUILD {daemonVersion}</span>
+        <span>
+          CORE BUILD {daemonVersion}
+          {gitCommit ? ` (${gitCommit})` : ""}
+          {startedAt ? ` • UP ${startedAt}` : ""}
+        </span>
       </div>
     </footer>
   );

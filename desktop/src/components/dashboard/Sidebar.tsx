@@ -35,6 +35,8 @@ interface SidebarProps {
   unreadAlerts?: number;
   onOpenSettings?: () => void;
   onOpenGuide?: () => void;
+  daemonCommit?: string;
+  daemonStartedAt?: string;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -45,6 +47,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   unreadAlerts = 0,
   onOpenSettings,
   onOpenGuide,
+  daemonCommit,
+  daemonStartedAt,
 }) => {
   return (
     <aside className={`dashboard-sidebar ${collapsed ? "collapsed" : ""}`}>
@@ -105,6 +109,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <span className="nav-glyph"><IconResearch size={15} /></span>
             {!collapsed && <span className="nav-label">Help &amp; Guide</span>}
           </button>
+        )}
+        {!collapsed && (daemonCommit || daemonStartedAt) && (
+          <div
+            className="font-mono"
+            style={{ fontSize: "10px", opacity: 0.6, padding: "6px 10px 2px", lineHeight: 1.35 }}
+            title={`Daemon commit: ${daemonCommit || "unknown"} | Started: ${daemonStartedAt || "unknown"}`}
+          >
+            <div>build: {daemonCommit || "unknown"}</div>
+            {daemonStartedAt && <div>up: {daemonStartedAt.replace("T", " ").slice(0, 19)}Z</div>}
+          </div>
         )}
       </div>
     </aside>

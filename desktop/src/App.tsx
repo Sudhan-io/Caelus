@@ -190,6 +190,9 @@ export default function App() {
   const [showOnboarding, setShowOnboarding] = useState(false);
   const [onboardingLoaded, setOnboardingLoaded] = useState(false);
   const [daemonBootDiag, setDaemonBootDiag] = useState<{ status: string; error?: string | null; pid?: number | null; interpreter?: string | null } | null>(null);
+  const [daemonCommit, setDaemonCommit] = useState("");
+  const [daemonStartedAt, setDaemonStartedAt] = useState("");
+  const staleWarnedRef = useRef(false);
   const [telemetry, setTelemetry] = useState<TelemetrySnapshot | null>(null);
   const [workspaceFiles, setWorkspaceFiles] = useState<string[]>([]);
   const [pendingFileInsert, setPendingFileInsert] = useState<string | null>(null);
@@ -530,6 +533,9 @@ export default function App() {
           user_name?: string;
           onboarding_completed?: boolean;
           active_role?: string;
+          git_commit?: string;
+          repo_head?: string;
+          started_at?: string;
           version: string;
         }>("get_daemon_health");
 
@@ -541,6 +547,22 @@ export default function App() {
         setAuditLocked(res.audit_ledger_locked ?? false);
         setQuarantineMode(Boolean(res.quarantine_mode));
         setQuarantineReason(res.quarantine_reason || "");
+        if (res.git_commit) setDaemonCommit(res.git_commit);
+        if (res.started_at) setDaemonStartedAt(res.started_at);
+        if (
+          import.meta.env.DEV &&
+          res.git_commit &&
+          res.repo_head &&
+          res.git_commit !== "unknown" &&
+          res.repo_head !== "unknown" &&
+          res.git_commit !== res.repo_head &&
+          !staleWarnedRef.current
+        ) {
+          staleWarnedRef.current = true;
+          const warnMsg = `Stale daemon running commit ${res.git_commit} (repo HEAD is ${res.repo_head}). Restart the daemon.`;
+          console.warn("[CAELUS DEV]", warnMsg);
+          setSpeechBubbleText(warnMsg);
+        }
         if (res.user_name) setUserName(res.user_name);
         if (res.active_role && ["companion", "scholar", "architect", "advisor"].includes(res.active_role)) {
           setSpecialistRole(res.active_role as SpecialistRoleId);
@@ -1100,6 +1122,8 @@ export default function App() {
           unreadAlerts={unreadAlerts}
           onOpenSettings={() => openSettings("general")}
           onOpenGuide={() => setGuideOpen(true)}
+          daemonCommit={daemonCommit}
+          daemonStartedAt={daemonStartedAt}
         />
 
         {/* Dynamic Route Viewport (4 Calm Destinations) */}
