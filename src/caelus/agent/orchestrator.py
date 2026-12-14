@@ -71,6 +71,21 @@ def is_complete_json_object(text: str) -> bool:
         return False
 
 
+_UNFINISHED_ANNOUNCE_RE = re.compile(r"\b(?:let me|i'll now|i will)\b", re.IGNORECASE)
+
+
+def _is_unfinished_turn(reply_text: str) -> bool:
+    """Returns True if a no-tool reply is empty or announces an action without executing it."""
+    stripped = (reply_text or "").strip()
+    if not stripped:
+        return True
+    if _UNFINISHED_ANNOUNCE_RE.search(stripped):
+        return True
+    if stripped.endswith(":"):
+        return True
+    return False
+
+
 class TurnState(str, Enum):
     """Lifecycle states of the cognitive loop."""
     IDLE = "idle"
@@ -595,6 +610,7 @@ class AgentOrchestrator:
         failed_tool_records: List[Dict[str, str]] = []
         program_output_records: List[Tuple[str, str]] = []
         truthfulness_retried = False
+        unfinished_nudge_sent = False
 
         try:
             while turn_counter < self.max_tool_turns:
@@ -791,6 +807,24 @@ class AgentOrchestrator:
                         final_asst = ChatMessage(role=Role.ASSISTANT, content=reply_text)
                         history.append(final_asst)
                         working_history.append(final_asst.model_copy(deep=True))
+
+                    if (
+                        not unfinished_nudge_sent
+                        and turn_counter < self.max_tool_turns
+                        and _is_unfinished_turn(reply_text)
+                    ):
+                        unfinished_nudge_sent = True
+                        if not reply_text:
+                            empty_asst = ChatMessage(role=Role.ASSISTANT, content="(no output)")
+                            history.append(empty_asst)
+                            working_history.append(empty_asst.model_copy(deep=True))
+                        nudge_msg = ChatMessage(
+                            role=Role.USER,
+                            content="Continue: call the tool or give the final answer.",
+                        )
+                        history.append(nudge_msg)
+                        working_history.append(nudge_msg.model_copy(deep=True))
+                        continue
 
                     if (
                         self.stop_hook is not None
