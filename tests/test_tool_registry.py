@@ -167,6 +167,7 @@ def test_synchronized_builtin_tools_match_firewall_tiers():
         "browser_type",
         "browser_close",
         "ocr_screen_region",
+        "open_application",
     }
 
     # Verify disjointness

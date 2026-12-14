@@ -41,7 +41,7 @@ def test_primitives_tier3_registry_firewall_and_roles(tmp_path: Path) -> None:
         assert not get_specialist_role(SpecialistRoleId.COMPANION).allows_tool(t3, PermissionTier.TIER_3_HIGH_IMPACT)[0]
         assert get_specialist_role(SpecialistRoleId.ARCHITECT).allows_tool(t3, PermissionTier.TIER_3_HIGH_IMPACT)[0]
 
-    assert "clipboard_read" in TIER_1_TOOLS
+    assert "clipboard_read" in TIER_2_TOOLS
     assert "screen_som_annotate" in TIER_1_TOOLS
     assert "clipboard_write" in TIER_2_TOOLS
 
