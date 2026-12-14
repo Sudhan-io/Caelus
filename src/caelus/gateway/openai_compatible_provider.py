@@ -283,19 +283,29 @@ class OpenAICompatibleProvider(ModelProvider):
                                                 "id": raw_tc.get("id") or "",
                                                 "name": "",
                                                 "arguments": "",
+                                                "extra_fields": {},
+                                                "function_extra_fields": {},
                                             }
                                         elif raw_tc.get("id"):
                                             tool_call_builders[idx]["id"] = raw_tc["id"]
+                                        for ek, ev in raw_tc.items():
+                                            if ek not in ("index", "id", "type", "function") and ev is not None:
+                                                tool_call_builders[idx]["extra_fields"][ek] = ev
                                         fn = raw_tc.get("function") or {}
                                         if fn.get("name"):
                                             tool_call_builders[idx]["name"] = fn["name"]
                                         if fn.get("arguments"):
                                             tool_call_builders[idx]["arguments"] += fn["arguments"]
+                                        for fek, fev in fn.items():
+                                            if fek not in ("name", "arguments") and fev is not None:
+                                                tool_call_builders[idx]["function_extra_fields"][fek] = fev
 
                                         tc_delta = ToolCall(
                                             id=tool_call_builders[idx]["id"],
                                             name=tool_call_builders[idx]["name"],
                                             arguments=tool_call_builders[idx]["arguments"],
+                                            extra_fields=dict(tool_call_builders[idx]["extra_fields"]) or None,
+                                            function_extra_fields=dict(tool_call_builders[idx]["function_extra_fields"]) or None,
                                         )
                                         yield ChatChunk(
                                             text_delta=text_delta,
@@ -395,6 +405,12 @@ class OpenAICompatibleProvider(ModelProvider):
                         id=tc.get("id", ""),
                         name=tc.get("function", {}).get("name", ""),
                         arguments=tc.get("function", {}).get("arguments", "{}"),
+                        extra_fields={
+                            k: v for k, v in tc.items() if k not in ("index", "id", "type", "function") and v is not None
+                        } or None,
+                        function_extra_fields={
+                            k: v for k, v in (tc.get("function") or {}).items() if k not in ("name", "arguments") and v is not None
+                        } or None,
                     )
                     for tc in msg["tool_calls"]
                 ]

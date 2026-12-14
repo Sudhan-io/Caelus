@@ -719,6 +719,14 @@ class AgentOrchestrator:
                                     if tc.name and not current_streaming_call.name:
                                         current_streaming_call.name = tc.name
                                     current_streaming_call.arguments = tc.arguments
+                                    if getattr(tc, "extra_fields", None):
+                                        merged_ef = dict(current_streaming_call.extra_fields or {})
+                                        merged_ef.update(tc.extra_fields)
+                                        current_streaming_call.extra_fields = merged_ef
+                                    if getattr(tc, "function_extra_fields", None):
+                                        merged_fef = dict(current_streaming_call.function_extra_fields or {})
+                                        merged_fef.update(tc.function_extra_fields)
+                                        current_streaming_call.function_extra_fields = merged_fef
                             else:
                                 current_streaming_call = tc.model_copy()
 

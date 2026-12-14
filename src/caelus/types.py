@@ -77,16 +77,30 @@ class ToolCall(BaseModel):
     type: str = Field(default="function", description="Type of tool invocation")
     name: str = Field(description="Name of the function to call")
     arguments: str = Field(default="{}", description="JSON string of arguments")
+    extra_fields: Optional[Dict[str, Any]] = Field(
+        default=None,
+        description="Provider-specific fields on tool_call (e.g. extra_content, thought_signature)",
+    )
+    function_extra_fields: Optional[Dict[str, Any]] = Field(
+        default=None,
+        description="Provider-specific fields on tool_call.function",
+    )
 
     def to_openai_dict(self) -> Dict[str, Any]:
-        return {
+        fn: Dict[str, Any] = {
+            "name": self.name,
+            "arguments": self.arguments,
+        }
+        if self.function_extra_fields:
+            fn.update(self.function_extra_fields)
+        out: Dict[str, Any] = {
             "id": self.id,
             "type": self.type,
-            "function": {
-                "name": self.name,
-                "arguments": self.arguments,
-            },
+            "function": fn,
         }
+        if self.extra_fields:
+            out.update(self.extra_fields)
+        return out
 
 
 class ChatMessage(BaseModel):
