@@ -426,6 +426,8 @@ async def test_fast_daemon_boot_background_warmup_and_fts5_fallback(tmp_path: Pa
     await svc.start()
     try:
         # Simulate warming state before background warmup finishes
+        if svc._warmup_task is not None:
+            svc._warmup_task.cancel()
         svc._warmup_state["obsidian"] = "warming"
         audit_res = await svc.audit_obsidian_vault()
         assert audit_res.get("status") == "warming_up"

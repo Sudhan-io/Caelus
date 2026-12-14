@@ -1794,7 +1794,25 @@ class CaelusCoreService:
                 metadata={"session_id": session_id, "ephemeral": False},
             )
             try:
-                turn_tools_kw = {} if bool(getattr(self.cfg, "enable_tools_in_chat", True)) else {"tools": []}
+                from caelus.security.firewall import classify_tool_intent
+
+                t_turn_start = time.perf_counter()
+                chosen_tier = (
+                    self.gateway.classify_task_tier(query, role_id=role_policy.id.value)
+                    if hasattr(self.gateway, "classify_task_tier")
+                    else "local"
+                )
+                tool_intent = classify_tool_intent(query, role_id=role_policy.id.value)
+                if bool(getattr(self.cfg, "enable_tools_in_chat", True)) and self.firewall is not None:
+                    selected_tools = self.firewall.get_tool_definitions(
+                        session_id=session_id,
+                        role_id=role_policy.id.value,
+                        task_intent=tool_intent,
+                    )
+                    turn_tools_kw: Dict[str, Any] = {"tools": selected_tools}
+                else:
+                    selected_tools = []
+                    turn_tools_kw = {"tools": []}
                 run_kw = dict(turn_tools_kw)
                 if not use_injected_orch:
                     run_kw["cancellation_token"] = turn_cancel_token
@@ -1805,6 +1823,17 @@ class CaelusCoreService:
                     elif isinstance(event, TurnCompleted):
                         assistant_final_text = event.final_text or ""
                         self._emit_turn_telemetry(tt_main, event, session_id=session_id, ephemeral=False)
+                        elapsed_ms = (time.perf_counter() - t_turn_start) * 1000.0
+                        logger.info(
+                            "Turn summary: session=%s role=%s tier=%s tool_set=%s(%d) latency_ms=%.1f tool_calls=%d",
+                            session_id,
+                            role_policy.id.value,
+                            chosen_tier,
+                            tool_intent,
+                            len(selected_tools),
+                            elapsed_ms,
+                            int(getattr(event, "tool_calls_executed", 0) or 0),
+                        )
                     elif isinstance(event, TurnError):
                         had_error = True
                     yield event

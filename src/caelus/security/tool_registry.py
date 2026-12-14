@@ -216,6 +216,20 @@ class ToolRegistry:
             },
         ))
 
+        self.register(ToolCapability(
+            name="request_tools",
+            tier=PermissionTier.TIER_1_READ_ONLY,
+            description="Unlocks a task tool category ('coding', 'desktop', 'research', 'all') for this turn",
+            parameters_schema={
+                "type": "object",
+                "required": ["category"],
+                "properties": {
+                    "category": {"type": "string", "enum": ["coding", "desktop", "research", "all"]},
+                },
+                "additionalProperties": False,
+            },
+        ))
+
         # Tier 2: Safe Workspace Mutations (Requires Interactive Approval)
         self.register(ToolCapability(
             name="edit_file",

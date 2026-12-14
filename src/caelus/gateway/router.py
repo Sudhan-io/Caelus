@@ -235,6 +235,24 @@ class ModelGateway(ModelProvider):
         except Exception as exc:
             logger.debug("ResourceGovernor prep skipped: %s", exc)
 
+    def classify_task_tier(self, prompt: str, *, role_id: Optional[str] = None) -> str:
+        """Deterministic task-complexity router: 'local' for simple turns, 'cloud' for complex multi-step work."""
+        text = (prompt or "").strip().lower()
+        if not text or len(text) <= 24 and text in {
+            "hi", "hello", "hey", "ok", "okay", "thanks", "thank you", "bye", "good morning", "good night",
+        }:
+            return "local"
+        cloud_cues = (
+            "refactor", "middleware", "architecture", "multi-step", "implement", "debug",
+            "pytest", "cargo", "patch", "plan ", "screenshot", "click ", "browser", "navigate",
+            "fill form", "set-of-mark", "uia_", "research and synthesize", "compare ",
+        )
+        if any(cue in text for cue in cloud_cues):
+            return "cloud"
+        if (role_id or "").lower() == "architect" and len(text.split()) >= 8:
+            return "cloud"
+        return "local"
+
     async def _stream_chat_with_policy(
         self,
         policy_override: Optional[RoutingPolicy],
@@ -247,6 +265,7 @@ class ModelGateway(ModelProvider):
         fallback_model_override: Optional[str] = None,
         cloud_provider_override: Optional[str] = None,
         allow_cloud_vault: bool = False,
+        task_tier: Optional[str] = None,
     ) -> AsyncIterator[ChatChunk]:
         """Per-turn policy-isolated streaming without mutating shared self.policy."""
         effective_policy = policy_override or self.policy
@@ -314,6 +333,25 @@ class ModelGateway(ModelProvider):
                 if last_usage:
                     self._record_usage("ollama", l_model, last_usage)
                 return
+
+            # AUTO_FALLBACK mode: if task_tier == "cloud" and cloud is configured & DLP-safe, prefer cloud; else local-first
+            if effective_policy == RoutingPolicy.AUTO_FALLBACK and task_tier == "cloud":
+                has_cloud_key = bool(getattr(cloud_prov, "api_key", None) or getattr(cloud_prov, "base_url", None))
+                if has_cloud_key and not (has_images and not allow_cloud_vision):
+                    try:
+                        safe_messages = self._apply_cloud_dlp(messages, allow_cloud_vault=allow_cloud_vault, strict_block=True)
+                        c_pid = str(getattr(cloud_prov, "provider_id", None) or "openrouter")
+                        c_model = str(getattr(cloud_prov, "model", None) or "")
+                        last_usage = None
+                        async for chunk in cloud_prov.stream_chat(safe_messages, tools, temperature, max_tokens):
+                            if chunk.usage:
+                                last_usage = chunk.usage
+                            yield chunk
+                        if last_usage:
+                            self._record_usage(c_pid, c_model, last_usage)
+                        return
+                    except Exception as cloud_exc:
+                        logger.info("Task-tiered cloud route fell back to local (fail-closed): %s", cloud_exc)
 
             # AUTO_FALLBACK mode: Attempt local first
             yielded_any = False

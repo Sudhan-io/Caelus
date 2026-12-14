@@ -771,6 +771,19 @@ class AgentOrchestrator:
                         and stop_hook_retries < self.max_stop_hook_retries
                         and turn_counter < self.max_tool_turns
                         and reply_text
+                        and (
+                            total_tool_calls_executed > 0
+                            or any(
+                                "<retrieved_context" in str(m.content or "")
+                                for m in working_history
+                            )
+                            or next(
+                                (str(m.content or "") for m in reversed(working_history) if m.role == Role.USER),
+                                "",
+                            ).strip().lower() not in {
+                                "", "hi", "hello", "hey", "ok", "okay", "thanks", "thank you", "bye",
+                            }
+                        )
                     ):
                         recent_tool_outputs = [
                             str(m.content or "")

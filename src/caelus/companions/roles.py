@@ -133,6 +133,7 @@ _SCHOLAR_ALLOWED: FrozenSet[str] = frozenset({
     "browser_close",
     "tool_search",
     "call_deferred_tool",
+    "request_tools",
     "mcp.*",
 })
 
@@ -179,6 +180,7 @@ _ADVISOR_ALLOWED: FrozenSet[str] = frozenset({
     "browser_close",
     "tool_search",
     "call_deferred_tool",
+    "request_tools",
     "mcp.*",
 })
 
@@ -225,6 +227,7 @@ _COMPANION_ALLOWED: FrozenSet[str] = frozenset({
     "browser_close",
     "tool_search",
     "call_deferred_tool",
+    "request_tools",
 })
 
 _COMPANION_DENIED: FrozenSet[str] = frozenset({

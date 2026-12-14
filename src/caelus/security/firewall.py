@@ -205,6 +205,7 @@ TIER_1_TOOLS: Set[str] = {
     "glob_files",
     "tool_search",
     "call_deferred_tool",
+    "request_tools",
     "uia_inspect_window",
     "clipboard_read",
     "screen_som_annotate",
@@ -243,6 +244,52 @@ TIER_3_TOOLS: Set[str] = {
     "uia_click_mark",
     "run_build_tests",
 }
+
+
+_INTENT_TOOL_SETS: Dict[str, FrozenSet[str]] = {
+    "coding": frozenset({
+        "read_file", "write_file", "edit_file", "list_directory", "grep_search",
+        "glob_files", "find_symbols", "get_file_outline", "run_build_tests",
+        "powershell_exec", "request_tools", "tool_search", "call_deferred_tool",
+    }),
+    "desktop": frozenset({
+        "uia_inspect_window", "screen_som_annotate", "uia_click_mark",
+        "uia_click_element", "uia_type_field", "uia_scroll", "uia_hotkey",
+        "clipboard_read", "clipboard_write", "focus_application",
+        "request_tools", "tool_search", "call_deferred_tool",
+    }),
+    "research": frozenset({
+        "search_obsidian_vault", "query_knowledge_graph", "search_local_history",
+        "http_fetch", "browser_navigate", "browser_inspect", "browser_extract",
+        "read_file", "write_obsidian_note", "request_tools", "tool_search", "call_deferred_tool",
+    }),
+    "default": frozenset({
+        "read_file", "write_file", "edit_file", "list_directory", "grep_search",
+        "glob_files", "search_obsidian_vault", "query_knowledge_graph",
+        "search_local_history", "powershell_exec", "run_build_tests",
+        "http_fetch", "request_tools", "tool_search", "call_deferred_tool",
+    }),
+}
+
+
+def classify_tool_intent(prompt: str, role_id: Optional[str] = None) -> str:
+    """Deterministically picks a focused dynamic tool set for the current turn."""
+    text = (prompt or "").strip().lower()
+    if not text or (len(text) <= 24 and text in {
+        "hi", "hello", "hey", "ok", "okay", "thanks", "thank you", "bye", "good morning", "good night",
+    }):
+        return "chat"
+    if any(k in text for k in ("click", "screenshot", "screen", "window", "clipboard", "hotkey", "scroll", "drag", "notepad", "type into")):
+        return "desktop"
+    if any(k in text for k in ("code", "refactor", "pytest", "cargo", "git", "bug", "debug", "build", "edit ", "file", "test")):
+        return "coding"
+    if any(k in text for k in ("obsidian", "vault", "note", "research", "paper", "browse", "website", "url", "search ")):
+        return "research"
+    if (role_id or "").lower() == "architect":
+        return "coding"
+    if (role_id or "").lower() == "scholar":
+        return "research"
+    return "default"
 
 
 class PolicyAuthorizer:
@@ -1163,6 +1210,19 @@ class ToolExecutor:
                     break
             return matches
 
+        if tool_name == "request_tools":
+            cat = str(arguments.get("category") or "default").strip().lower()
+            if self._firewall is None:
+                return {"category": cat, "tools": []}
+            if cat == "all":
+                defs = self._firewall.get_tool_definitions(session_id=session_id, role_id=role_id, include_deferred=True)
+            else:
+                defs = self._firewall.get_tool_definitions(session_id=session_id, role_id=role_id, task_intent=cat)
+            return {
+                "category": cat,
+                "unlocked_tools": [getattr(d, "name", "") for d in defs],
+            }
+
         if tool_name == "list_directory":
             target_dir = self.path_guard.authorize_path(arguments.get("path", "."), mode="read")
 
@@ -1843,18 +1903,29 @@ class ExecutionFirewall:
         session_id: Optional[str] = None,
         role_id: Optional[str] = None,
         include_deferred: bool = False,
+        task_intent: Optional[str] = None,
     ):
-        """Returns authorized ToolDefinitions filtered by deferred status, quarantine mode, and active SpecialistRole RBAC."""
-        defs = self.registry.get_tool_definitions(include_deferred=include_deferred)
-        if not include_deferred:
+        """Returns authorized ToolDefinitions filtered by task intent, deferred status, quarantine mode, and RBAC."""
+        if task_intent == "chat":
+            return []
+        if task_intent in _INTENT_TOOL_SETS:
+            allowed_intent = _INTENT_TOOL_SETS[task_intent]
             defs = [
-                d
-                for d in defs
-                if (
-                    getattr(d, "name", "") in ("tool_search", "call_deferred_tool")
-                    or not getattr(self.registry.get(getattr(d, "name", "")), "deferred", False)
-                )
+                d for d in self.registry.get_tool_definitions(include_deferred=True)
+                if getattr(d, "name", "") in allowed_intent
             ]
+        else:
+            defs = self.registry.get_tool_definitions(include_deferred=include_deferred)
+            if not include_deferred:
+                default_set = _INTENT_TOOL_SETS["default"]
+                defs = [
+                    d
+                    for d in defs
+                    if (
+                        getattr(d, "name", "") in default_set
+                        or str(getattr(d, "name", "")).startswith("mcp.")
+                    )
+                ]
         q_active = bool(
             getattr(self, "quarantine_mode", False)
             or getattr(getattr(self, "authorizer", None), "quarantine_mode", False)

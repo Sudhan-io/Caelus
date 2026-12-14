@@ -134,6 +134,7 @@ def test_synchronized_builtin_tools_match_firewall_tiers():
         "glob_files",
         "tool_search",
         "call_deferred_tool",
+        "request_tools",
         "get_system_metrics",
         "search_local_history",
         "search_obsidian_vault",
