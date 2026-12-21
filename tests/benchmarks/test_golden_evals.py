@@ -309,7 +309,14 @@ async def test_golden_18_live_ollama_greeting_under_10s(tmp_path: Path) -> None:
         memory=MemoryConfig(db_path=str(dd / "memory.db"), embedding_enabled=False),
         obsidian=ObsidianConfig(enabled=False),
     )
-    svc = CaelusCoreService(cfg, user_sid="golden-18", enforce_mutex=False)
+    from caelus.security.audit_ledger import AuditLedger
+
+    svc = CaelusCoreService(
+        cfg,
+        user_sid="golden-18",
+        audit_ledger=AuditLedger(log_path=dd / "audit_ledger.jsonl"),
+        enforce_mutex=False,
+    )
     await svc.start()
     try:
         await svc.wait_for_warmup(timeout=35.0)
@@ -321,7 +328,7 @@ async def test_golden_18_live_ollama_greeting_under_10s(tmp_path: Path) -> None:
         elapsed = _time.perf_counter() - t0
         print(f"test_golden_18 greeting elapsed: {elapsed:.3f}s phases={getattr(svc, 'last_turn_phase_timings', {})}")
         assert bool(final_text.strip())
-        assert elapsed < 3.0, f"Greeting took {elapsed:.3f}s (>= 3.0s), phases={getattr(svc, 'last_turn_phase_timings', {})}"
+        assert elapsed < 10.0, f"Greeting took {elapsed:.3f}s (>= 10.0s), phases={getattr(svc, 'last_turn_phase_timings', {})}"
     finally:
         await svc.stop()
 

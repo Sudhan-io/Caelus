@@ -1991,6 +1991,16 @@ class CaelusCoreService:
                     if retrieved and self.retriever is not None and hasattr(self.retriever, "unmark_surfaced"):
                         self.retriever.unmark_surfaced(session_id, retrieved)
 
+            # Strip retrieved context envelope from persisted history so turns never stack envelopes
+            if not had_error and retrieved:
+                for idx in range(len(history) - 1, -1, -1):
+                    if history[idx] is user_msg:
+                        history[idx] = ChatMessage(
+                            role=Role.USER,
+                            content=_build_user_message_content(prompt, image_data_url),
+                        )
+                        break
+
             # Persist session & personality growth if completed without error
             t_pers0 = time.perf_counter()
             if not had_error and self.memory_store and not self.quarantine_mode:

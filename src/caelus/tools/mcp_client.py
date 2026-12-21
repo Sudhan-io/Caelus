@@ -89,13 +89,17 @@ class StdioMcpTransport:
         if sys.platform == "win32":
             creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
+        cwd_path = Path(self.workspace_root).resolve()
+        if not cwd_path.is_dir():
+            raise FileNotFoundError(f"MCP server '{self.server_cfg.name}' workspace directory does not exist: '{cwd_path}'")
+
         self._proc = await asyncio.create_subprocess_exec(
             str(resolved_exe),
             *[str(a) for a in self.server_cfg.args],
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
-            cwd=str(self.workspace_root),
+            cwd=str(cwd_path),
             env=sanitized_env,
             creationflags=creationflags,
         )

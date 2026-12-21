@@ -11,7 +11,11 @@ import uuid
 from typing import Any, Dict, List, Optional, Tuple
 
 from caelus.config import MemoryConfig
-from caelus.memory.hybrid import extract_user_query, sanitize_memory_content
+from caelus.memory.hybrid import (
+    enforce_persisted_content_bounds,
+    extract_user_query,
+    sanitize_memory_content,
+)
 from caelus.protocols import MemoryStore
 from caelus.security.audit_ledger import sanitize_audit_arguments
 from caelus.security.log_scrubber import scrub_secrets_from_string
@@ -298,7 +302,7 @@ class ContextCompactor:
             sess_key = session_id or "default"
             for p in pruned_messages:
                 raw_text = extract_text_from_content(p.content)
-                content_text = raw_text.strip() if (raw_text and raw_text.strip()) else ""
+                content_text = enforce_persisted_content_bounds(raw_text) if (raw_text and raw_text.strip()) else ""
                 if p.tool_calls:
                     tc_parts: List[str] = []
                     for tc in p.tool_calls:

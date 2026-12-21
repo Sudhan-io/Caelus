@@ -264,9 +264,12 @@ async def test_core_service_and_ipc_phase6_proactive_and_mcp_roundtrip(tmp_path:
     srv_script = tmp_path / "mock_mcp_ipc.py"
     _write_mock_mcp_server(srv_script)
 
+    from caelus.security.audit_ledger import AuditLedger
+
     svc = CaelusCoreService(
         cfg=cfg,
         gateway=ModelGateway(policy=RoutingPolicy.LOCAL_ONLY),
+        audit_ledger=AuditLedger(log_path=cfg.data_dir / "audit_ledger.jsonl"),
         enforce_mutex=False,
     )
     await svc.start()

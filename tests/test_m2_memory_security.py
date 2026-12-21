@@ -342,8 +342,9 @@ async def test_session_persistence_preserves_corrected_structure(tmp_path: Path)
     assert UNTRUSTED_CONTEXT_OPEN not in loaded[0].content
 
     assert loaded[1].role == Role.USER
-    assert UNTRUSTED_CONTEXT_OPEN in loaded[1].content
-    assert "User prefers dark theme" in loaded[1].content
+    assert UNTRUSTED_CONTEXT_OPEN not in loaded[1].content
+    assert "User prefers dark theme" not in loaded[1].content
+    assert loaded[1].content == "Restore test question"
     assert extract_user_query(loaded[1].content) == "Restore test question"
 
     assert loaded[2].role == Role.ASSISTANT
@@ -683,3 +684,56 @@ def test_extract_user_query_preserves_literal_closing_tags_and_multiline():
     # 8. Exact user prompt containing both opening and closing literal tags (with envelope attached)
     assembled_both = assemble_user_message_content(both_tags_raw, records)
     assert extract_user_query(assembled_both) == both_tags_raw
+
+
+@pytest.mark.asyncio
+async def test_strip_before_save_and_hard_bound_invariants(tmp_path: Path):
+    """17. Recursive <retrieved_context> envelopes are stripped and oversized content is bounded before DB save."""
+    from caelus.memory.hybrid import (
+        MAX_PERSISTED_CONTENT_CHARS,
+        enforce_persisted_content_bounds,
+        strip_retrieved_context_envelopes,
+    )
+
+    records = [MemoryRecord(id="p1", content="Fact A", category="fact")]
+    wrapped_once = assemble_user_message_content("What is 2+2?", records)
+    envelope_only = assemble_user_message_content("", records)
+    # assemble_user_message_content must not stack envelopes when given wrapped input
+    wrapped_twice = assemble_user_message_content(wrapped_once, records)
+    assert wrapped_twice.count(UNTRUSTED_CONTEXT_OPEN) == 1
+    assert strip_retrieved_context_envelopes(f"{envelope_only}\n\n{wrapped_once}") == "What is 2+2?"
+
+    # Hard bound caps oversized payloads
+    oversized = "x" * (MAX_PERSISTED_CONTENT_CHARS + 500)
+    bounded = enforce_persisted_content_bounds(oversized)
+    assert len(bounded) <= MAX_PERSISTED_CONTENT_CHARS
+    assert bounded.endswith("...[truncated]")
+
+    cfg = MemoryConfig(db_path=str(tmp_path / "m2_bounds.db"), fts_enabled=True, embedding_enabled=False)
+    store = SQLiteMemoryStore(config=cfg)
+    try:
+        # store() and store_batch() strip envelopes and cap size
+        await store.store(MemoryRecord(id="mem-wrap", content=wrapped_once, category="note"))
+        await store.store_batch([MemoryRecord(id="mem-big", content=oversized, category="note")])
+        saved_wrap = await store.get("mem-wrap")
+        saved_big = await store.get("mem-big")
+        assert saved_wrap is not None
+        assert UNTRUSTED_CONTEXT_OPEN not in saved_wrap.content
+        assert saved_wrap.content == "What is 2+2?"
+        assert saved_big is not None
+        assert len(saved_big.content) <= MAX_PERSISTED_CONTENT_CHARS
+
+        # save_session() strips envelopes and caps size
+        await store.save_session(
+            "sess-bounds",
+            [
+                ChatMessage(role=Role.USER, content=f"{envelope_only}\n\n{wrapped_once}"),
+                ChatMessage(role=Role.ASSISTANT, content=oversized),
+            ],
+        )
+        loaded = await store.load_session("sess-bounds")
+        assert UNTRUSTED_CONTEXT_OPEN not in loaded[0].content
+        assert loaded[0].content == "What is 2+2?"
+        assert len(loaded[1].content) <= MAX_PERSISTED_CONTENT_CHARS
+    finally:
+        store.close()

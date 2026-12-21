@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional, Set, Tuple
 
 from caelus.config import MemoryConfig
+from caelus.memory.hybrid import enforce_persisted_content_bounds
 from caelus.security.audit_ledger import sanitize_audit_arguments
 from caelus.security.log_scrubber import scrub_secrets_from_string
 from caelus.types import MemoryRecord, ChatMessage, Role, ToolCall, strip_images_from_content
@@ -450,7 +451,8 @@ class SQLiteMemoryStore:
             metadata_dict["update_count"] = metadata_dict.get("update_count", 1) + 1
             metadata_dict["last_merged_at"] = time.time()
 
-        if self.tombstone_ledger is not None and self.tombstone_ledger.is_tombstoned(target_id, record.content):
+        clean_content = enforce_persisted_content_bounds(record.content)
+        if self.tombstone_ledger is not None and self.tombstone_ledger.is_tombstoned(target_id, clean_content):
             return target_id
 
         metadata_str = json.dumps(metadata_dict, ensure_ascii=False)
@@ -488,7 +490,7 @@ class SQLiteMemoryStore:
                     """,
                     (
                         target_id,
-                        record.content,
+                        clean_content,
                         record.source,
                         record.category,
                         metadata_str,
@@ -511,7 +513,7 @@ class SQLiteMemoryStore:
                     cur.execute("DELETE FROM memories_fts WHERE id = ?;", (target_id,))
                     cur.execute(
                         "INSERT INTO memories_fts (id, content) VALUES (?, ?);",
-                        (target_id, record.content),
+                        (target_id, clean_content),
                     )
 
                 if embedding is not None and len(embedding) > 0:
@@ -559,7 +561,8 @@ class SQLiteMemoryStore:
                     else:
                         record, embedding = item, None
 
-                    if self.tombstone_ledger is not None and self.tombstone_ledger.is_tombstoned(record.id, record.content):
+                    clean_content = enforce_persisted_content_bounds(record.content)
+                    if self.tombstone_ledger is not None and self.tombstone_ledger.is_tombstoned(record.id, clean_content):
                         continue
 
                     metadata_str = json.dumps(record.metadata or {}, ensure_ascii=False)
@@ -591,7 +594,7 @@ class SQLiteMemoryStore:
                         """,
                         (
                             record.id,
-                            record.content,
+                            clean_content,
                             record.source,
                             record.category,
                             metadata_str,
@@ -613,7 +616,7 @@ class SQLiteMemoryStore:
                         cur.execute("DELETE FROM memories_fts WHERE id = ?;", (record.id,))
                         cur.execute(
                             "INSERT INTO memories_fts (id, content) VALUES (?, ?);",
-                            (record.id, record.content),
+                            (record.id, clean_content),
                         )
 
                     if embedding is not None and len(embedding) > 0:
@@ -1212,7 +1215,7 @@ class SQLiteMemoryStore:
                         INSERT INTO active_sessions (session_id, sequence, role, content, name, tool_calls, tool_call_id, role_id, created_at)
                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
                         """,
-                        (session_id, seq, role_str, strip_images_from_content(msg.content), msg.name, tool_calls_json, msg.tool_call_id, resolved_role, now),
+                        (session_id, seq, role_str, enforce_persisted_content_bounds(strip_images_from_content(msg.content)), msg.name, tool_calls_json, msg.tool_call_id, resolved_role, now),
                     )
                 cur.execute(
                     """

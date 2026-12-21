@@ -19,6 +19,7 @@ ALLOWED_BUILD_ACTIONS = frozenset({
     "npm_build",
     "git_status",
     "git_diff",
+    "run_python_script",
 })
 
 
@@ -91,6 +92,26 @@ def resolve_build_command(action: str, workspace_root: Path, target: Optional[st
         node_exe, npm_cli = _resolve_node_and_npm_cli()
         sub = ["run", "build"] if act == "npm_build" else ["test"]
         return node_exe, [npm_cli, *sub], cwd
+
+    if act == "run_python_script":
+        if not clean_target:
+            raise ValueError("run_python_script requires a workspace-relative .py file path in 'target'.")
+        raw_target = Path(clean_target)
+        candidate = (raw_target if raw_target.is_absolute() else (ws / raw_target)).resolve()
+        try:
+            candidate.relative_to(ws)
+        except ValueError as exc:
+            raise PermissionDeniedError(
+                f"Script target escapes workspace root: '{clean_target}'"
+            ) from exc
+        if candidate.suffix.lower() != ".py":
+            raise PermissionDeniedError(
+                f"run_python_script only allows .py files: '{clean_target}'"
+            )
+        if not candidate.is_file():
+            raise FileNotFoundError(f"Python script not found: '{candidate}'")
+        py_exe = _resolve_workspace_python(ws)
+        return py_exe, [str(candidate)], ws
 
     if act == "git_status":
         return "git", ["status", "--short"], ws

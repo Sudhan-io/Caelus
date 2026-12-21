@@ -632,7 +632,7 @@ class ToolRegistry:
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["pytest", "cargo_test", "npm_test", "npm_build", "git_status", "git_diff"],
+                        "enum": ["pytest", "cargo_test", "npm_test", "npm_build", "git_status", "git_diff", "run_python_script"],
                     },
                     "target": {"type": "string"},
                     "timeout_seconds": {"type": "number"},
