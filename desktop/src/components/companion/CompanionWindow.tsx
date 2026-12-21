@@ -191,22 +191,31 @@ export const CompanionWindow: React.FC = () => {
               setCompanionState((prev) => (prev === "LISTENING" || prev === "AUDIO_SPEAKING" || prev === "THINKING" ? "IDLE" : prev));
             }
           });
-          await reg<{ transcript?: string; text?: string; session_id?: string } | string>(
+          await reg<{ transcript?: string; text?: string; session_id?: string; auto_sent?: boolean } | string>(
             "caelus://voice-transcript",
             (event) => {
               const p = event.payload;
               const transcript =
                 typeof p === "string" ? p.trim() : String(p?.transcript || p?.text || "").trim();
+              const autoSent = typeof p === "object" && p !== null && Boolean(p.auto_sent);
               if (!transcript) return;
               markActivity();
-              setCompanionState("IDLE");
               setSpeechBubbleText(`Voice: "${transcript}"`);
-              setInputValue((prev) => (prev.trim() ? `${prev.trim()} ${transcript}` : transcript));
-              setPromptPillOpen(true);
-              setPillView("input");
-              setTimeout(() => minimalInputRef.current?.focus(), 50);
+              if (!autoSent) {
+                setCompanionState("IDLE");
+                setInputValue((prev) => (prev.trim() ? `${prev.trim()} ${transcript}` : transcript));
+                setPromptPillOpen(true);
+                setPillView("input");
+                setTimeout(() => minimalInputRef.current?.focus(), 50);
+              }
             },
           );
+          await reg<{ reply?: string; session_id?: string }>("caelus://voice-reply", (event) => {
+            const reply = String(event.payload?.reply || "").trim();
+            if (!reply) return;
+            markActivity();
+            setSpeechBubbleText(reply.slice(0, 140) + (reply.length > 140 ? "..." : ""));
+          });
           await reg<{ tool_name?: string }>("caelus://approval-request", (event) => {
             markActivity();
             setCompanionState("APPROVAL");

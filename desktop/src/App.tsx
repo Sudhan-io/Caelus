@@ -632,6 +632,82 @@ export default function App() {
     };
   }, []);
 
+  // Sync daemon-dispatched voice turns into chat threads so both words and replies show & persist
+  useEffect(() => {
+    if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) return;
+    let cancelled = false;
+    let unlistenTranscript: (() => void) | undefined;
+    let unlistenReply: (() => void) | undefined;
+    const resolveTargetThreadId = (sid?: string) =>
+      sid && sid !== "voice-ptt" ? sid : activeThreadIdRef.current;
+
+    import("@tauri-apps/api/event").then(({ listen }) => {
+      listen<{ transcript?: string; session_id?: string; auto_sent?: boolean }>(
+        "caelus://voice-transcript",
+        (ev) => {
+          if (cancelled) return;
+          const p = ev.payload || {};
+          if (!p.auto_sent) return;
+          const text = String(p.transcript || "").trim();
+          if (!text) return;
+          const targetTid = resolveTargetThreadId(p.session_id);
+          const userMsg: ChatMessage = {
+            id: `vuser_${Date.now()}`,
+            role: "user",
+            content: text,
+            timestamp: "Just now",
+          };
+          setThreads((prevThreads) => {
+            const nextThreads = prevThreads.map((t) =>
+              t.id === targetTid
+                ? { ...t, updatedAt: Date.now(), messages: [...t.messages, userMsg] }
+                : t,
+            );
+            persistThreads(nextThreads);
+            return nextThreads;
+          });
+        },
+      ).then((fn) => {
+        if (cancelled) fn();
+        else unlistenTranscript = fn;
+      });
+
+      listen<{ reply?: string; session_id?: string }>(
+        "caelus://voice-reply",
+        (ev) => {
+          if (cancelled) return;
+          const p = ev.payload || {};
+          const text = String(p.reply || "").trim();
+          if (!text) return;
+          const targetTid = resolveTargetThreadId(p.session_id);
+          const asstMsg: ChatMessage = {
+            id: `vasst_${Date.now()}`,
+            role: "assistant",
+            content: text,
+            timestamp: "Just now",
+          };
+          setThreads((prevThreads) => {
+            const nextThreads = prevThreads.map((t) =>
+              t.id === targetTid
+                ? { ...t, updatedAt: Date.now(), messages: [...t.messages, asstMsg] }
+                : t,
+            );
+            persistThreads(nextThreads);
+            return nextThreads;
+          });
+        },
+      ).then((fn) => {
+        if (cancelled) fn();
+        else unlistenReply = fn;
+      });
+    });
+    return () => {
+      cancelled = true;
+      unlistenTranscript?.();
+      unlistenReply?.();
+    };
+  }, []);
+
   useEffect(() => {
     if (!daemonConnected) return;
     let cancelled = false;

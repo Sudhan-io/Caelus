@@ -155,18 +155,21 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
     let unlistenTranscript: (() => void) | undefined;
     let unlistenState: (() => void) | undefined;
     import("@tauri-apps/api/event").then(({ listen }) => {
-      listen<{ transcript?: string; text?: string; session_id?: string } | string>(
+      listen<{ transcript?: string; text?: string; session_id?: string; auto_sent?: boolean } | string>(
         "caelus://voice-transcript",
         (ev) => {
           if (cancelled) return;
           const p = ev.payload;
           const transcript =
             typeof p === "string" ? p.trim() : String(p?.transcript || p?.text || "").trim();
+          const autoSent = typeof p === "object" && p !== null && Boolean(p.auto_sent);
           if (!transcript) return;
           setPttActive(false);
           setVoiceTranscript(transcript);
-          setInputText((prev) => (prev.trim() ? `${prev.trim()} ${transcript}` : transcript));
-          setTimeout(() => textareaRef.current?.focus(), 20);
+          if (!autoSent) {
+            setInputText((prev) => (prev.trim() ? `${prev.trim()} ${transcript}` : transcript));
+            setTimeout(() => textareaRef.current?.focus(), 20);
+          }
         }
       ).then((fn) => {
         if (cancelled) fn();

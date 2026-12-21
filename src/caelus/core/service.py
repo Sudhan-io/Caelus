@@ -2920,13 +2920,17 @@ class CaelusCoreService:
 
             clean = (transcript or "").strip()
             if not clean:
-                had_error = True
-                err_msg = "No speech detected in microphone recording."
-                logger.warning("Voice PTT (%s): %s | timings=%s", stage, err_msg, timings)
-                self._emit_event("voice_state", {"state": "error", "stage": "stt", "error": err_msg, "session_id": session_id})
+                logger.warning("Voice PTT (%s): No speech detected in microphone recording. | timings=%s", stage, timings)
+                self._emit_event(
+                    "voice_state",
+                    {"state": "idle", "note": "No speech detected in microphone recording.", "session_id": session_id},
+                )
                 return
 
-            self._emit_event("voice_transcript", {"transcript": clean, "session_id": session_id})
+            self._emit_event(
+                "voice_transcript",
+                {"transcript": clean, "session_id": session_id, "auto_sent": True},
+            )
             stage = "thinking"
             self._emit_event("voice_state", {"state": "thinking", "transcript": clean, "session_id": session_id})
 
@@ -2975,6 +2979,7 @@ class CaelusCoreService:
                     await vp.speak(sentence_text)
 
             reply_parts: List[str] = []
+            final_text_fallback = ""
             async for evt in self.dispatch_turn(session_id=session_id, prompt=clean):
                 chunk = getattr(evt, "text", None) or ""
                 if chunk:
@@ -2982,8 +2987,16 @@ class CaelusCoreService:
                     for sent in splitter.feed(str(chunk)):
                         await _speak_sentence(sent)
                 elif getattr(evt, "final_text", None) and not reply_parts:
-                    for sent in splitter.feed(str(evt.final_text)):
+                    final_text_fallback = str(evt.final_text)
+                    for sent in splitter.feed(final_text_fallback):
                         await _speak_sentence(sent)
+
+            full_reply = ("".join(reply_parts) or final_text_fallback).strip()
+            if full_reply:
+                self._emit_event(
+                    "voice_reply",
+                    {"session_id": session_id, "transcript": clean, "reply": full_reply, "done": True},
+                )
 
             for sent in splitter.flush():
                 await _speak_sentence(sent)
@@ -3091,14 +3104,14 @@ class CaelusCoreService:
         """Ends active Push-to-Talk capture / stops active voice playback."""
         self._ptt_active = False
         vp = getattr(self, "_voice_pipeline", None)
-        if vp is not None:
+        task = getattr(self, "_ptt_task", None)
+        if vp is not None and (task is None or task.done()):
             capture = getattr(vp, "capture", None)
             if capture is not None and hasattr(capture, "stop_and_flush"):
                 try:
                     capture.stop_and_flush()
                 except Exception as exc:
                     logger.debug("voice_ptt_stop capture flush error: %s", exc)
-        task = getattr(self, "_ptt_task", None)
         timed_out = False
         if task is not None and not task.done():
             try:

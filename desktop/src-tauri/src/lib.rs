@@ -2341,6 +2341,9 @@ pub fn run() {
                                         "voice_transcript" => {
                                             let _ = app_handle_push.emit("caelus://voice-transcript", data.clone());
                                         }
+                                        "voice_reply" => {
+                                            let _ = app_handle_push.emit("caelus://voice-reply", data.clone());
+                                        }
                                         "PROACTIVE_NOTIFICATION" | "proactive_notification" => {
                                             let _ = app_handle_push.emit("caelus://proactive-notification", data.clone());
                                         }
