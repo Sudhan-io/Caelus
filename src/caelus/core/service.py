@@ -57,6 +57,25 @@ _ACTIVE_TURN_SESSION_ID: contextvars.ContextVar[Optional[str]] = contextvars.Con
 )
 
 
+_EXPLICIT_REMEMBER_SAVE_RE = re.compile(
+    r"^\s*(?:(?:please|can\s+you|could\s+you)\s+)?"
+    r"(?:remember\s+that|don'?t\s+forget\s+that|note\s+that)\s+(.+?)\s*$",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def _extract_explicit_remember_statement(text: str) -> Optional[str]:
+    """Extracts the fact body from an explicit 'remember that X' command (never questions)."""
+    cleaned = (text or "").strip()
+    if not cleaned or cleaned.endswith("?"):
+        return None
+    m = _EXPLICIT_REMEMBER_SAVE_RE.match(cleaned)
+    if not m:
+        return None
+    body = m.group(1).strip().rstrip(".!")
+    return body or None
+
+
 def _build_user_message_content(text_content: str, image_data_url: Optional[str]) -> Any:
     """Builds either plain text or a multimodal content block list when a valid image data URL is provided."""
     if (
@@ -1839,6 +1858,41 @@ class CaelusCoreService:
             # Hybrid retrieval augmentation (blocked in Quarantine Mode)
             t_ret0 = time.perf_counter()
             query = extract_user_query(prompt)
+
+            # Deterministic fast-path for explicit "remember that X" across all roles/companions
+            remember_fact = None if image_data_url else _extract_explicit_remember_statement(query)
+            if remember_fact:
+                if self.quarantine_mode:
+                    confirmation = "Memory saving is disabled while Core Quarantine Mode is active."
+                elif self.memory_store is None or self.memory_extractor is None:
+                    confirmation = "Memory store is currently unavailable; I could not save that."
+                else:
+                    saved = await self.memory_extractor.extract_and_store(
+                        user_text=query,
+                        assistant_text="",
+                        session_id=session_id,
+                    )
+                    if saved and self.graph_rag is not None:
+                        for rec in saved:
+                            await self.graph_rag.index_text_entities(rec.content, provenance_id=rec.id)
+                    confirmation = f'Got it — I saved that to memory: "{remember_fact}".'
+                    history.append(ChatMessage(role=Role.USER, content=query))
+                    history.append(ChatMessage(role=Role.ASSISTANT, content=confirmation))
+                    try:
+                        await self.memory_store.save_session(session_id, history, role_id=role_policy.id.value)
+                    except TypeError:
+                        await self.memory_store.save_session(session_id, history)
+                    except Exception as s_err:
+                        logger.warning("Failed saving session history: %s", s_err)
+                yield TokenChunk(text=confirmation)
+                yield TurnCompleted(
+                    final_text=confirmation,
+                    tool_calls_executed=0,
+                    turn_counter=1,
+                    model="local_memory",
+                )
+                return
+
             augmented_prompt = prompt
             retrieved = []
             if not self.quarantine_mode and self.retriever and query and not self._is_trivial_greeting(query):
