@@ -634,12 +634,13 @@ class CaelusREPL:
             return True
 
         if verb == "/clear":
-            self.history.clear()
             if self.client is not None:
                 try:
                     self.client.call("caelus.clear_session", {"session_id": self.session_id})
-                except Exception:
-                    pass
+                except Exception as exc:
+                    self.console.print(f"[red]Failed to clear daemon session: {exc}[/red]")
+                    return False
+            self.history.clear()
             if getattr(self, "retriever", None) and hasattr(self.retriever, "reset_session_dedup"):
                 self.retriever.reset_session_dedup(self.session_id)
             if self.memory_store and not bool(getattr(self.firewall, "quarantine_mode", False)):

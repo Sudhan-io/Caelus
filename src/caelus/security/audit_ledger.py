@@ -11,10 +11,12 @@ import secrets
 import sqlite3
 import threading
 import weakref
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+import time
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 import sys
 import ctypes
@@ -247,6 +249,7 @@ class AuditLedger:
         self._lock = threading.Lock()
         self._checkpoint_conn: Optional[sqlite3.Connection] = None
         self._last_record_cache: Optional[Tuple[int, str]] = None
+        self._last_log_size: int = -1
 
         _active_ledgers.add(self)
 
@@ -400,13 +403,59 @@ class AuditLedger:
         hmac_input = prev_hash.encode("utf-8") + canonical_bytes
         return hmac.new(self.master_key, hmac_input, hashlib.sha256).hexdigest()
 
+    @contextmanager
+    def _file_lock(self, timeout_sec: float = 5.0) -> Iterator[None]:
+        """Cross-process/cross-instance advisory file lock for append serialization."""
+        lock_path = self.log_path.with_suffix(self.log_path.suffix + ".lock")
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        deadline = time.monotonic() + timeout_sec
+        with open(lock_path, "a+b") as lf:
+            acquired = False
+            while True:
+                try:
+                    if sys.platform == "win32":
+                        import msvcrt
+                        lf.seek(0)
+                        msvcrt.locking(lf.fileno(), msvcrt.LK_NBLCK, 1)
+                    else:
+                        import fcntl
+                        fcntl.flock(lf.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    acquired = True
+                    break
+                except OSError:
+                    if time.monotonic() >= deadline:
+                        raise AuditIntegrityError("Timed out acquiring cross-process audit ledger lock.")
+                    time.sleep(0.01)
+            try:
+                yield
+            finally:
+                if acquired:
+                    try:
+                        if sys.platform == "win32":
+                            import msvcrt
+                            lf.seek(0)
+                            msvcrt.locking(lf.fileno(), msvcrt.LK_UNLCK, 1)
+                        else:
+                            import fcntl
+                            fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+                    except OSError:
+                        pass
+
     def _get_last_record(self) -> Optional[Tuple[int, str]]:
         """Read the last record in the current log file to determine sequence and prev_hash."""
-        if self._last_record_cache is not None:
-            return self._last_record_cache
-
-        if not self.log_path.exists() or self.log_path.stat().st_size == 0:
+        if not self.log_path.exists():
+            self._last_record_cache = None
+            self._last_log_size = 0
             return None
+
+        cur_size = self.log_path.stat().st_size
+        if cur_size == 0:
+            self._last_record_cache = None
+            self._last_log_size = 0
+            return None
+
+        if self._last_record_cache is not None and cur_size == self._last_log_size:
+            return self._last_record_cache
 
         last_line = None
         with open(self.log_path, "r", encoding="utf-8") as f:
@@ -416,12 +465,15 @@ class AuditLedger:
                     last_line = stripped
 
         if not last_line:
+            self._last_record_cache = None
+            self._last_log_size = cur_size
             return None
 
         try:
             data = json.loads(last_line)
             res = (int(data["sequence_id"]), str(data["current_hash"]))
             self._last_record_cache = res
+            self._last_log_size = cur_size
             return res
         except Exception:
             return None
@@ -445,49 +497,51 @@ class AuditLedger:
             if self.is_locked:
                 raise AuditIntegrityError("Audit ledger is locked due to integrity violation.")
 
-            last_rec = self._get_last_record()
-            if last_rec is None:
-                seq_id = 1
-                prev_hash = self.GENESIS_HASH
-            else:
-                seq_id = last_rec[0] + 1
-                prev_hash = last_rec[1]
+            with self._file_lock():
+                last_rec = self._get_last_record()
+                if last_rec is None:
+                    seq_id = 1
+                    prev_hash = self.GENESIS_HASH
+                else:
+                    seq_id = last_rec[0] + 1
+                    prev_hash = last_rec[1]
 
-            tier_str = tier.value if hasattr(tier, "value") else str(tier)
-            timestamp_str = datetime.now(timezone.utc).isoformat()
-            sanitized_args = sanitize_audit_arguments(arguments, tool_name=tool_name)
+                tier_str = tier.value if hasattr(tier, "value") else str(tier)
+                timestamp_str = datetime.now(timezone.utc).isoformat()
+                sanitized_args = sanitize_audit_arguments(arguments, tool_name=tool_name)
 
-            record = AuditRecord(
-                sequence_id=seq_id,
-                timestamp=timestamp_str,
-                session_id=session_id,
-                turn_id=turn_id,
-                tool_name=tool_name,
-                action_type=action_type,
-                sanitized_arguments=sanitized_args,
-                tier=tier_str,
-                decision=decision,
-                approval_id=approval_id,
-                outcome=outcome,
-                duration_ms=duration_ms,
-                error_category=sanitize_audit_arguments(error, tool_name=tool_name) if error else None,
-                prev_hash=prev_hash,
-                current_hash="",
-            )
+                record = AuditRecord(
+                    sequence_id=seq_id,
+                    timestamp=timestamp_str,
+                    session_id=session_id,
+                    turn_id=turn_id,
+                    tool_name=tool_name,
+                    action_type=action_type,
+                    sanitized_arguments=sanitized_args,
+                    tier=tier_str,
+                    decision=decision,
+                    approval_id=approval_id,
+                    outcome=outcome,
+                    duration_ms=duration_ms,
+                    error_category=sanitize_audit_arguments(error, tool_name=tool_name) if error else None,
+                    prev_hash=prev_hash,
+                    current_hash="",
+                )
 
-            record.current_hash = self._calculate_hmac(prev_hash, record.payload_dict())
+                record.current_hash = self._calculate_hmac(prev_hash, record.payload_dict())
 
-            # Append to log file atomically
-            line_json = json.dumps(record.to_dict()) + "\n"
-            with open(self.log_path, "a", encoding="utf-8") as f:
-                f.write(line_json)
-                f.flush()
+                # Append to log file atomically
+                line_json = json.dumps(record.to_dict()) + "\n"
+                with open(self.log_path, "a", encoding="utf-8") as f:
+                    f.write(line_json)
+                    f.flush()
 
-            # Update secondary checkpoint
-            self._save_tail_checkpoint(record.sequence_id, record.current_hash)
-            self._last_record_cache = (record.sequence_id, record.current_hash)
+                # Update secondary checkpoint and cache size
+                self._save_tail_checkpoint(record.sequence_id, record.current_hash)
+                self._last_record_cache = (record.sequence_id, record.current_hash)
+                self._last_log_size = self.log_path.stat().st_size
 
-            return record
+                return record
 
     def verify_integrity(self) -> AuditVerificationResult:
         """Scan the audit log, recompute HMAC chain, and verify against secondary checkpoint."""

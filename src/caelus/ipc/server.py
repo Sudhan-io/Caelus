@@ -805,6 +805,19 @@ class NamedPipeServer:
         elif method == "caelus.dispatch_turn":
             self._handle_dispatch_turn(stream, req_id, params)
 
+        elif method == "caelus.clear_session":
+            try:
+                sid = str(params.get("session_id") or "default") if isinstance(params, dict) else "default"
+                loop = self._ensure_loop()
+                asyncio.run_coroutine_threadsafe(
+                    self.core_service.clear_session(sid),
+                    loop,
+                ).result(timeout=15.0)
+                payload = {"jsonrpc": "2.0", "id": req_id, "result": {"cleared": True, "session_id": sid}}
+            except Exception as exc:
+                payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": str(exc)}}
+            self._write_frame(stream, Frame(frame_type=FrameType.RESPONSE, request_id=req_id, payload=payload))
+
         elif method == "caelus.set_companion":
             cid = (params.get("companion_id") or "satura") if isinstance(params, dict) else "satura"
             comp = self.core_service.set_active_companion(cid)

@@ -44,7 +44,7 @@ from caelus.memory.hybrid import (
     format_retrieved_context,
 )
 from caelus.memory.sqlite_store import SQLiteMemoryStore
-from caelus.protocols import CaelusError
+from caelus.protocols import CaelusError, PermissionDeniedError
 from caelus.security.audit_ledger import AuditIntegrityError, AuditLedger
 from caelus.security.firewall import ExecutionFirewall
 from caelus.telemetry import LatencyTelemetry, scrub_telemetry_metadata
@@ -949,7 +949,7 @@ class CaelusCoreService:
             if self.audit_ledger is not None:
                 verif = self.audit_ledger.verify_integrity()
                 if not verif.is_valid or getattr(self.audit_ledger, "is_locked", False):
-                    raise RuntimeError(f"Cannot exit Quarantine Mode: audit ledger integrity invalid ({verif.error_message}).")
+                    raise RuntimeError(f"Cannot exit Quarantine Mode: audit ledger integrity invalid ({verif.violation_reason}).")
             self.tombstone_ledger.verify_integrity()
             with self.memory_store._lock:
                 if self.memory_store._conn is None:
@@ -2921,9 +2921,8 @@ class CaelusCoreService:
                     for sent in splitter.feed(str(evt.final_text)):
                         await _speak_sentence(sent)
 
-            tail = splitter.flush()
-            if tail:
-                await _speak_sentence(tail)
+            for sent in splitter.flush():
+                await _speak_sentence(sent)
             if can_stream_tts and hasattr(vp, "wait_for_playback"):
                 await vp.wait_for_playback()
             timings["total_ms"] = round((time.perf_counter() - t_turn0) * 1000.0, 2)

@@ -58,7 +58,7 @@ def test_keyring_secret_management(monkeypatch):
 def test_speech_config_defaults():
     cfg = CaelusConfig()
     assert hasattr(cfg, "speech")
-    assert cfg.speech.stt_model_size == "base.en"
+    assert cfg.speech.stt_model_size == "base"
     assert cfg.speech.stt_cpu_threads == 4
     assert cfg.speech.stt_p_cores == [0, 1, 2, 3]
     assert cfg.speech.pre_speech_buffer_ms == 200
