@@ -199,7 +199,6 @@ fn signal_hardware_abort_event() {
 
 fn open_or_focus_main_dashboard(app: &AppHandle) -> Result<(), String> {
     if let Some(main) = app.get_webview_window("main") {
-        apply_capture_exclusion(&main);
         let _ = main.unminimize();
         let _ = main.show();
         let _ = main.set_focus();
@@ -217,7 +216,6 @@ fn open_or_focus_main_dashboard(app: &AppHandle) -> Result<(), String> {
             .map_err(|e| e.to_string())?
             .build()
             .map_err(|e| e.to_string())?;
-        apply_capture_exclusion(&win);
         let _ = win.set_focus();
         Ok(())
     }
@@ -2195,8 +2193,8 @@ pub fn run() {
                 }
             }
 
-            // Apply WDA_EXCLUDEFROMCAPTURE to all CAELUS windows and make overlay click-through
-            for label in ["main", "companion", "overlay"] {
+            // Apply WDA_EXCLUDEFROMCAPTURE to floating windows only (keep "main" capturable) and make overlay click-through
+            for label in ["companion", "overlay"] {
                 if let Some(w) = app.get_webview_window(label) {
                     apply_capture_exclusion(&w);
                     if label == "overlay" {
