@@ -64,7 +64,7 @@ flowchart TD
 > Highest ROI, lowest risk. Stops silent memory deletion, stops noise injection into every prompt, stops false-positive latency doubling, and stops polluting persisted SQLite chat history.
 
 ### 1.1 Stop silent unrelated-memory deletion on correction turns
-#### [MODIFY] [extractor.py](file:///D:/PROJECTS/CAELUS/src/caelus/memory/extractor.py#L268-L280)
+#### [MODIFY] [extractor.py](../src/caelus/memory/extractor.py#L268-L280)
 Current bug at line `278`:
 ```python
 if (fact.subject_key and prev_subj == fact.subject_key) or prev.content.lower() != clean_content.lower():
@@ -87,11 +87,11 @@ The `or prev.content.lower() != clean_content.lower()` clause supersedes **every
 ---
 
 ### 1.2 Raise default `min_relevance_score` floor & compress anti-injection envelope
-#### [MODIFY] [config.py](file:///D:/PROJECTS/CAELUS/src/caelus/config.py#L118)
-#### [MODIFY] [hybrid.py](file:///D:/PROJECTS/CAELUS/src/caelus/memory/hybrid.py)
+#### [MODIFY] [config.py](../src/caelus/config.py#L118)
+#### [MODIFY] [hybrid.py](../src/caelus/memory/hybrid.py)
 - Change `MemoryConfig.min_relevance_score` default from `0.0` to `0.30` (calibrated against normalized RRF `[0..1]`).
 - Compress `ANTI_INJECTION_NOTICE` to a single crisp line (saves ~45–55 tokens on every prompt with retrieved context).
-- Reuse `sanitize_memory_content` from `hybrid.py` inside [core_scratchpad.py](file:///D:/PROJECTS/CAELUS/src/caelus/memory/core_scratchpad.py#L11-L16) so delimiter escaping is identical across both stores.
+- Reuse `sanitize_memory_content` from `hybrid.py` inside [core_scratchpad.py](../src/caelus/memory/core_scratchpad.py#L11-L16) so delimiter escaping is identical across both stores.
 
 **Fail-first test:** `tests/test_core_brain_batch1.py::test_irrelevant_query_injects_no_memories`
 - Seed 5 memories about baking bread.
@@ -101,8 +101,8 @@ The `or prev.content.lower() != clean_content.lower()` clause supersedes **every
 ---
 
 ### 1.3 Fix false-positive `_is_unfinished_turn()` nudge & keep gate retries out of persisted `history`
-#### [MODIFY] [orchestrator.py](file:///D:/PROJECTS/CAELUS/src/caelus/agent/orchestrator.py#L72-L85)
-#### [MODIFY] [orchestrator.py](file:///D:/PROJECTS/CAELUS/src/caelus/agent/orchestrator.py#L816-L935)
+#### [MODIFY] [orchestrator.py](../src/caelus/agent/orchestrator.py#L72-L85)
+#### [MODIFY] [orchestrator.py](../src/caelus/agent/orchestrator.py#L816-L935)
 - Tighten `_is_unfinished_turn(reply_text, has_active_tools: bool)`:
   - Return `False` when `not has_active_tools`.
   - Return `True` when `not stripped`.
@@ -118,7 +118,7 @@ The `or prev.content.lower() != clean_content.lower()` clause supersedes **every
 ---
 
 ### 1.4 Skip `SelfCritiqueGate` on plain zero-tool / zero-retrieval chat
-#### [MODIFY] [orchestrator.py](file:///D:/PROJECTS/CAELUS/src/caelus/agent/orchestrator.py#L855-L875)
+#### [MODIFY] [orchestrator.py](../src/caelus/agent/orchestrator.py#L855-L875)
 - Gate `critique_gate.evaluate(...)` on `total_tool_calls_executed > 0 or has_retrieved_context`.
 - Plain conversational replies (e.g. `"Show me an example FastAPI layout with app.py"`) skip path/URL verification with `0 ms` overhead.
 
@@ -127,8 +127,8 @@ The `or prev.content.lower() != clean_content.lower()` clause supersedes **every
 ---
 
 ### 1.5 Unify trivial-greeting detection & stop scanning benign `read_file` bodies for error keywords
-#### [MODIFY] [service.py](file:///D:/PROJECTS/CAELUS/src/caelus/core/service.py#L1638-L1645)
-#### [MODIFY] [orchestrator.py](file:///D:/PROJECTS/CAELUS/src/caelus/agent/orchestrator.py#L1066-L1079)
+#### [MODIFY] [service.py](../src/caelus/core/service.py#L1638-L1645)
+#### [MODIFY] [orchestrator.py](../src/caelus/agent/orchestrator.py#L1066-L1079)
 - Reuse one shared greeting detector covering 1–3 word greetings/acks (`"hi"`, `"hey"`, `"yo"`, `"sup"`, `"good morning"`, `"how are you"`, `"thanks"`, etc.) with zero workspace/question cues.
 - Gate the substring tool-failure heuristic on `is_error`, `exit_code != 0`, or status-string tools (`uia_*`, `powershell_exec`, `run_build_tests`) — never scan `read_file` / `grep_search` / `search_*` file content for `"permission denied"`.
 
@@ -139,7 +139,7 @@ The `or prev.content.lower() != clean_content.lower()` clause supersedes **every
 > Keeps `qwen3.5:4b` 100% GPU-resident on RTX 3050 6 GB and stops busting Ollama's prefix KV cache mid-session and mid-turn.
 
 ### 2.1 Clean native Ollama `/api/chat` payload & drop dead per-request options
-#### [MODIFY] [ollama_provider.py](file:///D:/PROJECTS/CAELUS/src/caelus/gateway/ollama_provider.py#L252-L340)
+#### [MODIFY] [ollama_provider.py](../src/caelus/gateway/ollama_provider.py#L252-L340)
 - Remove duplicate/non-native keys from `/api/chat` payload:
   - Keep `keep_alive` **top-level only** (normalized via `_normalize_keep_alive`); remove raw `keep_alive` from `options`.
   - Remove top-level OpenAI-compat fields (`temperature`, `max_tokens`, `stream_options`, `reasoning_effort`) from native `/api/chat`; keep `think: False` (with optional per-call override) and `options: {num_ctx, temperature, num_predict}`.
@@ -150,17 +150,17 @@ The `or prev.content.lower() != clean_content.lower()` clause supersedes **every
 ---
 
 ### 2.2 Lower default `num_ctx` recommendation on `<= 6.5 GB VRAM`
-#### [MODIFY] [resource_governor.py](file:///D:/PROJECTS/CAELUS/src/caelus/gateway/resource_governor.py#L90-L105)
-#### [MODIFY] [config.py](file:///D:/PROJECTS/CAELUS/src/caelus/config.py#L130)
+#### [MODIFY] [resource_governor.py](../src/caelus/gateway/resource_governor.py#L90-L105)
+#### [MODIFY] [config.py](../src/caelus/config.py#L130)
 - Default `recommended_max_ctx = 4096` when `vram_total_gb <= 6.5` (keeping headroom for Windows DWM, Tauri, and Whisper alongside `qwen3.5:4b`). Allow `6144`–`8192` via explicit config override when `OLLAMA_KV_CACHE_TYPE=q8_0` is enabled on the Ollama server.
 - Avoid unloading Ollama embedding models in `prepare_local_inference` when free VRAM is above `vram_elevated_free_gb`.
 
 ---
 
 ### 2.3 Freeze session memory snapshot *(Hermes Agent pattern)*
-#### [MODIFY] [service.py](file:///D:/PROJECTS/CAELUS/src/caelus/core/service.py#L1602-L1636)
-#### [MODIFY] [personality.py](file:///D:/PROJECTS/CAELUS/src/caelus/companions/personality.py#L271-L292)
-#### [MODIFY] [core_scratchpad.py](file:///D:/PROJECTS/CAELUS/src/caelus/memory/core_scratchpad.py#L90-L105)
+#### [MODIFY] [service.py](../src/caelus/core/service.py#L1602-L1636)
+#### [MODIFY] [personality.py](../src/caelus/companions/personality.py#L271-L292)
+#### [MODIFY] [core_scratchpad.py](../src/caelus/memory/core_scratchpad.py#L90-L105)
 - Cache the rendered `USER.md` / `MEMORY.md` / `learned_traits` system block **per `session_id`** at session start (frozen snapshot) so mid-session writes never mutate `history[0]` and bust Ollama's KV cache. Refresh on explicit session reset or `/reload-memory`.
 - Only record explicit style traits (`"keep it short"`, `"be brief"`, `"step by step"`, `"deep dive"`) in `extract_interaction_trait`, not single topic keywords (`"code"`, `"design"`, `"thanks!"`).
 - On `CoreScratchpad.append_memory` overflow, return an explicit error message indicating the cap was reached instead of silently dropping line 0.
@@ -170,8 +170,8 @@ The `or prev.content.lower() != clean_content.lower()` clause supersedes **every
 ---
 
 ### 2.4 Newest-first `micro_compact` with hysteresis & async post-turn extraction
-#### [MODIFY] [orchestrator.py](file:///D:/PROJECTS/CAELUS/src/caelus/agent/orchestrator.py#L1098-L1110)
-#### [MODIFY] [service.py](file:///D:/PROJECTS/CAELUS/src/caelus/core/service.py#L2092-L2120)
+#### [MODIFY] [orchestrator.py](../src/caelus/agent/orchestrator.py#L1098-L1110)
+#### [MODIFY] [service.py](../src/caelus/core/service.py#L2092-L2120)
 - Inside the tool loop, when `estimate_history_tokens(working_history) > dynamic_budget`, truncate the **newest** oversized `Role.TOOL` output first (targeting `dynamic_budget - 512` hysteresis) before rewriting older prefix tool messages.
 - Move `memory_extractor.extract_and_store` + `graph_rag.index_text_entities` outside `async with self._get_session_lock(session_id):` into a bounded background task tracked per session so rapid follow-up turns never stall.
 
@@ -186,7 +186,7 @@ The `or prev.content.lower() != clean_content.lower()` clause supersedes **every
 > Hardens `qwen3.5:4b` tool calling, adds the Roamies/Pi Lite tool profile, upgrades compaction (OpenCode pattern), fixes supervisor ceiling inheritance, and adds a 20-turn golden eval script (OpenJarvis pattern).
 
 ### 3.1 Bounded `<tool_call>` JSON repair & unclosed-tag stream flush
-#### [MODIFY] [orchestrator.py](file:///D:/PROJECTS/CAELUS/src/caelus/agent/orchestrator.py#L202-L280)
+#### [MODIFY] [orchestrator.py](../src/caelus/agent/orchestrator.py#L202-L280)
 - Add a bounded `_repair_tool_call_json(raw: str)` helper (strip markdown fences, strip trailing commas before `}/]`, fallback to `ast.literal_eval` only if result is a `dict`). Keep strict tool-name allowlist checks unchanged.
 - Cap `_split_tool_call_stream_buffer` holdback at `4096` chars so an unclosed `<tool_call>` never stalls streaming until EOF.
 
@@ -195,8 +195,8 @@ The `or prev.content.lower() != clean_content.lower()` clause supersedes **every
 ---
 
 ### 3.2 Local-4B "Lite" Tool Profile *(Roamies + Pi pattern)*
-#### [MODIFY] [roles.py](file:///D:/PROJECTS/CAELUS/src/caelus/companions/roles.py#L111-L235)
-#### [MODIFY] [service.py](file:///D:/PROJECTS/CAELUS/src/caelus/core/service.py#L2026-L2035)
+#### [MODIFY] [roles.py](../src/caelus/companions/roles.py#L111-L235)
+#### [MODIFY] [service.py](../src/caelus/core/service.py#L2026-L2035)
 - Cap local-4B tool definitions sent per turn to **`<= 8` orthogonal core schemas** (`read_file`, `write_file`, `edit_file`, `powershell_exec` for `architect`; core chat/memory/search tools for `companion`/`scholar`/`advisor`). Heavy UIA/browser/SoM tools activate only on explicit matching intent or via deferred `tool_search`.
 - Keep full `ExecutionFirewall` / RBAC / `AuditLedger` gating intact.
 
@@ -205,7 +205,7 @@ The `or prev.content.lower() != clean_content.lower()` clause supersedes **every
 ---
 
 ### 3.3 Structured Deterministic Handoff Summary *(OpenCode pattern)*
-#### [MODIFY] [context_compactor.py](file:///D:/PROJECTS/CAELUS/src/caelus/memory/context_compactor.py#L148-L176)
+#### [MODIFY] [context_compactor.py](../src/caelus/memory/context_compactor.py#L148-L176)
 - Upgrade `_build_deterministic_summary` to preserve exact state via regex with zero extra LLM calls:
   - `[Goal / Last Request]`
   - `[Files & Tools Touched]`
@@ -218,7 +218,7 @@ The `or prev.content.lower() != clean_content.lower()` clause supersedes **every
 ---
 
 ### 3.4 Fix `SubagentSupervisor` parent session ceiling inheritance
-#### [MODIFY] [supervisor.py](file:///D:/PROJECTS/CAELUS/src/caelus/agent/supervisor.py#L249-L285)
+#### [MODIFY] [supervisor.py](../src/caelus/agent/supervisor.py#L249-L285)
 - Distinguish between a role's default allowlist and an explicit parent `session_allowed_ceilings` restriction; intersect child tools with `p_allow_ceil` when set instead of passing `allowed_tools=None`.
 
 **Fail-first test:** Set `session_allowed_ceilings["parent"] = frozenset({"read_file"})`, delegate to `architect`, assert child cannot invoke `powershell_exec`.
