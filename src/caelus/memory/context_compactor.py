@@ -142,7 +142,11 @@ class ContextCompactor:
         )
         tool_overhead = max(0, tool_schema_tokens)
         if valid_ctx is not None:
-            model_budget = max(512, valid_ctx - max(0, output_reserve) - tool_overhead)
+            effective_reserve = min(max(0, output_reserve), max(256, valid_ctx // 4))
+            available = valid_ctx - effective_reserve - tool_overhead
+            if available < 256:
+                available = max(128, valid_ctx - tool_overhead - 256)
+            model_budget = max(128, available)
             if configured < 4000:
                 return min(configured, model_budget)
             return model_budget

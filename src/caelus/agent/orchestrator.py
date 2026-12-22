@@ -585,6 +585,23 @@ class AgentOrchestrator:
                 cand_ctx = getattr(getattr(getattr(self.gateway, "ollama", None), "inference_config", None), "num_ctx", None)
             if isinstance(cand_ctx, int) and not isinstance(cand_ctx, bool) and cand_ctx > 0:
                 model_num_ctx = cand_ctx
+            if policy_val != "cloud_only" and model_num_ctx is not None:
+                base_gw = getattr(self.gateway, "_gateway", self.gateway)
+                gov = getattr(base_gw, "resource_governor", None)
+                if gov is not None and hasattr(gov, "get_effective_num_ctx"):
+                    ol = getattr(self.gateway, "ollama", None)
+                    ol_url = getattr(ol, "base_url", None) if ol is not None else None
+                    active_local = (
+                        getattr(self.gateway, "local_model_override", None)
+                        or (getattr(ol, "model", None) if ol is not None else None)
+                    )
+                    eff_ctx = gov.get_effective_num_ctx(
+                        requested_num_ctx=model_num_ctx,
+                        ollama_url=ol_url,
+                        requested_model=active_local,
+                    )
+                    if isinstance(eff_ctx, int) and not isinstance(eff_ctx, bool) and eff_ctx > 0:
+                        model_num_ctx = min(model_num_ctx, eff_ctx)
         except Exception:
             model_num_ctx = None
         tool_schema_tokens = estimate_tools_tokens(initial_tools)
@@ -875,6 +892,16 @@ class AgentOrchestrator:
                         and _is_unfinished_turn(reply_text, has_active_tools=(active_tools is None or bool(active_tools)))
                     ):
                         unfinished_nudge_sent = True
+                        if not reply_text and self.compactor is not None and len(working_history) > 2:
+                            try:
+                                tight_budget = max(256, int((dynamic_budget or 1024) * 0.6))
+                                working_history, _ = await self.compactor.compact(
+                                    working_history,
+                                    budget_override=tight_budget,
+                                    session_id=session_id,
+                                )
+                            except Exception:
+                                pass
                         if not reply_text:
                             empty_asst = ChatMessage(role=Role.ASSISTANT, content="(no output)")
                             working_history.append(empty_asst)
@@ -960,7 +987,10 @@ class AgentOrchestrator:
                     # Truthfulness guard (deterministic, no extra model call unless misleading)
                     if failed_tool_records and reply_text:
                         r_low = reply_text.lower()
-                        claims_success = bool(re.search(r"\b(done|completed|verified|successfully|created)\b", r_low))
+                        claims_success = bool(
+                            re.search(r"\b(done|completed|verified|successfully)\b", r_low)
+                            or re.search(r"(?<!\bnot\s)(?<!\bbe\s)\bcreated\b", r_low)
+                        )
                         mentions_failure = any(
                             w in r_low
                             for w in (
@@ -974,7 +1004,10 @@ class AgentOrchestrator:
                                 failed_summary = "; ".join(f"{f['tool']} ({f['detail']})" for f in failed_tool_records)
                                 reprompt_msg = ChatMessage(
                                     role=Role.USER,
-                                    content=f"These tool calls failed: {failed_summary}. Report accurately what succeeded and what failed.",
+                                    content=(
+                                        f"These tool calls failed: {failed_summary}. "
+                                        "Report ONLY what actually happened in the tool outputs above. Do NOT invent or assume any actions succeeded."
+                                    ),
                                 )
                                 working_history.append(reprompt_msg.model_copy(deep=True))
                                 if reply_text:
@@ -999,6 +1032,19 @@ class AgentOrchestrator:
                             evt_out = TokenChunk(text=extra_out)
                             await _emit_and_yield(evt_out)
                             yield evt_out
+
+                    if (
+                        not reply_text.strip()
+                        and model_num_ctx is not None
+                        and usage_totals.get("max_prompt_tokens", 0) >= max(256, model_num_ctx - 64)
+                    ):
+                        reply_text = (
+                            f"[Context window full ({usage_totals['max_prompt_tokens']}/{model_num_ctx} tokens): "
+                            "no room left for the model to reply. Run /clear to reset session history or reduce active tools.]"
+                        )
+                        evt_ctx = TokenChunk(text=reply_text)
+                        await _emit_and_yield(evt_ctx)
+                        yield evt_ctx
 
                     if reply_text:
                         history.append(ChatMessage(role=Role.ASSISTANT, content=reply_text))
@@ -1190,6 +1236,11 @@ class AgentOrchestrator:
                         is_error = True
                         safe_err = sanitize_error_message(pde)
                         res_str = f"Permission denied for tool '{tc.name}': {safe_err}"
+                        if "approval denied" in safe_err.lower() or "rejected" in safe_err.lower():
+                            res_str += (
+                                " The user explicitly denied this action. Do not retry it or attempt a workaround "
+                                "with another tool; acknowledge the denial and ask how the user wants to proceed."
+                            )
                     except Exception as err:
                         is_error = True
                         safe_err = sanitize_error_message(err)

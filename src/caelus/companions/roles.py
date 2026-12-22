@@ -31,16 +31,88 @@ DEFAULT_SPECIALIST_ROLE_ID = SpecialistRoleId.COMPANION.value
 LOCAL_MAX_TOOLS = 8
 
 
+_LOCAL_INTENT_PRIORITY: Dict[str, Tuple[str, ...]] = {
+    "coding": (
+        "read_file",
+        "edit_file",
+        "write_file",
+        "list_directory",
+        "grep_search",
+        "glob_files",
+        "powershell_exec",
+        "run_build_tests",
+        "find_symbols",
+        "get_file_outline",
+        "request_tools",
+    ),
+    "desktop": (
+        "open_application",
+        "focus_application",
+        "uia_inspect_window",
+        "screen_som_annotate",
+        "uia_click_mark",
+        "uia_click_element",
+        "uia_type_field",
+        "clipboard_read",
+        "clipboard_write",
+        "request_tools",
+    ),
+    "research": (
+        "search_obsidian_vault",
+        "query_knowledge_graph",
+        "search_local_history",
+        "http_fetch",
+        "read_file",
+        "write_obsidian_note",
+        "browser_navigate",
+        "request_tools",
+    ),
+    "research_files": (
+        "list_directory",
+        "read_file",
+        "glob_files",
+        "search_obsidian_vault",
+        "search_local_history",
+        "http_fetch",
+        "write_file",
+        "request_tools",
+    ),
+    "default": (
+        "list_directory",
+        "read_file",
+        "write_file",
+        "edit_file",
+        "grep_search",
+        "glob_files",
+        "powershell_exec",
+        "search_local_history",
+        "http_fetch",
+        "request_tools",
+    ),
+}
+
+
 def cap_tools_for_local_tier(
     tools: List[Any],
     tier: str = "local",
     max_tools: int = LOCAL_MAX_TOOLS,
     task_intent: Optional[str] = None,
 ) -> List[Any]:
-    """Caps authorized tool definitions for local-4B turns while preserving RBAC order."""
+    """Caps authorized tool definitions for local-4B turns using intent priority while preserving RBAC."""
     if not tools or tier != "local" or max_tools <= 0 or len(tools) <= max_tools:
         return list(tools)
-    return list(tools[:max_tools])
+    priority = _LOCAL_INTENT_PRIORITY.get((task_intent or "default").lower(), _LOCAL_INTENT_PRIORITY["default"])
+    rank_map = {name: idx for idx, name in enumerate(priority)}
+
+    def _tool_name(item: Any) -> str:
+        if isinstance(item, dict):
+            fn = item.get("function") if isinstance(item.get("function"), dict) else {}
+            return str(item.get("name") or fn.get("name") or "")
+        return str(getattr(item, "name", "") or "")
+
+    indexed = list(enumerate(tools))
+    indexed.sort(key=lambda pair: (rank_map.get(_tool_name(pair[1]), len(rank_map)), pair[0]))
+    return [item for _, item in indexed[:max_tools]]
 
 _TIER_RANK: Dict[PermissionTier, int] = {
     PermissionTier.TIER_1_READ_ONLY: 1,

@@ -843,7 +843,8 @@ class PolicyAuthorizer:
 
         # Dangerous command / interpreter-escape check
         if cap.command_arg_name and cap.command_arg_name in arguments:
-            cmd_match = check_dangerous_command(str(arguments[cap.command_arg_name]))
+            cmd_str = str(arguments[cap.command_arg_name])
+            cmd_match = check_dangerous_command(cmd_str)
             if cmd_match is not None:
                 self.audit_ledger.append_event(
                     session_id=session_id,
@@ -856,6 +857,22 @@ class PolicyAuthorizer:
                     error=f"Dangerous pattern '{cmd_match.pattern_name}': {cmd_match.reason}",
                 )
                 raise PermissionDeniedError(f"Blocked dangerous command ({cmd_match.pattern_name}): {cmd_match.reason}")
+
+            if tool_name == "powershell_exec" and self.process_guard is not None and hasattr(self.process_guard, "validate_powershell_command"):
+                try:
+                    self.process_guard.validate_powershell_command(cmd_str, cwd=self.workspace_root)
+                except (PermissionDeniedError, ValueError) as exc:
+                    self.audit_ledger.append_event(
+                        session_id=session_id,
+                        turn_id=turn_id,
+                        tool_name=tool_name,
+                        arguments=arguments,
+                        tier=cap.tier,
+                        decision="DENY",
+                        outcome="DENIED",
+                        error=str(exc),
+                    )
+                    raise PermissionDeniedError(str(exc)) from exc
 
         # 3. Path & Process Security Authorization
         c_tier = cap.tier.canonical()

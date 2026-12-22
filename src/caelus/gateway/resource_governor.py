@@ -161,6 +161,59 @@ class ResourceGovernor:
             return 1 if not is_local else 1
         return self.max_local_subagents if is_local else self.max_cloud_subagents
 
+    @staticmethod
+    def _is_model_resident(requested_model: str, running_models: List[Dict[str, Any]]) -> bool:
+        target = (requested_model or "").strip().lower()
+        if not target or not running_models:
+            return False
+        target_no_latest = target[:-7] if target.endswith(":latest") else target
+        for rm in running_models:
+            rname = str(rm.get("name") or "").strip().lower()
+            if not rname:
+                continue
+            rname_no_latest = rname[:-7] if rname.endswith(":latest") else rname
+            if rname == target or rname_no_latest == target_no_latest:
+                return True
+        return False
+
+    def _compute_num_ctx_override(
+        self,
+        snap: ResourceSnapshot,
+        requested_num_ctx: Optional[int],
+        requested_model: str = "",
+    ) -> Optional[int]:
+        if requested_num_ctx is None or requested_num_ctx <= 0:
+            return None
+        if snap.pressure_level == ResourcePressureLevel.NORMAL:
+            return None
+        # If the target model is ALREADY resident in VRAM, low free VRAM is caused by the model
+        # itself; do not shrink num_ctx (which would force Ollama to reload it) unless system RAM is critical.
+        model_resident = self._is_model_resident(requested_model, snap.running_ollama_models)
+        if model_resident and snap.ram_used_percent < self.ram_critical_pct:
+            if snap.ram_used_percent >= self.ram_elevated_pct and requested_num_ctx > self.elevated_max_ctx:
+                return self.elevated_max_ctx
+            return None
+        if requested_num_ctx > snap.recommended_max_ctx:
+            return snap.recommended_max_ctx
+        return None
+
+    def get_effective_num_ctx(
+        self,
+        requested_num_ctx: int,
+        ollama_url: Optional[str] = None,
+        requested_model: Optional[str] = None,
+    ) -> int:
+        """Returns the effective num_ctx after ResourceGovernor clamping (uses cached snapshot)."""
+        if requested_num_ctx <= 0:
+            return requested_num_ctx
+        snap = self.get_snapshot(ollama_url=ollama_url, use_cache=True)
+        override = self._compute_num_ctx_override(
+            snap=snap,
+            requested_num_ctx=requested_num_ctx,
+            requested_model=requested_model or "",
+        )
+        return min(requested_num_ctx, override) if override is not None else requested_num_ctx
+
     async def prepare_local_inference(
         self,
         requested_model: str,
@@ -211,13 +264,11 @@ class ResourceGovernor:
             if clean_target:
                 self._active_gpu_model = clean_target
 
-            num_ctx_override: Optional[int] = None
-            if (
-                requested_num_ctx is not None
-                and snap.pressure_level != ResourcePressureLevel.NORMAL
-                and requested_num_ctx > snap.recommended_max_ctx
-            ):
-                num_ctx_override = snap.recommended_max_ctx
+            num_ctx_override = self._compute_num_ctx_override(
+                snap=snap,
+                requested_num_ctx=requested_num_ctx,
+                requested_model=clean_target,
+            )
 
             return {
                 "evicted_models": evicted,
