@@ -44,6 +44,8 @@ export interface ChatThread {
   id: string;
   title: string;
   companion: CharacterFamily;
+  mode?: "chat" | "project";
+  workspaceRoot?: string;
   createdAt: string;
   updatedAt: number;
   messages: ChatMessage[];
@@ -51,7 +53,12 @@ export interface ChatThread {
 
 interface ConversationPageProps {
   messages: ChatMessage[];
-  onSendMessage: (text: string, roleOverride?: SpecialistRoleId, imageDataUrl?: string) => Promise<void | boolean>;
+  onSendMessage: (
+    text: string,
+    roleOverride?: SpecialistRoleId,
+    imageDataUrl?: string,
+    chatModeOverride?: "chat" | "project",
+  ) => Promise<void | boolean>;
   isGenerating: boolean;
   streamingText?: string;
   streamingStatus?: string;
@@ -63,6 +70,8 @@ interface ConversationPageProps {
   activeThreadId: string;
   onSelectThread: (threadId: string) => void;
   onNewThread: () => void;
+  onNewProjectThread?: () => void;
+  onChangeProjectFolder?: (threadId: string) => void;
   onDeleteThread: (threadId: string) => void;
   selectedFamily: CharacterFamily;
   onSelectFamily: (family: CharacterFamily) => void;
@@ -111,6 +120,8 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
   activeThreadId,
   onSelectThread,
   onNewThread,
+  onNewProjectThread,
+  onChangeProjectFolder,
   onDeleteThread,
   selectedFamily,
   onSelectFamily,
@@ -250,6 +261,13 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
   const endRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
+  const activeThreadObj = threads.find((t) => t.id === activeThreadId);
+  const isProjectMode = activeThreadObj?.mode === "project";
+  const activeWorkspaceRoot = activeThreadObj?.workspaceRoot || "";
+  const activeFolderName = activeWorkspaceRoot
+    ? activeWorkspaceRoot.split(/[\\/]/).filter(Boolean).pop() || activeWorkspaceRoot
+    : "";
+
   const textBeforeCursor = inputText.slice(0, Math.min(cursorPos, inputText.length));
   const mentionMatch = /(?:^|\s)@([^\s@]*)$/.exec(textBeforeCursor);
   const mentionQuery = mentionMatch ? mentionMatch[1] : null;
@@ -267,7 +285,7 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
 
   useEffect(() => {
     setMentionFiles([]);
-    if (mentionQuery === null || workspaceFiles.length === 0) {
+    if (!isProjectMode || mentionQuery === null || workspaceFiles.length === 0) {
       return;
     }
     const ctrl = new AbortController();
@@ -278,7 +296,7 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
       }
     });
     return () => ctrl.abort();
-  }, [mentionQuery, workspaceFiles]);
+  }, [isProjectMode, mentionQuery, workspaceFiles]);
 
   const applyMention = (filePath: string) => {
     if (!mentionMatch) return;
@@ -445,22 +463,44 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
           gap: "12px",
         }}
       >
-        <button
-          onClick={onNewThread}
-          style={{
-            width: "100%",
-            padding: "9px 12px",
-            borderRadius: "999px",
-            border: "none",
-            background: "var(--text-primary)",
-            color: "var(--bg-deep)",
-            fontSize: "13px",
-            fontWeight: 600,
-            cursor: "pointer",
-          }}
-        >
-          + New Chat
-        </button>
+        <div style={{ display: "flex", gap: "6px" }}>
+          <button
+            onClick={onNewThread}
+            style={{
+              flex: 1,
+              padding: "9px 10px",
+              borderRadius: "999px",
+              border: "none",
+              background: "var(--text-primary)",
+              color: "var(--bg-deep)",
+              fontSize: "12.5px",
+              fontWeight: 600,
+              cursor: "pointer",
+            }}
+          >
+            + New Chat
+          </button>
+          {onNewProjectThread && (
+            <button
+              type="button"
+              onClick={onNewProjectThread}
+              title="Start a Project Chat bound to a folder on your PC"
+              style={{
+                border: "1px solid rgba(34, 211, 238, 0.45)",
+                background: "rgba(34, 211, 238, 0.12)",
+                color: "#67e8f9",
+                borderRadius: "999px",
+                padding: "9px 10px",
+                fontSize: "12.5px",
+                fontWeight: 600,
+                cursor: "pointer",
+                whiteSpace: "nowrap",
+              }}
+            >
+              + Project
+            </button>
+          )}
+        </div>
 
         <div className="font-mono" style={{ fontSize: "10px", opacity: 0.5, letterSpacing: "0.08em", padding: "0 4px" }}>
           HISTORY ({threads.length})
@@ -497,8 +537,15 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
                   >
                     {t.title}
                   </div>
-                  <div style={{ fontSize: "11px", opacity: 0.5, marginTop: "2px" }}>
-                    {t.companion.charAt(0).toUpperCase() + t.companion.slice(1)} · {t.createdAt}
+                  <div style={{ fontSize: "11px", opacity: t.mode === "project" ? 0.9 : 0.5, marginTop: "2px", color: t.mode === "project" ? "#67e8f9" : undefined }}>
+                    {t.mode === "project"
+                      ? (() => {
+                          const folderLabel = t.workspaceRoot
+                            ? t.workspaceRoot.split(/[\\/]/).filter(Boolean).pop() || t.workspaceRoot
+                            : "";
+                          return folderLabel ? `Project · ${folderLabel}` : "Project";
+                        })()
+                      : `${t.companion.charAt(0).toUpperCase() + t.companion.slice(1)} · ${t.createdAt}`}
                   </div>
                 </div>
                 {threads.length > 1 && (
@@ -617,6 +664,105 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
           </div>
         </div>
 
+        {/* Active Mode / Project Folder Bar */}
+        <div
+          style={{
+            padding: "7px 22px",
+            borderBottom: "1px solid var(--border-subtle)",
+            background: "rgba(255, 255, 255, 0.02)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: "10px",
+            fontSize: "12px",
+          }}
+        >
+          {isProjectMode ? (
+            <>
+              <div style={{ display: "flex", alignItems: "center", gap: "8px", minWidth: 0, flex: 1 }}>
+                <span
+                  className="font-mono"
+                  style={{
+                    fontSize: "10px",
+                    fontWeight: 600,
+                    padding: "2px 7px",
+                    borderRadius: "999px",
+                    border: "1px solid rgba(34, 211, 238, 0.45)",
+                    background: "rgba(34, 211, 238, 0.14)",
+                    color: "#67e8f9",
+                    flexShrink: 0,
+                  }}
+                >
+                  PROJECT
+                </span>
+                <span
+                  className="font-mono"
+                  title={activeWorkspaceRoot}
+                  style={{
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
+                    whiteSpace: "nowrap",
+                    color: "var(--text-secondary)",
+                    minWidth: 0,
+                  }}
+                >
+                  {activeWorkspaceRoot}
+                </span>
+              </div>
+              {onChangeProjectFolder && (
+                <button
+                  type="button"
+                  className="caelus-chip"
+                  onClick={() => onChangeProjectFolder(activeThreadId)}
+                  style={{ padding: "3px 10px", fontSize: "11px", flexShrink: 0 }}
+                >
+                  Change Folder
+                </button>
+              )}
+            </>
+          ) : (
+            <>
+              <div style={{ display: "flex", alignItems: "center", gap: "8px", minWidth: 0, flex: 1 }}>
+                <span
+                  className="font-mono"
+                  style={{
+                    fontSize: "10px",
+                    fontWeight: 600,
+                    padding: "2px 7px",
+                    borderRadius: "999px",
+                    border: "1px solid var(--border-subtle)",
+                    background: "rgba(255, 255, 255, 0.05)",
+                    color: "var(--text-secondary)",
+                    flexShrink: 0,
+                  }}
+                >
+                  GENERAL CHAT
+                </span>
+                <span
+                  style={{
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
+                    whiteSpace: "nowrap",
+                    color: "var(--text-muted)",
+                  }}
+                >
+                  Conversation only — local files &amp; terminal tools disabled
+                </span>
+              </div>
+              {onNewProjectThread && (
+                <button
+                  type="button"
+                  className="caelus-chip"
+                  onClick={onNewProjectThread}
+                  style={{ padding: "3px 10px", fontSize: "11px", flexShrink: 0 }}
+                >
+                  Open Project Folder...
+                </button>
+              )}
+            </>
+          )}
+        </div>
+
         {/* Messages Stream */}
         <div style={{ flex: 1, overflowY: "auto", padding: "24px 28px" }}>
           <div style={{ maxWidth: "740px", margin: "0 auto", display: "flex", flexDirection: "column", gap: "16px" }}>
@@ -712,43 +858,60 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
                     ) : (
                       <MarkdownText content={msg.content} />
                     )}
-                    {msg.citations && msg.citations.length > 0 && (
-                      <div style={{ marginTop: "8px", display: "flex", flexWrap: "wrap", gap: "6px" }}>
-                        {msg.citations.map((cite, cIdx) => {
-                          const tier = cite.trust_tier || "local_verified";
-                          const tierColor =
-                            tier === "local_verified"
-                              ? "#2dd4bf"
-                              : tier === "web_cited"
-                                ? "#60a5fa"
-                                : "#f59e0b";
-                          return (
-                            <span
-                              key={`${msg.id}_cite_${cIdx}`}
-                              className="font-mono"
-                              style={{
-                                display: "inline-block",
-                                maxWidth: "340px",
-                                overflow: "hidden",
-                                textOverflow: "ellipsis",
-                                whiteSpace: "nowrap",
-                                verticalAlign: "bottom",
-                                fontSize: "10px",
-                                padding: "2px 7px",
-                                borderRadius: "4px",
-                                border: `1px solid ${tierColor}55`,
-                                background: "rgba(15, 23, 42, 0.55)",
-                                color: tierColor,
-                              }}
-                              title={cite.source_url || cite.category || tier}
-                            >
-                              {tier}
-                              {cite.source_url ? ` · ${cite.source_url}` : cite.category ? ` · ${cite.category}` : ""}
-                            </span>
-                          );
-                        })}
-                      </div>
-                    )}
+                    {(() => {
+                      if (!msg.citations || msg.citations.length === 0) return null;
+                      const seen = new Set<string>();
+                      const visibleCitations = msg.citations.filter((cite) => {
+                        if (
+                          !cite.source_url &&
+                          (cite.category === "conversation_history" || cite.category === "chat_history")
+                        ) {
+                          return false;
+                        }
+                        const key = `${cite.trust_tier || "local_verified"}|${cite.source_url || cite.category || ""}`;
+                        if (seen.has(key)) return false;
+                        seen.add(key);
+                        return true;
+                      });
+                      if (visibleCitations.length === 0) return null;
+                      return (
+                        <div style={{ marginTop: "8px", display: "flex", flexWrap: "wrap", gap: "6px" }}>
+                          {visibleCitations.map((cite, cIdx) => {
+                            const tier = cite.trust_tier || "local_verified";
+                            const tierColor =
+                              tier === "local_verified"
+                                ? "#2dd4bf"
+                                : tier === "web_cited"
+                                  ? "#60a5fa"
+                                  : "#f59e0b";
+                            return (
+                              <span
+                                key={`${msg.id}_cite_${cIdx}`}
+                                className="font-mono"
+                                style={{
+                                  display: "inline-block",
+                                  maxWidth: "340px",
+                                  overflow: "hidden",
+                                  textOverflow: "ellipsis",
+                                  whiteSpace: "nowrap",
+                                  verticalAlign: "bottom",
+                                  fontSize: "10px",
+                                  padding: "2px 7px",
+                                  borderRadius: "4px",
+                                  border: `1px solid ${tierColor}55`,
+                                  background: "rgba(15, 23, 42, 0.55)",
+                                  color: tierColor,
+                                }}
+                                title={cite.source_url || cite.category || tier}
+                              >
+                                {tier}
+                                {cite.source_url ? ` · ${cite.source_url}` : cite.category ? ` · ${cite.category}` : ""}
+                              </span>
+                            );
+                          })}
+                        </div>
+                      );
+                    })()}
                     {msg.traces && msg.traces.length > 0 && (
                       <div style={{ marginTop: "10px", display: "flex", flexDirection: "column", gap: "6px" }}>
                         {msg.traces.map((tr, tIdx) => {
@@ -1049,20 +1212,22 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
               gap: "10px",
             }}
           >
-            <button
-              type="button"
-              className="caelus-chip"
-              title="Attach a workspace file (@)"
-              onClick={() => {
-                const next = inputText.endsWith(" ") || !inputText ? `${inputText}@` : `${inputText} @`;
-                setInputText(next);
-                setCursorPos(next.length);
-                setTimeout(() => textareaRef.current?.focus(), 20);
-              }}
-              style={{ alignSelf: "center", padding: "6px 10px" }}
-            >
-              @ File
-            </button>
+            {isProjectMode && (
+              <button
+                type="button"
+                className="caelus-chip"
+                title="Attach a workspace file (@)"
+                onClick={() => {
+                  const next = inputText.endsWith(" ") || !inputText ? `${inputText}@` : `${inputText} @`;
+                  setInputText(next);
+                  setCursorPos(next.length);
+                  setTimeout(() => textareaRef.current?.focus(), 20);
+                }}
+                style={{ alignSelf: "center", padding: "6px 10px" }}
+              >
+                @ File
+              </button>
+            )}
             <button
               type="button"
               className="caelus-chip"
@@ -1126,7 +1291,11 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
             )}
             <textarea
               ref={textareaRef}
-              placeholder={`Message ${activeMeta.label}...`}
+              placeholder={
+                isProjectMode && activeFolderName
+                  ? `Ask or edit files in ${activeFolderName}...`
+                  : `Message ${activeMeta.label}...`
+              }
               rows={1}
               value={inputText}
               onChange={(e) => {

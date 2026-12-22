@@ -24,6 +24,8 @@ export const SecurityClearanceModal: React.FC<SecurityClearanceModalProps> = ({
   const [countdown, setCountdown] = useState(30);
   const [doubleConfirmChecked, setDoubleConfirmChecked] = useState(false);
   const [clickjackProtected, setClickjackProtected] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
+  const submittedRef = useRef(false);
 
   const onDenyRef = useRef(onDeny);
   useEffect(() => {
@@ -34,6 +36,8 @@ export const SecurityClearanceModal: React.FC<SecurityClearanceModalProps> = ({
   useEffect(() => {
     setClickjackProtected(true);
     setDoubleConfirmChecked(false);
+    setSubmitting(false);
+    submittedRef.current = false;
     setCountdown(request.timeout_sec && request.timeout_sec > 0 ? request.timeout_sec : 30);
     const timer = setTimeout(() => setClickjackProtected(false), 500);
     return () => clearTimeout(timer);
@@ -48,10 +52,29 @@ export const SecurityClearanceModal: React.FC<SecurityClearanceModalProps> = ({
   }, [request.id]);
 
   useEffect(() => {
-    if (countdown === 0) {
+    if (countdown === 0 && !submittedRef.current) {
+      submittedRef.current = true;
+      setSubmitting(true);
       onDenyRef.current(request.id);
     }
   }, [countdown, request.id]);
+
+  const handleDenyClick = () => {
+    if (submitting || submittedRef.current) return;
+    submittedRef.current = true;
+    setSubmitting(true);
+    onDeny(request.id);
+  };
+
+  const handleApproveClick = (
+    decision: "allow_once" | "allow_session",
+    doubleConfirmed: boolean,
+  ) => {
+    if (submitting || submittedRef.current) return;
+    submittedRef.current = true;
+    setSubmitting(true);
+    onApprove(request.id, decision, doubleConfirmed);
+  };
 
   const isHighRisk =
     !!request.requires_double_confirmation ||
@@ -117,24 +140,24 @@ export const SecurityClearanceModal: React.FC<SecurityClearanceModalProps> = ({
         <div className="terminal-actions-bar">
           <button
             className="btn-clearance-deny"
-            disabled={clickjackProtected}
-            onClick={() => onDeny(request.id)}
+            disabled={clickjackProtected || submitting}
+            onClick={handleDenyClick}
           >
             Deny & Abort
           </button>
           {!isHighRisk && (
             <button
               className="btn-clearance-approve"
-              disabled={clickjackProtected}
-              onClick={() => onApprove(request.id, "allow_session", false)}
+              disabled={clickjackProtected || submitting}
+              onClick={() => handleApproveClick("allow_session", false)}
             >
               Allow for Session
             </button>
           )}
           <button
             className="btn-clearance-approve"
-            disabled={clickjackProtected || (isHighRisk && !doubleConfirmChecked)}
-            onClick={() => onApprove(request.id, "allow_once", isHighRisk ? doubleConfirmChecked : false)}
+            disabled={clickjackProtected || submitting || (isHighRisk && !doubleConfirmChecked)}
+            onClick={() => handleApproveClick("allow_once", isHighRisk ? doubleConfirmChecked : false)}
           >
             Authorize Once
           </button>

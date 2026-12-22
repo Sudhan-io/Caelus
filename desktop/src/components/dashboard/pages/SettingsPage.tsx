@@ -47,6 +47,7 @@ interface SettingsPageProps {
   auditLocked?: boolean;
   shadowRules?: ShadowRuleItem[];
   onRecheckHealth?: () => Promise<void>;
+  onWorkspaceChanged?: (path: string) => void;
   initialCategory?: SettingsCategory;
   onClose?: () => void;
 }
@@ -83,6 +84,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   auditLocked = false,
   shadowRules = [],
   onRecheckHealth,
+  onWorkspaceChanged,
   initialCategory = "general",
   onClose,
 }) => {
@@ -266,7 +268,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       const clean = picked.trim();
       if (kind === "workspace") {
         setWorkspacePath(clean);
-        await invoke("complete_onboarding", { payload: { workspace_root: clean, terms_accepted: true } });
+        await invoke("set_workspace_root", { path: clean });
+        onWorkspaceChanged?.(clean);
         setPathStatus(`Workspace folder updated: ${clean}`);
       } else {
         setVaultPath(clean);

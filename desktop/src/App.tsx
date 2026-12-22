@@ -197,14 +197,27 @@ export default function App() {
   const [workspaceFiles, setWorkspaceFiles] = useState<string[]>([]);
   const [pendingFileInsert, setPendingFileInsert] = useState<string | null>(null);
 
+  const folderBaseName = (p: string): string =>
+    p.split(/[\\/]/).filter(Boolean).pop() || p;
+
   // Conversation Stream State — always starts with a fresh chat on each launch, preserving past threads
-  const createGreetingMessage = (fam: CharacterFamily, nameOverride?: string): ChatMessage => {
+  const createGreetingMessage = (
+    fam: CharacterFamily,
+    nameOverride?: string,
+    mode: "chat" | "project" = "chat",
+    workspaceRoot?: string,
+  ): ChatMessage => {
     const cleanName = (nameOverride ?? userName).trim();
     const prefix = cleanName ? `Welcome back, ${cleanName}. ` : "";
+    const famLabel = fam.charAt(0).toUpperCase() + fam.slice(1);
+    const content =
+      mode === "project" && workspaceRoot
+        ? `${prefix}Project workspace attached: ${workspaceRoot}. ${famLabel} is ready to inspect, edit, and run tests inside this folder.`
+        : `${prefix}${famLabel} is online and ready to help privately on your PC.`;
     return {
       id: `m_init_${Date.now()}`,
       role: "assistant",
-      content: `${prefix}${fam.charAt(0).toUpperCase() + fam.slice(1)} is online and ready to help privately on your PC.`,
+      content,
       timestamp: "Just now",
     };
   };
@@ -213,6 +226,7 @@ export default function App() {
     id: `chat_${Date.now()}`,
     title: "New chat",
     companion: characterFamily,
+    mode: "chat",
     createdAt: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
     updatedAt: Date.now(),
     messages: [createGreetingMessage(characterFamily)],
@@ -229,6 +243,8 @@ export default function App() {
     } catch {}
     return [initialThread];
   });
+  const threadsRef = useRef<ChatThread[]>(threads);
+  threadsRef.current = threads;
   const [activeThreadId, setActiveThreadId] = useState<string>(initialThread.id);
   const activeThreadIdRef = useRef<string>(activeThreadId);
   activeThreadIdRef.current = activeThreadId;
@@ -236,6 +252,13 @@ export default function App() {
   characterFamilyRef.current = characterFamily;
   const activeThread = threads.find((t) => t.id === activeThreadId) || threads[0];
   const messages = activeThread?.messages || [];
+
+  const refreshWorkspaceFiles = async () => {
+    try {
+      const files = await fetchWorkspaceFiles(1000);
+      setWorkspaceFiles(files);
+    } catch {}
+  };
 
   const persistThreads = (nextThreads: ChatThread[]) => {
     try {
@@ -293,23 +316,113 @@ export default function App() {
       id: `chat_${Date.now()}`,
       title: "New chat",
       companion: characterFamily,
+      mode: "chat",
       createdAt: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
       updatedAt: Date.now(),
-      messages: [createGreetingMessage(characterFamily, userName)],
+      messages: [createGreetingMessage(characterFamily, userName, "chat")],
     };
     setThreads((prev) => [fresh, ...prev]);
     setActiveThreadId(fresh.id);
   };
 
+  const handleNewProjectThread = async () => {
+    let cleanPath = "D:\\Projects\\Demo";
+    if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+      try {
+        const { invoke } = await import("@tauri-apps/api/core");
+        const picked = await invoke<string | null>("pick_folder", {
+          title: "Select Project Folder",
+        });
+        if (!picked || !picked.trim()) return;
+        cleanPath = picked.trim();
+        await invoke("set_workspace_root", { path: cleanPath });
+      } catch (err) {
+        setSpeechBubbleText(`Could not open project folder: ${String(err)}`);
+        setShowSpeechBubble(true);
+        return;
+      }
+    }
+    const fresh: ChatThread = {
+      id: `proj_${Date.now()}`,
+      title: folderBaseName(cleanPath),
+      mode: "project",
+      workspaceRoot: cleanPath,
+      companion: characterFamilyRef.current,
+      createdAt: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+      updatedAt: Date.now(),
+      messages: [createGreetingMessage(characterFamilyRef.current, userName, "project", cleanPath)],
+    };
+    setThreads((prev) => [fresh, ...prev]);
+    activeThreadIdRef.current = fresh.id;
+    setActiveThreadId(fresh.id);
+    handleSelectRole("architect");
+    void refreshWorkspaceFiles();
+    setActiveRoute("chat");
+  };
+
+  const handleChangeProjectFolder = async (threadId: string) => {
+    if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) return;
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      const picked = await invoke<string | null>("pick_folder", {
+        title: "Select Project Folder",
+      });
+      if (!picked || !picked.trim()) return;
+      const cleanPath = picked.trim();
+      await invoke("set_workspace_root", { path: cleanPath });
+      setThreads((prev) => {
+        const nextThreads = prev.map((t) => {
+          if (t.id !== threadId) return t;
+          const oldFolder = t.workspaceRoot ? folderBaseName(t.workspaceRoot) : "";
+          const nextTitle =
+            t.title === "New chat" || (oldFolder && t.title === oldFolder)
+              ? folderBaseName(cleanPath)
+              : t.title;
+          return {
+            ...t,
+            title: nextTitle,
+            mode: "project" as const,
+            workspaceRoot: cleanPath,
+            updatedAt: Date.now(),
+          };
+        });
+        persistThreads(nextThreads);
+        return nextThreads;
+      });
+      void refreshWorkspaceFiles();
+    } catch (err) {
+      setSpeechBubbleText(`Could not change project folder: ${String(err)}`);
+      setShowSpeechBubble(true);
+    }
+  };
+
   const handleSelectThread = (threadId: string) => {
     setActiveThreadId(threadId);
-    const found = threads.find((t) => t.id === threadId);
+    const found = threadsRef.current.find((t) => t.id === threadId);
     if (found && found.companion && found.companion !== characterFamily) {
       handleSelectFamily(found.companion);
+    }
+    if (
+      found?.mode === "project" &&
+      found.workspaceRoot &&
+      typeof window !== "undefined" &&
+      "__TAURI_INTERNALS__" in window
+    ) {
+      import("@tauri-apps/api/core")
+        .then(({ invoke }) =>
+          invoke("set_workspace_root", { path: found.workspaceRoot })
+            .then(() => refreshWorkspaceFiles())
+        )
+        .catch(() => {});
     }
   };
 
   const handleDeleteThread = (threadId: string) => {
+    if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+      import("@tauri-apps/api/core")
+        .then(({ invoke }) => invoke("clear_session", { sessionId: threadId }))
+        .catch(() => {});
+    }
     setThreads((prev) => {
       const remaining = prev.filter((t) => t.id !== threadId);
       if (remaining.length === 0) {
@@ -352,6 +465,7 @@ export default function App() {
     let unlistenDaemonEvt: (() => void) | undefined;
     let unlistenPinBtw: (() => void) | undefined;
     let unlistenAbort: (() => void) | undefined;
+    let unlistenProactive: (() => void) | undefined;
 
     const appendBtwPin = (pin: { prompt?: string; reply?: string }) => {
       const promptText = pin?.prompt;
@@ -442,13 +556,15 @@ export default function App() {
           if (cancelled) { uAbort(); return; }
           unlistenAbort = uAbort;
 
-          void listen<{ title?: string; body?: string }>("caelus://proactive-notification", (e) => {
+          const uProactive = await listen<{ title?: string; body?: string }>("caelus://proactive-notification", (e) => {
             if (cancelled) return;
             const title = e.payload?.title || "Proactive Suggestion";
             const body = e.payload?.body || "";
             setUnreadAlerts((n) => n + 1);
             setProactiveToast({ title, body });
           });
+          if (cancelled) { uProactive(); return; }
+          unlistenProactive = uProactive;
 
           // Flush any approvals that arrived while main window was closed/booting
           const { invoke } = await import("@tauri-apps/api/core");
@@ -525,6 +641,7 @@ export default function App() {
       if (unlistenDaemonEvt) unlistenDaemonEvt();
       if (unlistenPinBtw) unlistenPinBtw();
       if (unlistenAbort) unlistenAbort();
+      if (unlistenProactive) unlistenProactive();
     };
   }, []);
 
@@ -902,7 +1019,7 @@ export default function App() {
 
     window.addEventListener("keydown", handleGlobalKeyDown);
     return () => window.removeEventListener("keydown", handleGlobalKeyDown);
-  }, [isGenerating, commandPaletteOpen]);
+  }, [isGenerating, commandPaletteOpen, settingsOpen, guideOpen]);
 
   const turnCancelledRef = useRef(false);
 
@@ -911,8 +1028,14 @@ export default function App() {
     text: string,
     roleOverride?: SpecialistRoleId,
     imageDataUrl?: string,
+    chatModeOverride?: "chat" | "project",
   ): Promise<boolean> => {
     const targetThreadId = activeThreadIdRef.current;
+    const targetThread = threadsRef.current.find((t) => t.id === targetThreadId);
+    const effectiveChatMode: "chat" | "project" =
+      chatModeOverride ?? (targetThread?.mode === "project" ? "project" : "chat");
+    const effectiveWorkspaceRoot =
+      effectiveChatMode === "project" ? targetThread?.workspaceRoot : undefined;
     activeTurnThreadIdRef.current = targetThreadId;
     turnCancelledRef.current = false;
     setStreamingText("");
@@ -991,9 +1114,13 @@ export default function App() {
           if (p.sessionId && p.sessionId !== targetThreadId) return;
           if (p.event === "reset") {
             setStreamingText("");
-            failoverProviderUsed = p.failover_provider || "cloud";
-            setStreamingFailoverProvider(failoverProviderUsed);
-            setStreamingStatus(`Failing over to ${failoverProviderUsed}...`);
+            if (p.failover_provider) {
+              failoverProviderUsed = p.failover_provider;
+              setStreamingFailoverProvider(failoverProviderUsed);
+              setStreamingStatus(`Failing over to ${failoverProviderUsed}...`);
+            } else {
+              setStreamingStatus("Refining response...");
+            }
           } else if (p.event === "status" && p.status) {
             setStreamingStatus(p.status);
           } else if (p.event === "model_loading") {
@@ -1039,6 +1166,8 @@ export default function App() {
           sessionId: targetThreadId,
           ephemeral: false,
           imageDataUrl: imageDataUrl || undefined,
+          chatMode: effectiveChatMode,
+          workspaceRoot: effectiveWorkspaceRoot,
         });
         if (activeTurnSeqRef.current !== myTurnSeq) return false;
         const wasCancelled = turnCancelledRef.current;
@@ -1226,7 +1355,8 @@ export default function App() {
         });
       } catch (err) {
         const msg = `Approval RPC failed: ${String(err)}`;
-        setCompanionState("ERROR");
+        setApprovalQueue((prev) => prev.filter((item) => item.id !== targetId));
+        setCompanionState("IDLE");
         setSpeechBubbleText(msg);
         setShowSpeechBubble(true);
         setProactiveToast({ title: "Security Approval Error", body: msg });
@@ -1245,22 +1375,23 @@ export default function App() {
 
   const handleDenyAction = async (id?: string) => {
     const targetId = id || approvalRequest?.id || "";
+    let rpcError: string | null = null;
     if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window && targetId) {
       try {
         const { invoke } = await import("@tauri-apps/api/core");
         await invoke("submit_security_approval", { id: targetId, decision: "deny", approved: false });
       } catch (err) {
-        const msg = `Denial RPC failed: ${String(err)}`;
-        setCompanionState("ERROR");
-        setSpeechBubbleText(msg);
-        setShowSpeechBubble(true);
-        setProactiveToast({ title: "Security Denial Error", body: msg });
-        return;
+        rpcError = `Denial RPC failed: ${String(err)}`;
       }
     }
     setApprovalQueue((prev) => prev.filter((item) => item.id !== targetId));
     setCompanionState("IDLE");
-    setSpeechBubbleText("Action explicitly denied by operator. Operation halted.");
+    if (rpcError) {
+      setSpeechBubbleText(rpcError);
+      setProactiveToast({ title: "Security Denial Error", body: rpcError });
+    } else {
+      setSpeechBubbleText("Action explicitly denied by operator. Operation halted.");
+    }
     setShowSpeechBubble(true);
   };
 
@@ -1381,6 +1512,8 @@ export default function App() {
               activeThreadId={activeThreadId}
               onSelectThread={handleSelectThread}
               onNewThread={handleNewThread}
+              onNewProjectThread={() => void handleNewProjectThread()}
+              onChangeProjectFolder={(tid) => void handleChangeProjectFolder(tid)}
               onDeleteThread={handleDeleteThread}
               selectedFamily={characterFamily}
               onSelectFamily={handleSelectFamily}
@@ -1422,7 +1555,7 @@ export default function App() {
               onRunBuildCommand={(prompt) => {
                 handleSelectRole("architect");
                 setActiveRoute("chat");
-                void handleSendMessage(prompt, "architect");
+                void handleSendMessage(prompt, "architect", undefined, "project");
               }}
             />
           )}
@@ -1591,6 +1724,7 @@ export default function App() {
               auditLocked={auditLocked}
               shadowRules={shadowRules}
               onRecheckHealth={checkHealth}
+              onWorkspaceChanged={() => void refreshWorkspaceFiles()}
               initialCategory={settingsCategory}
               onClose={() => setSettingsOpen(false)}
               onRestored={async () => {

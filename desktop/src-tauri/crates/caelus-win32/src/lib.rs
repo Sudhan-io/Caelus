@@ -112,12 +112,11 @@ pub fn format_user_pipe_sddl(sid: &str) -> String {
 }
 
 #[cfg(target_os = "windows")]
-pub fn pick_folder_dialog(title: Option<&str>) -> Option<String> {
+fn pick_folder_dialog_legacy(title_str: &str, owner_hwnd: Option<isize>) -> Option<String> {
     use std::ffi::c_void;
     use std::os::windows::ffi::OsStrExt;
     use std::ptr;
 
-    const COINIT_APARTMENTTHREADED: u32 = 0x2;
     const BIF_RETURNONLYFSDIRS: u32 = 0x0001;
     const BIF_EDITBOX: u32 = 0x0010;
     const BIF_NEWDIALOGSTYLE: u32 = 0x0040;
@@ -143,12 +142,9 @@ pub fn pick_folder_dialog(title: Option<&str>) -> Option<String> {
 
     #[link(name = "ole32")]
     extern "system" {
-        fn CoInitializeEx(pvReserved: *mut c_void, dwCoInit: u32) -> i32;
         fn CoTaskMemFree(pv: *mut c_void);
-        fn CoUninitialize();
     }
 
-    let title_str = title.unwrap_or("Select Folder");
     let title_wide: Vec<u16> = std::ffi::OsStr::new(title_str)
         .encode_wide()
         .chain(std::iter::once(0))
@@ -157,10 +153,8 @@ pub fn pick_folder_dialog(title: Option<&str>) -> Option<String> {
     let mut path_buf = vec![0u16; 32768];
 
     unsafe {
-        let hr = CoInitializeEx(ptr::null_mut(), COINIT_APARTMENTTHREADED);
-        let did_init = hr == 0 || hr == 1;
         let mut bi = BROWSEINFOW {
-            hwndOwner: ptr::null_mut(),
+            hwndOwner: owner_hwnd.unwrap_or(0) as *mut c_void,
             pidlRoot: ptr::null(),
             pszDisplayName: display_buf.as_mut_ptr(),
             lpszTitle: title_wide.as_ptr(),
@@ -180,11 +174,172 @@ pub fn pick_folder_dialog(title: Option<&str>) -> Option<String> {
             }
             CoTaskMemFree(pidl);
         }
+        out
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub fn pick_folder_dialog_with_owner(title: Option<&str>, owner_hwnd: Option<isize>) -> Option<String> {
+    let title_owned = title.unwrap_or("Select Folder").to_string();
+    std::thread::Builder::new()
+        .name("caelus-folder-picker".to_string())
+        .spawn(move || pick_folder_dialog_sta(&title_owned, owner_hwnd))
+        .ok()
+        .and_then(|h| h.join().ok())
+        .flatten()
+}
+
+#[cfg(target_os = "windows")]
+fn pick_folder_dialog_sta(title_str: &str, owner_hwnd: Option<isize>) -> Option<String> {
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+    use std::ptr;
+
+    #[repr(C)]
+    struct GUID {
+        data1: u32,
+        data2: u16,
+        data3: u16,
+        data4: [u8; 8],
+    }
+
+    const CLSID_FILE_OPEN_DIALOG: GUID = GUID {
+        data1: 0xDC1C_5A9C,
+        data2: 0xE88A,
+        data3: 0x4DDE,
+        data4: [0xA5, 0xA1, 0x60, 0xF8, 0x2A, 0x20, 0xAE, 0xF7],
+    };
+    const IID_I_FILE_DIALOG: GUID = GUID {
+        data1: 0x42F8_5136,
+        data2: 0xDB7E,
+        data3: 0x439C,
+        data4: [0x85, 0xF1, 0xE4, 0x07, 0x5D, 0x13, 0x5F, 0xC8],
+    };
+
+    const CLSCTX_INPROC_SERVER: u32 = 0x1;
+    const COINIT_APARTMENTTHREADED: u32 = 0x2;
+    const COINIT_DISABLE_OLE1DDE: u32 = 0x4;
+    const FOS_PICKFOLDERS: u32 = 0x0000_0020;
+    const FOS_FORCEFILESYSTEM: u32 = 0x0000_0040;
+    const FOS_PATHMUSTEXIST: u32 = 0x0000_0800;
+    const SIGDN_FILESYSPATH: u32 = 0x8005_8000;
+    const HRESULT_ERROR_CANCELLED: i32 = 0x8007_04C7u32 as i32;
+
+    #[link(name = "ole32")]
+    extern "system" {
+        fn CoInitializeEx(pv_reserved: *mut c_void, dw_co_init: u32) -> i32;
+        fn CoUninitialize();
+        fn CoCreateInstance(
+            rclsid: *const GUID,
+            p_unk_outer: *mut c_void,
+            dw_cls_context: u32,
+            riid: *const GUID,
+            ppv: *mut *mut c_void,
+        ) -> i32;
+        fn CoTaskMemFree(pv: *mut c_void);
+    }
+
+    type ReleaseFn = unsafe extern "system" fn(*mut c_void) -> u32;
+    type ShowFn = unsafe extern "system" fn(*mut c_void, *mut c_void) -> i32;
+    type SetOptionsFn = unsafe extern "system" fn(*mut c_void, u32) -> i32;
+    type GetOptionsFn = unsafe extern "system" fn(*mut c_void, *mut u32) -> i32;
+    type SetTitleFn = unsafe extern "system" fn(*mut c_void, *const u16) -> i32;
+    type GetResultFn = unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> i32;
+    type GetDisplayNameFn = unsafe extern "system" fn(*mut c_void, u32, *mut *mut u16) -> i32;
+
+    unsafe {
+        let hr_init = CoInitializeEx(
+            ptr::null_mut(),
+            COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE,
+        );
+        let did_init = hr_init >= 0;
+
+        let mut dialog_ptr: *mut c_void = ptr::null_mut();
+        let hr_create = CoCreateInstance(
+            &CLSID_FILE_OPEN_DIALOG,
+            ptr::null_mut(),
+            CLSCTX_INPROC_SERVER,
+            &IID_I_FILE_DIALOG,
+            &mut dialog_ptr,
+        );
+        if hr_create < 0 || dialog_ptr.is_null() {
+            let fallback = pick_folder_dialog_legacy(title_str, owner_hwnd);
+            if did_init {
+                CoUninitialize();
+            }
+            return fallback;
+        }
+
+        let dlg_vtbl = *(dialog_ptr as *const *const *const c_void);
+        let dlg_release: ReleaseFn = std::mem::transmute(*dlg_vtbl.add(2));
+        let dlg_show: ShowFn = std::mem::transmute(*dlg_vtbl.add(3));
+        let dlg_set_options: SetOptionsFn = std::mem::transmute(*dlg_vtbl.add(9));
+        let dlg_get_options: GetOptionsFn = std::mem::transmute(*dlg_vtbl.add(10));
+        let dlg_set_title: SetTitleFn = std::mem::transmute(*dlg_vtbl.add(17));
+        let dlg_get_result: GetResultFn = std::mem::transmute(*dlg_vtbl.add(20));
+
+        let mut opts: u32 = 0;
+        if dlg_get_options(dialog_ptr, &mut opts) >= 0 {
+            let _ = dlg_set_options(
+                dialog_ptr,
+                opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST,
+            );
+        }
+
+        let title_wide: Vec<u16> = std::ffi::OsStr::new(title_str)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let _ = dlg_set_title(dialog_ptr, title_wide.as_ptr());
+
+        let hwnd = owner_hwnd.unwrap_or(0) as *mut c_void;
+        let hr_show = dlg_show(dialog_ptr, hwnd);
+        let mut out: Option<String> = None;
+
+        if hr_show == 0 {
+            let mut item_ptr: *mut c_void = ptr::null_mut();
+            if dlg_get_result(dialog_ptr, &mut item_ptr) >= 0 && !item_ptr.is_null() {
+                let item_vtbl = *(item_ptr as *const *const *const c_void);
+                let item_release: ReleaseFn = std::mem::transmute(*item_vtbl.add(2));
+                let item_get_display_name: GetDisplayNameFn =
+                    std::mem::transmute(*item_vtbl.add(5));
+
+                let mut wide_path_ptr: *mut u16 = ptr::null_mut();
+                if item_get_display_name(item_ptr, SIGDN_FILESYSPATH, &mut wide_path_ptr) >= 0
+                    && !wide_path_ptr.is_null()
+                {
+                    let mut len = 0usize;
+                    while *wide_path_ptr.add(len) != 0 {
+                        len += 1;
+                    }
+                    if len > 0 {
+                        let slice = std::slice::from_raw_parts(wide_path_ptr, len);
+                        out = Some(String::from_utf16_lossy(slice));
+                    }
+                    CoTaskMemFree(wide_path_ptr as *mut c_void);
+                }
+                item_release(item_ptr);
+            }
+        } else if hr_show == HRESULT_ERROR_CANCELLED {
+            out = None;
+        }
+
+        dlg_release(dialog_ptr);
         if did_init {
             CoUninitialize();
         }
         out
     }
+}
+
+#[cfg(target_os = "windows")]
+pub fn pick_folder_dialog(title: Option<&str>) -> Option<String> {
+    pick_folder_dialog_with_owner(title, None)
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn pick_folder_dialog_with_owner(_title: Option<&str>, _owner_hwnd: Option<isize>) -> Option<String> {
+    None
 }
 
 #[cfg(not(target_os = "windows"))]

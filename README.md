@@ -1,61 +1,61 @@
 # CAELUS — Personal AI Desktop Assistant for Windows 11
 
-**Caelus** is an open-source, local-first personal AI desktop assistant engineered specifically for **Windows 10 and Windows 11**. 
+**Caelus** is an open-source, local-first personal AI desktop assistant engineered for **Windows 10 and Windows 11**.
 
-Engineered with a local-first architecture, Caelus runs large language models on local hardware (via Ollama) with optional cloud failover, alongside neural speech recognition and high-fidelity text-to-speech synthesis. Actual hardware utilization depends on the selected model, runtime, and system configuration. All autonomous actions are governed by an interactive 3-Tier Security Firewall designed to prevent unrestricted shell execution.
+Caelus runs large language models locally via Ollama with optional cloud failover, alongside neural speech recognition, offline text-to-speech synthesis, and a Tauri v2 desktop workspace. Every autonomous action is governed by a 3-Tier Interactive Security Firewall, Win32 Job Object sandboxing, and handle-first path confinement.
 
 ---
 
-## Current Development Status
+## Current Status
 
-> **Release Version:** **CAELUS v1.0.0 (Production Release)**  
-> Caelus is a local-first Windows 11 desktop & CLI AI assistant powered by a decoupled Python core daemon (`CaelusCoreService` / `caelus-daemon.exe`), a Tauri v2 + React + Rust native host (`CAELUS Desktop`), 16-byte binary framed Win32 Named Pipe IPC (`\\\\.\\pipe\\caelus-ipc-{sid}`), and a 3-Tier Interactive Security Firewall.
+> **Release Version:** **CAELUS v1.0.0**  
+> Powered by a decoupled Python core daemon (`CaelusCoreService`), a Tauri v2 + React + Rust native host (`CAELUS Desktop`), 16-byte binary framed Win32 Named Pipe IPC (`\\.\pipe\caelus-ipc-{sid}`), and a 3-Tier Interactive Security Firewall.
 
 ---
 
 ## What Caelus Does
 
-- **Dual-Surface Tauri v2 Desktop & CLI:** Features a frameless 3D holographic companion (`Satura`, `Luna`, `Orbita`, `Thena`) with global shortcuts (`Ctrl+Space`, `Ctrl+Shift+Space` PTT, `Ctrl+Alt+Escape` emergency abort), full desktop cockpit, first-run onboarding wizard, and full IPC CLI parity (`caelus`).
-- **Local-First Model Routing & Multi-Cloud Failover:** Streams from local Ollama (`llama3.2:3b` default, hardware-tiered sizing, embedding model filtering), with explicit consent-gated failover or cloud routing to **OpenRouter, Google Gemini, NVIDIA NIM, or FreeLLMAPI** (keys stored in Windows Credential Manager via DPAPI).
+- **Dual-Surface Tauri v2 Desktop & CLI:** Features a frameless floating companion (`Satura`, `Thena`, `Luna`, `Orbita`), full desktop cockpit, first-run onboarding wizard, and full IPC CLI parity (`caelus`).
+- **General Chat vs. Project Mode:** **General Chat** keeps local filesystem and shell tools disabled for fast, private conversation. **Project Mode** lets you pick any local folder via the native Windows File Explorer dialog and sandboxes all file inspection, editing, and build/test tools strictly inside that folder.
+- **Local-First Model Routing & Multi-Cloud Failover:** Streams from local Ollama (`llama3.2:3b` default; auto-selects an installed model if the default is not pulled) with optional consent-gated failover or cloud routing to **OpenRouter, Google Gemini, NVIDIA NIM, or FreeLLMAPI** (keys stored in Windows Credential Manager via DPAPI).
 - **Autonomous Task DAG & Coding Sandbox:** Decomposes multi-step objectives into verifiable DAGs (`TaskPlanner` / `TaskExecutor`), provides AST symbol indexing (`find_symbols`, `get_file_outline`), atomic multi-file patching with rollback (`apply_multi_file_patch`), and Profile B (2048 MB) sandboxed build/test execution (`run_build_tests`).
 - **3-Tier Interactive Security Firewall:** Tier 1 read-only autonomous, Tier 2 audited mutations, Tier 3 high-impact/build actions requiring explicit human confirmation over duplex Named Pipe IPC, plus Win32 Job Object Profiles A & B, handle-first `WindowsPathGuard`, and HMAC-SHA256 audit & tombstone ledgers.
-- **Tiered Memory, Obsidian & Diagnostics:** Hybrid vector + FTS5 memory with context compaction, optional Obsidian vault sync, fail-closed Quarantine Mode, `--safe-mode` recovery, encrypted `.caelus` backup/restore, and secret-scrubbed diagnostics export.
-- **Neural Voice Pipeline:** Faster-Whisper STT + Silero VAD + Kokoro-82M ONNX neural TTS (with Piper and Windows SAPI5 fallbacks) and debounced hold-to-talk PTT.
+- **Tiered Memory, Obsidian & Diagnostics:** Hybrid vector + FTS5 memory with context compaction, optional Obsidian vault sync, fail-closed Quarantine Mode, `--safe-mode` recovery, encrypted backup/restore, and secret-scrubbed diagnostics export.
+- **Neural Voice Pipeline:** Faster-Whisper STT + Silero VAD + Kokoro-82M ONNX neural TTS (with Piper and Windows SAPI5 fallbacks) and debounced push-to-talk.
 
 ---
 
 ## Architecture Overview
 
-```
-                      ┌───────────────────────────────────────────┐
-                      │    PySide6 Desktop GUI / CLI REPL         │
-                      │   (Floating Window, System Tray, Hotkey)  │
-                      └─────────────────────┬─────────────────────┘
-                                            │ User Prompts / Voice Input
-                                            ▼
-                      ┌───────────────────────────────────────────┐
-                      │       Cognitive Agent Orchestrator        │
-                      │  (Turn Loop, Memory Injection, Compactor) │
-                      └───────┬───────────────────────────┬───────┘
-                              │                           │
-                 Model Calls  │                           │ Tool Requests
-                              ▼                           ▼
-┌───────────────────────────────────────────┐   ┌───────────────────────────────────────────┐
-│           Model Gateway Router            │   │         3-Tier Security Firewall          │
-├─────────────────────┬─────────────────────┤   ├───────────────────────────────────────────┤
-│    Local Ollama     │   Cloud OpenRouter  │   │ Tier 1: Autonomous (read_file, list_dir)  │
-│  (Local inference)  │ (gemini-2.5-flash)  │   │ Tier 2: Audited (write_file, edit_file)   │
-│ (Streaming/Failover)│ (Keyring / Fallback)│   │ Tier 3: Human Approval (powershell_exec)  │
-└─────────────────────┴─────────────────────┘   └─────────────┬─────────────────────────────┘
-                                                              │
-                                                              ▼
-                                                ┌───────────────────────────┐
-                                                │      Execution Engine     │
-                                                │ - WindowsPathGuard        │
-                                                │ - WindowsProcessGuard     │
-                                                │   (Win32 Job Objects)     │
-                                                │ - SHA-256 AuditLedger     │
-                                                └───────────────────────────┘
+```text
+                ┌────────────────────────────────────────────────┐
+                │  Tauri v2 Desktop (React + Rust) / CLI REPL    │
+                │   (Workspace, Floating Companion, System Tray) │
+                └───────────────────────┬────────────────────────┘
+                                        │ Win32 Named Pipe IPC (\\.\pipe\caelus-ipc-{sid})
+                                        ▼
+                ┌────────────────────────────────────────────────┐
+                │           CaelusCoreService Daemon             │
+                │   (Orchestrator, Memory, Compactor, Voice)     │
+                └──────────┬──────────────────────────┬──────────┘
+                           │                          │
+              Model Calls  │                          │ Tool Requests
+                           ▼                          ▼
+┌──────────────────────────────────────────┐  ┌──────────────────────────────────────────┐
+│          Model Gateway Router            │  │        3-Tier Security Firewall          │
+├────────────────────┬─────────────────────┤  ├──────────────────────────────────────────┤
+│   Local Ollama     │  Cloud Providers    │  │ Tier 1: Autonomous (read_file, list_dir) │
+│ (Local inference)  │ (OpenRouter/Gemini/ │  │ Tier 2: Audited (write_file, edit_file)  │
+│ (Streaming/Local)  │  NVIDIA/FreeLLMAPI) │  │ Tier 3: Approval (powershell_exec, etc.) │
+└────────────────────┴─────────────────────┘  └────────────────────┬─────────────────────┘
+                                                                   │
+                                                                   ▼
+                                              ┌──────────────────────────────────────────┐
+                                              │            Execution Engine              │
+                                              │ - WindowsPathGuard (handle-first)        │
+                                              │ - WindowsProcessGuard (Job Objects)      │
+                                              │ - HMAC-SHA256 AuditLedger                │
+                                              └──────────────────────────────────────────┘
 ```
 
 ---
@@ -63,184 +63,166 @@ Engineered with a local-first architecture, Caelus runs large language models on
 ## Technology Stack
 
 - **Platform:** Windows 10 (Build 19041+) / Windows 11 (64-bit)
-- **Runtime:** Python >= 3.10 (64-bit)
-- **Desktop UI:** Tauri v2 + React 18 + TypeScript + Rust native host (`caelus-win32`, `caelus-sandbox`)
+- **Backend Runtime:** Python >= 3.10 (64-bit)
+- **Desktop UI & Native Host:** Tauri v2 + React 18 + TypeScript + Rust (`caelus-win32`, `caelus-sandbox`)
 - **CLI Interface:** Rich terminal rendering, Argparse (`caelus`, `caelus daemon`, `caelus backup`, `caelus diagnostics`)
-- **Local LLM Inference:** [Ollama](https://ollama.com/) (OpenAI-compatible local HTTP streaming)
+- **Local LLM Inference:** [Ollama](https://ollama.com/) (local HTTP streaming)
 - **Cloud Fallback Gateway:** OpenRouter, Google Gemini, NVIDIA NIM, and FreeLLMAPI via HTTPX; credentials stored in Windows Credential Manager via Keyring (DPAPI)
-- **Speech Recognition (STT):** Faster-Whisper (INT8 quantized CT2 models on CPU) + Silero VAD
-- **Speech Synthesis (TTS):** Kokoro-82M ONNX (primary 24kHz neural TTS), with fallbacks to Piper ONNX and Windows PowerShell SAPI5
-- **Task Planner & DAG:** Custom topological task scheduler with SQLite checkpoint storage
-- **Memory & Archival:** Active conversation context compactor, SQLite FTS5 full-text conversation archive, and curated declarative memory with FastEmbed (BGE-small-en-v1.5) embeddings & Reciprocal Rank Fusion (RRF) hybrid search
-- **Process Isolation:** Windows Job Objects (2 GB memory ceiling for tool execution, 1 GB for TTS child processes, execution timeouts, and process-tree termination via `KILL_ON_JOB_CLOSE`)
-- **Packaging:** PyInstaller `onedir` dual-target distribution (`Caelus.exe` GUI and `caelus-cli.exe` CLI)
+- **Speech Recognition (STT):** Faster-Whisper (INT8 quantized CT2) + Silero VAD
+- **Speech Synthesis (TTS):** Kokoro-82M ONNX (primary 24 kHz neural TTS), with fallbacks to Piper ONNX and Windows SAPI5
+- **Memory & Archival:** Context compactor, SQLite FTS5 archive, and curated declarative memory with FastEmbed embeddings & Reciprocal Rank Fusion (RRF) hybrid search
+- **Process Isolation:** Windows Job Objects (Profile A: 512 MB / 1 active process with restricted token; Profile B: 2048 MB build/test isolation; `KILL_ON_JOB_CLOSE`)
 
 ---
 
-## Installation & Setup
+## Keyboard Shortcuts
+
+| Shortcut | Action |
+| :--- | :--- |
+| `Ctrl+Space` | Summon / hide the floating companion (also `Ctrl+Shift+C` fallback) |
+| `Ctrl+Shift+Space` | Push-to-Talk voice capture (hold to speak, release to send) |
+| `Ctrl+K` | Open command palette & file finder |
+| `Ctrl+,` | Open Settings |
+| `Ctrl+Alt+Escape` | Emergency abort (stops active turn, approvals, voice, and UIA) |
+
+---
+
+## Quickstart
 
 ### Prerequisites
 
-1. **Windows 10 / 11 64-bit**
-2. **Python >= 3.10** installed and available on `PATH`.
-3. **Ollama (Required for Local Inference; Optional for Cloud-Only Mode):**
-   - **Local & Auto-Fallback Modes:** Install from [ollama.com](https://ollama.com/), start the service, and pull the default model:
+1. **Windows 10 / 11 (64-bit)**
+2. **Python >= 3.10** on `PATH`
+3. **Node.js & Rust toolchain** (required only for building/running the Tauri v2 desktop app)
+4. **Ollama** (required for local inference; optional if using cloud-only mode):
+   - Install from [ollama.com](https://ollama.com/) and pull a model matching your hardware (for example `qwen3.5:4b` or `llama3.2:3b`):
      ```powershell
-     ollama pull qwen2.5:7b-instruct-q4_K_M
+     ollama pull qwen3.5:4b
+     # or:
+     ollama pull llama3.2:3b
      ```
-   - **Cloud-Only Mode:** If operating strictly in cloud mode (`caelus --cloud`), local Ollama installation is not required, provided an OpenRouter API key is configured.
 
-### 1. Clone & Set Up Virtual Environment
+### 1. Clone & Install Python Environment
 
 ```powershell
-git clone https://github.com/sudhan-io/Caelusgit
-cd CAELUS
+git clone https://github.com/Sudhan-io/Caelus.git
+cd Caelus
 
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
+
+# Complete install (voice, memory, dev tools)
+pip install -e ".[all]"
+
+# Or minimal CLI & testing install
+pip install -e ".[dev]"
 ```
 
-### 2. Install Dependencies
+### 2. Run the Daemon & CLI
 
-Depending on your intended use case, install the appropriate dependency group:
+```powershell
+# Start the background daemon
+caelus daemon start
 
-- **Complete Installation (Desktop GUI, Voice, Memory & Dev Tools):**
-  ```powershell
-  pip install -e ".[all]"
-  ```
+# In a second terminal, open the interactive CLI REPL
+caelus
 
-- **Desktop GUI Only (No Speech / Vector Dependencies):**
-  ```powershell
-  pip install -e ".[desktop]"
-  ```
+# Useful CLI flags
+caelus --offline
+caelus --cloud
+caelus -p "Summarize project status"
+caelus -p "/plan Refactor the audio configuration module"
+caelus -v
+```
 
-- **Minimal CLI & Testing Only:**
-  ```powershell
-  pip install -e ".[dev]"
-  ```
+### 3. Build & Run the Tauri v2 Desktop App
 
-### 3. Speech Model Setup (Optional for Neural Voice)
+```powershell
+# Install desktop dependencies
+cd desktop
+npm install
 
-If using the `[speech]` optional extra for Kokoro-82M ONNX neural speech:
-1. Ensure `kokoro-v1.0.onnx` and `voices-v1.0.bin` are placed in `~/.caelus/models/` (or `models/` in the repository root).
-2. If Kokoro model files are not found, Caelus automatically falls back to Piper (if installed) or Windows SAPI5 PowerShell speech.
+# Development mode (live reload)
+npm run tauri dev
+
+# Standalone release binary (bundles frontend; no Vite dev server needed)
+npm run tauri build -- --no-bundle
+```
+
+Once built, you can also launch the desktop app via `caelus-gui` (or `python -m caelus`).
 
 ---
 
-## Usage
+## Speech Model Setup (Optional)
 
-### Desktop GUI Application (`caelus-gui`)
-
-Launch the native PySide6 desktop interface:
-
-```powershell
-caelus-gui
-```
-
-- **Global Hotkey:** Press `Alt+Space` to summon or minimize the floating window.
-- **Push-to-Talk (PTT):** Click the microphone button to initiate voice recording with Silero VAD.
-- **System Tray:** Minimize to the system tray for non-intrusive background availability.
-- **Security Confirmation:** Destructive operations display an interactive confirmation dialog with the exact proposed tool arguments.
-
-### Interactive Terminal REPL (`caelus`)
-
-Launch the terminal REPL:
-
-```powershell
-# Interactive prompt
-caelus
-
-# Force offline (disable cloud fallback)
-caelus --offline
-
-# Force cloud-only mode (bypasses local Ollama entirely)
-caelus --cloud
-
-# Execute a single prompt and exit
-caelus -p "Summarize project status"
-
-# Execute an autonomous DAG task plan
-caelus -p "/plan Refactor the audio configuration module"
-
-# Launch with voice interaction enabled
-caelus -v
-```
+For local neural TTS with Kokoro-82M ONNX:
+1. Place `kokoro-v1.0.onnx` and `voices-v1.0.bin` in `%USERPROFILE%\.caelus\models\` (or `models/` in the repository root).
+2. If Kokoro weights are absent, Caelus automatically falls back to Piper (if installed) or Windows SAPI5 speech.
 
 ---
 
 ## Configuration
 
-Settings are stored in `~/.caelus/config.json`. If missing, default settings are created automatically.
+Settings live in `%USERPROFILE%\.caelus\config.json` (created automatically with defaults if missing):
 
-### Key Settings:
-- `local_model`: Ollama model name (default: `"qwen2.5:7b-instruct-q4_K_M"`).
-- `fallback_model`: OpenRouter model name (default: `"google/gemini-2.5-flash"`).
-- `ollama_url`: URL for local Ollama instance (default: `"http://localhost:11434"`).
-- `workspace_root`: Approved workspace root path for tool filesystem operations.
+- `local_model`: Ollama model name (default: `"llama3.2:3b"`). If the configured model is not installed locally, Caelus automatically selects an installed Ollama model.
+- `gateway_policy`: `"local_only"`, `"auto_fallback"`, or `"cloud_only"`.
+- `fallback_model`: Default cloud model (e.g. `"google/gemini-2.5-flash"`).
+- `ollama_url`: Local Ollama server URL (default: `"http://localhost:11434"`).
+- `workspace_root`: Active project folder used to confine file and build tools.
 
-### Cloud Provider API Keys:
-If using OpenRouter cloud fallback, provide your API key via environment variable:
-```powershell
-$env:OPENROUTER_API_KEY = "sk-or-v1-..."
-```
-Alternatively, store it securely in Windows Credential Manager via the Python CLI helper or keyring.
+Cloud API keys are stored in Windows Credential Manager (via onboarding/Settings) or provided via environment variables (e.g. `$env:OPENROUTER_API_KEY`).
 
 ---
 
-## Running the Automated Test Suite
-
-Caelus maintains an extensive automated test suite with full offline execution:
+## Running Tests
 
 ```powershell
-# Run the full test suite
-pytest
-
-# Run tests concisely
+# Python tests
 pytest -q
 
-# Run specific subsystem tests
-pytest tests/test_firewall_integration.py -v
-pytest tests/test_process_guard.py -v
-pytest tests/test_tasks.py -v
+# Desktop Rust unit tests
+cargo test --manifest-path desktop/src-tauri/Cargo.toml
+
+# Desktop frontend build & unit tests
+npm --prefix desktop run build
+node --test desktop/tests/markdown.test.mjs
 ```
 
 ---
 
 ## Security Architecture & Boundaries
 
-1. **Workspace Confinement (`WindowsPathGuard`):** Path resolution validates canonical, real paths against the configured `workspace_root`. Traversal sequences (`..`), hidden drive prefixes, and NTFS streams (`:stream`) are rejected before filesystem APIs are reached.
-2. **Process Resource Sandboxing & Lifecycle (`WindowsProcessGuard` & Speech TTS):**
-   - **Tool Subprocess Sandboxing (`WindowsProcessGuard`):** Tool commands run inside an ephemeral Windows Job Object created per command with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` and a 2 GB job memory ceiling. The Job Object terminates all associated child processes when the command finishes or times out (default 30 seconds) and the job handle is closed.
-   - **Speech Subprocess Lifecycle (`TextToSpeech`):** Fallback speech synthesis subprocesses (Piper and PowerShell SAPI5) run inside a persistent instance Job Object configured with a 1 GB memory ceiling and a 4-process limit (`ActiveProcessLimit = 4`). When an individual synthesis times out, the active subprocess is directly terminated via `process.kill()` and awaited, while the instance Job Object handle remains open across utterances until the assistant shuts down.
-3. **PowerShell AST Allowlist:** PowerShell tool execution is strictly validated via the PowerShell Abstract Syntax Tree (AST) parser to block secondary shells, reflection, dynamic invocations (`Invoke-Expression`), and unapproved cmdlets.
-4. **Audit Ledger:** Every tool invocation, status update, and execution outcome is appended to an append-only, SHA-256 chained hash ledger at `.caelus/audit/audit.jsonl`.
-5. **Responsible Disclosure:** For vulnerability reporting instructions, review [SECURITY.md](SECURITY.md).
+1. **Workspace Confinement (`WindowsPathGuard`):** Validates canonical paths against the active `workspace_root`, rejecting traversal (`..`), junction escapes, hidden drive prefixes, and NTFS alternate data streams.
+2. **Process Sandboxing (`WindowsProcessGuard`):** Tool subprocesses run inside Windows Job Objects with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, memory ceilings, and timeouts.
+3. **PowerShell AST Allowlist:** Validates PowerShell tool commands statically before approval and execution to block dynamic invocation, reflection, and prohibited cmdlets.
+4. **Audit Ledger:** Appends tool authorizations and outcomes to an HMAC-SHA256 chained log at `%USERPROFILE%\.caelus\audit\audit.jsonl`.
+5. **Responsible Disclosure:** See [SECURITY.md](SECURITY.md).
 
 ---
 
 ## Known Limitations
 
-- **Windows Platform Requirement:** Relies on Win32 platform features (Job Objects, `pywin32`, Windows Credential Manager). Linux and macOS environments are not supported.
-- **Local Model Prerequisite:** Operating in local-only or auto-fallback modes requires an active Ollama service running locally with the configured model weights. Cloud-only routing (`--cloud`) does not require local Ollama.
-- **Model Acquisition:** Neural TTS and local LLM weights must be downloaded separately due to model distribution licensing.
+- **Windows Only:** Relies on Win32 primitives (Named Pipes, Job Objects, DPAPI Credential Manager, COM `IFileOpenDialog`). Linux and macOS are not supported.
+- **Model Acquisition:** Local LLM and Kokoro TTS weights must be downloaded separately.
 
 ---
 
-## Development Roadmap
+## Roadmap
 
-- [x] Phase 1: Local LLM Gateway routing and streaming REPL.
-- [x] Phase 1: 3-Tier Security Firewall and Win32 Job Object process guards.
-- [x] Phase 1: Native PySide6 Desktop GUI, hotkey, and system tray integration.
-- [x] Phase 1: DAG Task Planner, topological execution, and SQLite checkpointing.
-- [x] Phase 1: Asymmetric voice pipeline (Faster-Whisper STT, Silero VAD, Kokoro ONNX TTS).
-- [ ] Phase 2: PyInstaller binary release build pipeline automation.
-- [ ] Phase 2: Windows UI automation tool integration (`uiautomation`).
-- [ ] Phase 2: Multi-modal vision integration for desktop screen understanding.
+- [x] Local LLM Gateway routing and streaming CLI REPL.
+- [x] 3-Tier Security Firewall, PathGuard, and Win32 Job Object sandboxing.
+- [x] Tauri v2 + React + Rust desktop cockpit, floating companion, and system tray.
+- [x] General Chat vs. Project Mode with native Windows File Explorer folder picker.
+- [x] DAG Task Planner, topological execution, and SQLite checkpointing.
+- [x] Asymmetric voice pipeline (Faster-Whisper STT, Silero VAD, Kokoro ONNX TTS).
+- [x] Windows UI Automation tool integration (`uiautomation`).
+- [x] Multi-modal vision integration for desktop screen understanding.
+- [ ] Automated installer & signed release build pipeline.
 
 ---
 
-## License & Attribution
+## License
 
 - **Caelus Codebase:** Licensed under the [MIT License](LICENSE). Copyright (c) 2026 Sudhan D.
-- **PySide6 (Qt for Python):** Caelus uses PySide6, licensed under the [GNU Lesser General Public License version 3.0 (LGPLv3)](https://www.gnu.org/licenses/lgpl-3.0.html). In binary distributions, standalone shared libraries are packaged dynamically in a separate directory (`_internal/PySide6/`), and users must be provided the ability to relink or replace those libraries. Upstream source code is available at [The Qt Project](https://code.qt.io/cgit/pyside/pyside-setup.git). Applicable third-party license and distribution obligations must be respected.
-- **Third-Party Dependencies:** Refer to individual dependencies for their respective licenses (e.g. Apache-2.0, BSD-3-Clause, MIT, MPL-2.0).
+- **Third-Party Dependencies:** Governed by their respective upstream licenses (e.g. MIT, Apache-2.0, BSD-3-Clause, MPL-2.0).

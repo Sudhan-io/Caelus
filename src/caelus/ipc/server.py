@@ -967,6 +967,18 @@ class NamedPipeServer:
             resp_frame = Frame(frame_type=FrameType.RESPONSE, request_id=req_id, payload=payload)
             self._write_frame(stream, resp_frame)
 
+        elif method == "caelus.set_workspace_root":
+            try:
+                p = params if isinstance(params, dict) else {}
+                ws_raw = str(p.get("workspace_root") or p.get("path") or "")
+                res = self.core_service.set_workspace_root(ws_raw)
+                payload = {"jsonrpc": "2.0", "id": req_id, "result": res}
+            except ValueError as ve:
+                payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32602, "message": str(ve)}}
+            except Exception as exc:
+                payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": str(exc)}}
+            self._write_frame(stream, Frame(frame_type=FrameType.RESPONSE, request_id=req_id, payload=payload))
+
         elif method == "caelus.list_workspace_files":
             def _run_list_workspace_files():
                 from pathlib import Path
@@ -1797,6 +1809,8 @@ class NamedPipeServer:
         fallback_override = params.get("fallback_model")
         cloud_provider_override = params.get("cloud_provider")
         image_data_url = params.get("image_data_url")
+        chat_mode = params.get("chat_mode")
+        workspace_root = params.get("workspace_root")
 
         policy = None
         if routing_policy_str:
@@ -1843,6 +1857,8 @@ class NamedPipeServer:
                     cloud_provider=cloud_provider_override,
                     role_id=role_id,
                     image_data_url=image_data_url,
+                    chat_mode=chat_mode,
+                    workspace_root=workspace_root,
                 ):
                     if had_turn_error:
                         continue

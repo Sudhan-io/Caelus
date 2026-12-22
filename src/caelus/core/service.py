@@ -65,6 +65,23 @@ _EXPLICIT_REMEMBER_SAVE_RE = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 
+_PROJECT_ONLY_TOOLS = frozenset({
+    "read_file",
+    "write_file",
+    "append_file",
+    "edit_file",
+    "delete_file",
+    "list_directory",
+    "grep_search",
+    "glob_files",
+    "find_symbols",
+    "get_file_outline",
+    "apply_multi_file_patch",
+    "run_build_tests",
+    "powershell_exec",
+    "request_tools",
+})
+
 
 def _extract_explicit_remember_statement(text: str) -> Optional[str]:
     """Extracts the fact body from an explicit 'remember that X' command (never questions)."""
@@ -639,6 +656,39 @@ class CaelusCoreService:
             self.gateway.ollama.model = clean
         self._save_config()
         return clean
+
+    def set_workspace_root(self, workspace_path: str) -> Dict[str, Any]:
+        """Updates the active project workspace root across config, firewall, path/process guards, and critique gate."""
+        raw = (workspace_path or "").strip()
+        if not raw:
+            raise ValueError("Workspace folder path cannot be empty.")
+        ws_path = Path(raw).expanduser().resolve()
+        if not ws_path.is_dir():
+            raise ValueError(f"Workspace folder does not exist or is not a directory: {ws_path}")
+
+        old_ws = getattr(self.cfg, "workspace_root", None)
+        self.cfg.workspace_root = ws_path
+        if self.firewall is not None:
+            self.firewall.workspace_root = ws_path
+            if getattr(self.firewall, "process_guard", None) is not None:
+                self.firewall.process_guard.workspace_root = ws_path
+            if hasattr(self.firewall, "path_guard"):
+                if hasattr(self.firewall.path_guard, "workspace_root"):
+                    self.firewall.path_guard.workspace_root = ws_path
+                if hasattr(self.firewall.path_guard, "allowed_roots"):
+                    roots = [
+                        r for r in (self.firewall.path_guard.allowed_roots or [])
+                        if old_ws is None or Path(r).resolve() != Path(old_ws).resolve()
+                    ]
+                    if ws_path not in roots:
+                        roots.insert(0, ws_path)
+                    self.firewall.path_guard.allowed_roots = roots
+        if self.critique_gate is not None and hasattr(self.critique_gate, "workspace_root"):
+            self.critique_gate.workspace_root = ws_path
+        self.reload_session_snapshot(None)
+        self._save_config()
+        logger.info("Workspace root updated: %s", ws_path)
+        return {"workspace_root": str(ws_path)}
 
     def set_policy(self, policy_str: str) -> str:
         """Updates the persistent ModelGateway routing policy."""
@@ -1663,6 +1713,8 @@ class CaelusCoreService:
         cloud_provider: Optional[str] = None,
         role_id: Optional[str] = None,
         image_data_url: Optional[str] = None,
+        chat_mode: Optional[str] = None,
+        workspace_root: Optional[str] = None,
     ) -> AsyncIterator[TurnEvent]:
         """Dispatches a user turn through the cognitive orchestrator, streaming TurnEvents."""
         if not self._running:
@@ -1684,6 +1736,8 @@ class CaelusCoreService:
                 cloud_provider=cloud_provider,
                 role_id=role_id,
                 image_data_url=image_data_url,
+                chat_mode=chat_mode,
+                workspace_root=workspace_root,
             ):
                 yield _ev
         finally:
@@ -1695,6 +1749,7 @@ class CaelusCoreService:
         role_policy: Any,
         query: str = "",
         include_tools: bool = True,
+        chat_mode: Optional[str] = None,
     ) -> str:
         from caelus.companions.roles import compose_system_prompt
 
@@ -1707,6 +1762,16 @@ class CaelusCoreService:
                 "even if earlier messages or retrieved history mention another companion."
             ),
         ]
+        if chat_mode == "chat":
+            parts.append(
+                "Mode: General Conversation Chat. Local project filesystem and shell coding tools are disabled in this mode. "
+                "If the user asks to inspect, create, or edit files in a project, tell them to start a Project Chat and select a folder."
+            )
+        elif chat_mode == "project":
+            parts.append(
+                f"Mode: Project Workspace ({self.cfg.workspace_root}). "
+                "You may use authorized file and coding tools inside this selected project folder."
+            )
         if include_tools:
             parts.append(
                 "If the target of an action is not named, ask one clarifying question before using any tool."
@@ -1752,6 +1817,8 @@ class CaelusCoreService:
         cloud_provider: Optional[str] = None,
         role_id: Optional[str] = None,
         image_data_url: Optional[str] = None,
+        chat_mode: Optional[str] = None,
+        workspace_root: Optional[str] = None,
     ) -> AsyncIterator[TurnEvent]:
         sid_tok = _ACTIVE_TURN_SESSION_ID.set(session_id)
         try:
@@ -1767,6 +1834,8 @@ class CaelusCoreService:
                 cloud_provider=cloud_provider,
                 role_id=role_id,
                 image_data_url=image_data_url,
+                chat_mode=chat_mode,
+                workspace_root=workspace_root,
             ):
                 yield _inner_ev
         finally:
@@ -1788,7 +1857,16 @@ class CaelusCoreService:
         cloud_provider: Optional[str] = None,
         role_id: Optional[str] = None,
         image_data_url: Optional[str] = None,
+        chat_mode: Optional[str] = None,
+        workspace_root: Optional[str] = None,
     ) -> AsyncIterator[TurnEvent]:
+        raw_chat_mode = (chat_mode or "").strip().lower() or None
+        norm_chat_mode = raw_chat_mode if raw_chat_mode in ("chat", "project") else None
+        if workspace_root and str(workspace_root).strip() and norm_chat_mode != "chat":
+            target_ws = Path(workspace_root).expanduser().resolve()
+            current_ws = Path(self.cfg.workspace_root).resolve()
+            if target_ws != current_ws:
+                self.set_workspace_root(str(target_ws))
 
         if not ephemeral and companion_id:
             self.set_active_companion(companion_id)
@@ -1857,7 +1935,11 @@ class CaelusCoreService:
             query = extract_user_query(prompt)
             is_small_talk = self._is_trivial_greeting(query)
             persona_prompt = self._compose_turn_system_prompt(
-                companion, role_policy, query=query, include_tools=not is_small_talk
+                companion,
+                role_policy,
+                query=query,
+                include_tools=not is_small_talk,
+                chat_mode=norm_chat_mode,
             )
             logger.info(
                 "Turn companion: session=%s companion_id=%s name=%s voice=%s",
@@ -1973,13 +2055,23 @@ class CaelusCoreService:
             t_sys0 = time.perf_counter()
             query = extract_user_query(prompt)
             is_small_talk = self._is_trivial_greeting(query)
-            snap_key = (companion.id, role_policy.id.value, not is_small_talk)
+            snap_key = (
+                companion.id,
+                role_policy.id.value,
+                not is_small_talk,
+                norm_chat_mode or "",
+                str(self.cfg.workspace_root) if norm_chat_mode == "project" else "",
+            )
             cached_prompt = self._session_system_snapshots.get(session_id)
             if cached_prompt is not None and self._session_snapshot_meta.get(session_id) == snap_key:
                 persona_prompt = cached_prompt
             else:
                 persona_prompt = self._compose_turn_system_prompt(
-                    companion, role_policy, query=query, include_tools=not is_small_talk
+                    companion,
+                    role_policy,
+                    query=query,
+                    include_tools=not is_small_talk,
+                    chat_mode=norm_chat_mode,
                 )
                 if (
                     session_id not in self._session_system_snapshots
@@ -2133,6 +2225,11 @@ class CaelusCoreService:
                         role_id=role_policy.id.value,
                         task_intent=tool_intent,
                     )
+                    if norm_chat_mode == "chat":
+                        selected_tools = [
+                            t for t in selected_tools
+                            if (t.get("name", "") if isinstance(t, dict) else getattr(t, "name", "")) not in _PROJECT_ONLY_TOOLS
+                        ]
                     if chosen_tier == "local":
                         from caelus.companions.roles import cap_tools_for_local_tier
                         selected_tools = cap_tools_for_local_tier(

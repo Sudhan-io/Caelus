@@ -149,6 +149,7 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({
   const [installedModels, setInstalledModels] = useState<string[]>([]);
   const [localModel, setLocalModel] = useState(initialState?.local_model || "llama3.2:3b");
   const [pullModelName, setPullModelName] = useState("llama3.2:3b");
+  const [pullModelTouched, setPullModelTouched] = useState(false);
   const [pullingModel, setPullingModel] = useState(false);
   const [pullProgressText, setPullProgressText] = useState("");
   const [pullPercent, setPullPercent] = useState<number | null>(null);
@@ -237,7 +238,7 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({
         const hw = await invoke<HardwareProfile>("get_hardware_profile");
         setHwProfile(hw);
         if (hw?.recommended_model) {
-          setPullModelName((prev) => prev || hw.recommended_model);
+          if (!pullModelTouched) setPullModelName(hw.recommended_model);
         }
       } catch {}
       try {
@@ -444,7 +445,7 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({
           cloud_models: cloudModels,
           freellmapi_base_url: freeLlmBaseUrl,
           configured_providers: configuredMap,
-          workspace_root: workspaceRoot || "D:\\PROJECTS\\CAELUS",
+          workspace_root: workspaceRoot || "C:\\Users\\You\\Projects",
           obsidian: { enabled: obsidianEnabled, vault_path: obsidianVaultPath },
           active_companion: companionId,
         });
@@ -529,7 +530,7 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({
                   type="text"
                   value={userName}
                   onChange={(e) => setUserName(e.target.value)}
-                  placeholder="Enter your name (e.g. Sudhan)"
+                  placeholder="Enter your name (optional)"
                   className="onboarding-input"
                   autoFocus
                 />
@@ -621,7 +622,10 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({
                     <input
                       type="text"
                       value={pullModelName}
-                      onChange={(e) => setPullModelName(e.target.value)}
+                      onChange={(e) => {
+                        setPullModelTouched(true);
+                        setPullModelName(e.target.value);
+                      }}
                       placeholder="Model to download (e.g. llama3.2:3b)"
                       className="onboarding-input font-mono"
                     />

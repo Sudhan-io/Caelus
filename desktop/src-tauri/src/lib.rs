@@ -386,6 +386,8 @@ async fn send_prompt(
     session_id: Option<String>,
     ephemeral: Option<bool>,
     image_data_url: Option<String>,
+    chat_mode: Option<String>,
+    workspace_root: Option<String>,
 ) -> Result<String, String> {
     let client = Arc::clone(&state.client);
     let sid = session_id.unwrap_or_else(|| "desktop-client".to_string());
@@ -400,13 +402,15 @@ async fn send_prompt(
             sessions: sessions_arc,
             session_id: sid.clone(),
         };
-        client.dispatch_turn_with_events_full(
+        client.dispatch_turn_with_context(
             &prompt,
             companion_id.as_deref(),
             role_id.as_deref(),
             Some(&sid),
             is_ephemeral,
             image_data_url.as_deref(),
+            chat_mode.as_deref(),
+            workspace_root.as_deref(),
             move |ev_json| {
                 let ev_type = ev_json.get("event").and_then(|v| v.as_str()).unwrap_or("");
                 if ev_type == "token" {
@@ -436,9 +440,22 @@ async fn send_prompt(
 }
 
 #[tauri::command]
-async fn pick_folder(title: Option<String>) -> Result<Option<String>, String> {
+async fn pick_folder(app: AppHandle, title: Option<String>) -> Result<Option<String>, String> {
+    let owner_hwnd: Option<isize> = {
+        #[cfg(target_os = "windows")]
+        {
+            app.get_webview_window("main")
+                .and_then(|w| w.hwnd().ok())
+                .map(|h| h.0 as isize)
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = &app;
+            None
+        }
+    };
     tauri::async_runtime::spawn_blocking(move || {
-        Ok(caelus_win32::pick_folder_dialog(title.as_deref()))
+        Ok(caelus_win32::pick_folder_dialog_with_owner(title.as_deref(), owner_hwnd))
     })
     .await
     .map_err(|e| format!("pick_folder join error: {e}"))?
@@ -556,6 +573,20 @@ async fn reset_session_tools(
         "caelus.reset_session_tools",
         serde_json::json!({ "session_id": session_id.unwrap_or_else(|| "default".to_string()) }),
         10,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn clear_session(
+    state: State<'_, AppState>,
+    session_id: Option<String>,
+) -> Result<serde_json::Value, String> {
+    call_daemon_rpc(
+        &state,
+        "caelus.clear_session",
+        serde_json::json!({ "session_id": session_id.unwrap_or_else(|| "default".to_string()) }),
+        15,
     )
     .await
 }
@@ -1151,6 +1182,24 @@ async fn read_obsidian_note(vault_path: String, rel_path: String) -> Result<serd
 }
 
 #[tauri::command]
+async fn set_workspace_root(
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<serde_json::Value, String> {
+    let clean = path.trim().to_string();
+    if clean.is_empty() {
+        return Err("Workspace folder path cannot be empty".to_string());
+    }
+    call_daemon_rpc(
+        &state,
+        "caelus.set_workspace_root",
+        serde_json::json!({ "workspace_root": clean }),
+        10,
+    )
+    .await
+}
+
+#[tauri::command]
 async fn list_workspace_files(
     state: State<'_, AppState>,
     max_results: Option<u32>,
@@ -1661,7 +1710,6 @@ async fn submit_security_approval(
     })
     .await
     .map_err(|e| format!("Approval task join error: {e}"))?;
-    send_res?;
 
     if let Ok(mut pending) = state.pending_approvals.lock() {
         pending.retain(|item| {
@@ -1669,6 +1717,7 @@ async fn submit_security_approval(
                 && item.get("id").and_then(|v| v.as_str()) != Some(id.as_str())
         });
     }
+    send_res?;
     if let Some(ov) = app.get_webview_window("overlay") {
         let _ = ov.hide();
     }
@@ -1799,7 +1848,7 @@ fn find_valid_daemon_candidates() -> Vec<(std::path::PathBuf, Vec<String>)> {
             if sidecar_dir.is_file() {
                 candidates.push((sidecar_dir, vec![]));
             }
-            let venv_walk = dir.ancestors().take(5).find_map(|p| {
+            let venv_walk = dir.ancestors().take(7).find_map(|p| {
                 let v = p.join(".venv").join("Scripts").join("python.exe");
                 if v.is_file() { Some(v) } else { None }
             });
@@ -1945,31 +1994,24 @@ fn spawn_daemon_if_absent(client: &Arc<CaelusIpcClient>, boot_state: &Arc<std::s
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 #[tauri::command]
 async fn list_task_plans(state: State<'_, AppState>, limit: Option<u32>) -> Result<serde_json::Value, String> {
-    let client = Arc::clone(&state.client);
-    let lim = limit.unwrap_or(50);
-    tauri::async_runtime::spawn_blocking(move || {
-        client.call_rpc_with_timeout(
-            "caelus.list_plans",
-            serde_json::json!({ "limit": lim }),
-            std::time::Duration::from_secs(10),
-        )
-    })
+    call_daemon_rpc(
+        &state,
+        "caelus.list_plans",
+        serde_json::json!({ "limit": limit.unwrap_or(50) }),
+        10,
+    )
     .await
-    .map_err(|e| format!("list_task_plans join error: {e}"))?
 }
 
 #[tauri::command]
 async fn create_task_plan(state: State<'_, AppState>, objective: String) -> Result<serde_json::Value, String> {
-    let client = Arc::clone(&state.client);
-    tauri::async_runtime::spawn_blocking(move || {
-        client.call_rpc_with_timeout(
-            "caelus.plan_task",
-            serde_json::json!({ "objective": objective }),
-            std::time::Duration::from_secs(120),
-        )
-    })
+    call_daemon_rpc(
+        &state,
+        "caelus.plan_task",
+        serde_json::json!({ "objective": objective }),
+        120,
+    )
     .await
-    .map_err(|e| format!("create_task_plan join error: {e}"))?
 }
 
 #[tauri::command]
@@ -1978,46 +2020,36 @@ async fn execute_task_plan(
     plan_id: String,
     session_id: Option<String>,
 ) -> Result<serde_json::Value, String> {
-    let client = Arc::clone(&state.client);
     let sid = session_id.unwrap_or_else(|| format!("task:{}", plan_id));
-    tauri::async_runtime::spawn_blocking(move || {
-        client.call_rpc_with_timeout(
-            "caelus.execute_plan",
-            serde_json::json!({ "plan_id": plan_id, "session_id": sid, "approve": true }),
-            std::time::Duration::from_secs(300),
-        )
-    })
+    call_daemon_rpc(
+        &state,
+        "caelus.execute_plan",
+        serde_json::json!({ "plan_id": plan_id, "session_id": sid, "approve": true }),
+        300,
+    )
     .await
-    .map_err(|e| format!("execute_task_plan join error: {e}"))?
 }
 
 #[tauri::command]
 async fn cancel_task_plan(state: State<'_, AppState>, plan_id: String) -> Result<serde_json::Value, String> {
-    let client = Arc::clone(&state.client);
-    tauri::async_runtime::spawn_blocking(move || {
-        client.call_rpc_with_timeout(
-            "caelus.cancel_plan",
-            serde_json::json!({ "plan_id": plan_id }),
-            std::time::Duration::from_secs(15),
-        )
-    })
+    call_daemon_rpc(
+        &state,
+        "caelus.cancel_plan",
+        serde_json::json!({ "plan_id": plan_id }),
+        15,
+    )
     .await
-    .map_err(|e| format!("cancel_task_plan join error: {e}"))?
 }
 
 #[tauri::command]
 async fn get_security_telemetry(state: State<'_, AppState>, limit: Option<u32>) -> Result<serde_json::Value, String> {
-    let client = Arc::clone(&state.client);
-    let lim = limit.unwrap_or(30);
-    tauri::async_runtime::spawn_blocking(move || {
-        client.call_rpc_with_timeout(
-            "caelus.get_security_telemetry",
-            serde_json::json!({ "limit": lim }),
-            std::time::Duration::from_secs(10),
-        )
-    })
+    call_daemon_rpc(
+        &state,
+        "caelus.get_security_telemetry",
+        serde_json::json!({ "limit": limit.unwrap_or(30) }),
+        10,
+    )
     .await
-    .map_err(|e| format!("get_security_telemetry join error: {e}"))?
 }
 
 #[tauri::command]
@@ -2027,60 +2059,40 @@ async fn query_memory(
     category: Option<String>,
     limit: Option<u32>,
 ) -> Result<serde_json::Value, String> {
-    let client = Arc::clone(&state.client);
-    let q = query.unwrap_or_default();
-    let lim = limit.unwrap_or(20);
-    tauri::async_runtime::spawn_blocking(move || {
-        client.call_rpc_with_timeout(
-            "caelus.query_memory",
-            serde_json::json!({ "query": q, "category": category, "limit": lim }),
-            std::time::Duration::from_secs(15),
-        )
-    })
+    call_daemon_rpc(
+        &state,
+        "caelus.query_memory",
+        serde_json::json!({ "query": query.unwrap_or_default(), "category": category, "limit": limit.unwrap_or(20) }),
+        15,
+    )
     .await
-    .map_err(|e| format!("query_memory join error: {e}"))?
 }
 
 #[tauri::command]
 async fn delete_memory(state: State<'_, AppState>, record_id: String) -> Result<serde_json::Value, String> {
-    let client = Arc::clone(&state.client);
-    tauri::async_runtime::spawn_blocking(move || {
-        client.call_rpc_with_timeout(
-            "caelus.delete_memory",
-            serde_json::json!({ "record_id": record_id }),
-            std::time::Duration::from_secs(15),
-        )
-    })
+    call_daemon_rpc(
+        &state,
+        "caelus.delete_memory",
+        serde_json::json!({ "record_id": record_id }),
+        15,
+    )
     .await
-    .map_err(|e| format!("delete_memory join error: {e}"))?
 }
 
 #[tauri::command]
 async fn export_diagnostics(state: State<'_, AppState>, output_path: Option<String>) -> Result<serde_json::Value, String> {
-    let client = Arc::clone(&state.client);
-    tauri::async_runtime::spawn_blocking(move || {
-        client.call_rpc_with_timeout(
-            "caelus.export_diagnostics",
-            serde_json::json!({ "output_path": output_path }),
-            std::time::Duration::from_secs(30),
-        )
-    })
+    call_daemon_rpc(
+        &state,
+        "caelus.export_diagnostics",
+        serde_json::json!({ "output_path": output_path }),
+        30,
+    )
     .await
-    .map_err(|e| format!("export_diagnostics join error: {e}"))?
 }
 
 #[tauri::command]
 async fn export_memories(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
-    let client = Arc::clone(&state.client);
-    tauri::async_runtime::spawn_blocking(move || {
-        client.call_rpc_with_timeout(
-            "caelus.export_memories",
-            serde_json::json!({}),
-            std::time::Duration::from_secs(30),
-        )
-    })
-    .await
-    .map_err(|e| format!("export_memories join error: {e}"))?
+    call_daemon_rpc(&state, "caelus.export_memories", serde_json::json!({}), 30).await
 }
 
 pub fn run() {
@@ -2091,7 +2103,16 @@ pub fn run() {
         pid: None,
         interpreter: None,
     }));
-    spawn_daemon_if_absent(&client, &daemon_boot);
+    {
+        let boot_client = Arc::clone(&client);
+        let boot_state = Arc::clone(&daemon_boot);
+        std::thread::Builder::new()
+            .name("caelus-daemon-bootstrap".to_string())
+            .spawn(move || {
+                spawn_daemon_if_absent(&boot_client, &boot_state);
+            })
+            .ok();
+    }
     let initial_hotkeys = load_saved_hotkeys();
     let app_state = AppState {
         client,
@@ -2440,6 +2461,7 @@ pub fn run() {
             get_pending_approvals,
             submit_security_approval,
             cancel_turn,
+            set_workspace_root,
             list_workspace_files,
             list_backups,
             backup_create,
@@ -2463,6 +2485,7 @@ pub fn run() {
             get_active_role,
             set_active_role,
             reset_session_tools,
+            clear_session,
             list_subagent_runs,
             delegate_subtasks,
             get_usage_summary,
