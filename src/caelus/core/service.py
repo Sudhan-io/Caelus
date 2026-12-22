@@ -51,6 +51,14 @@ from caelus.telemetry import LatencyTelemetry, scrub_telemetry_metadata
 from caelus.types import ChatMessage, Role
 
 logger = logging.getLogger(__name__)
+_MAX_SESSION_SNAPSHOTS = 64
+_MAX_BG_EXTRACT_TASKS = 16
+_TRIVIAL_GREETINGS = frozenset({
+    "hi", "hello", "hey", "yo", "sup",
+    "good morning", "good evening",
+    "how are you", "whats up",
+    "ok", "okay", "thanks", "thank you", "bye", "cool", "nice",
+})
 _ACTIVE_TURN_SESSION_ID: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar(
     "_ACTIVE_TURN_SESSION_ID",
     default=None,
@@ -372,6 +380,9 @@ class CaelusCoreService:
         self.telemetry = LatencyTelemetry()
         self._event_sink: Optional[Callable[[str, Dict[str, Any]], Any]] = None
         self._session_histories: Dict[str, List[ChatMessage]] = {}
+        self._session_system_snapshots: Dict[str, str] = {}
+        self._session_snapshot_meta: Dict[str, Tuple[str, str]] = {}
+        self._bg_extract_tasks: Dict[asyncio.Task[None], str] = {}
         self._session_locks: Dict[str, asyncio.Lock] = {}
         self._maintenance_lock = asyncio.Lock()
         self._restoring: bool = False
@@ -470,10 +481,21 @@ class CaelusCoreService:
         return self._companions[target_id]
 
     def set_active_companion(self, companion_id: str):
-        """Switches the active companion and returns its CompanionPersonality."""
+        """Switches the active companion, persists it, updates voice pipeline, and returns its CompanionPersonality."""
         from caelus.companions import get_companion
         companion = get_companion(companion_id)
         self.active_companion_id = companion.id
+        comp_cfg = getattr(self.cfg, "companion", None)
+        if comp_cfg is not None:
+            comp_cfg.active_companion = companion.id
+            self._save_config()
+        vp = getattr(self, "_voice_pipeline", None)
+        if vp is not None and hasattr(vp, "set_companion_voice"):
+            try:
+                vp.set_companion_voice(companion.id)
+            except Exception as exc:
+                logger.debug("Could not sync voice pipeline companion voice: %s", exc)
+        logger.info("Companion switched: id=%s name=%s voice=%s", companion.id, companion.name, companion.voice_id)
         return companion
 
     def get_active_voice_id(self, companion_id: Optional[str] = None) -> str:
@@ -504,6 +526,7 @@ class CaelusCoreService:
         canonical = policy.id.value
         if session_id:
             self._session_roles[session_id] = canonical
+        self.reload_session_snapshot(session_id)
         if not session_id or not str(session_id).startswith("telegram:"):
             self.active_role_id = canonical
             if not session_id:
@@ -1416,6 +1439,8 @@ class CaelusCoreService:
             except Exception:
                 pass
         self._warmup_task = None
+        await self._cancel_bg_extract_tasks()
+        self.reload_session_snapshot(None)
 
         if self.obsidian_sync is not None:
             try:
@@ -1500,12 +1525,90 @@ class CaelusCoreService:
             self._session_locks[session_id] = lock
         return lock
 
+    def reload_session_snapshot(self, session_id: Optional[str] = None) -> None:
+        """Invalidates cached system prompt snapshot(s) so the next turn rebuilds from live state."""
+        if session_id is None:
+            self._session_system_snapshots.clear()
+            self._session_snapshot_meta.clear()
+        else:
+            self._session_system_snapshots.pop(session_id, None)
+            self._session_snapshot_meta.pop(session_id, None)
+
+    async def _cancel_bg_extract_tasks(self, session_id: Optional[str] = None) -> None:
+        """Cancels tracked post-turn extraction tasks (all or for one session)."""
+        targets = [
+            task for task, sid in list(self._bg_extract_tasks.items())
+            if session_id is None or sid == session_id
+        ]
+        try:
+            cur_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            cur_loop = None
+        for task in targets:
+            self._bg_extract_tasks.pop(task, None)
+            if task.done():
+                continue
+            task_loop = task.get_loop()
+            if cur_loop is not None and task_loop is cur_loop:
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
+                except Exception:
+                    pass
+            elif not task_loop.is_closed():
+                task_loop.call_soon_threadsafe(task.cancel)
+
+    def _schedule_post_turn_extraction(
+        self,
+        session_id: str,
+        query: str,
+        assistant_text: str,
+    ) -> Optional[asyncio.Task[None]]:
+        """Schedules bounded background post-turn extraction outside the session lock."""
+        if self.memory_extractor is None or not query:
+            return None
+        if len(self._bg_extract_tasks) >= _MAX_BG_EXTRACT_TASKS:
+            logger.debug(
+                "Post-turn extraction skipped: background task cap (%d) reached.",
+                _MAX_BG_EXTRACT_TASKS,
+            )
+            return None
+
+        async def _run() -> None:
+            try:
+                if self.memory_extractor is None or self.quarantine_mode:
+                    return
+                extracted = await self.memory_extractor.extract_and_store(
+                    user_text=query,
+                    assistant_text=assistant_text,
+                    session_id=session_id,
+                )
+                if extracted and self.graph_rag is not None:
+                    for rec in extracted:
+                        await self.graph_rag.index_text_entities(rec.content, provenance_id=rec.id)
+            except asyncio.CancelledError:
+                raise
+            except Exception as ext_err:
+                logger.debug("Post-turn semantic extraction skipped: %s", ext_err)
+
+        try:
+            task = asyncio.get_running_loop().create_task(_run())
+        except RuntimeError:
+            return None
+        self._bg_extract_tasks[task] = session_id
+        task.add_done_callback(lambda t: self._bg_extract_tasks.pop(t, None))
+        return task
+
     async def clear_session(self, session_id: str = "default") -> None:
         """Clear in-memory history, SQLite session state, and per-session retrieval dedup."""
         if self._restoring:
             raise RuntimeError("Service is restoring backup; session operations temporarily paused.")
+        await self._cancel_bg_extract_tasks(session_id)
         async with self._get_session_lock(session_id):
             self._session_histories.pop(session_id, None)
+            self.reload_session_snapshot(session_id)
             if self.retriever is not None and hasattr(self.retriever, "reset_session_dedup"):
                 self.retriever.reset_session_dedup(session_id)
             from caelus.memory.core_scratchpad import CoreScratchpad
@@ -1599,6 +1702,11 @@ class CaelusCoreService:
         user_name = (getattr(self.cfg, "user_name", "") or "").strip()
         parts = [
             compose_system_prompt(companion, role_policy, user_name=user_name),
+            (
+                f"Active companion identity: {companion.name}. "
+                f"If asked your name or identity, always answer as {companion.name}, "
+                "even if earlier messages or retrieved history mention another companion."
+            ),
             "If the target of an action is not named, ask one clarifying question before using any tool.",
         ]
         if not self.quarantine_mode:
@@ -1620,12 +1728,12 @@ class CaelusCoreService:
 
     @staticmethod
     def _is_trivial_greeting(query: str) -> bool:
-        """Return True for simple 1-2 word greetings/acknowledgements without workspace/memory cues."""
+        """Return True for simple 1-3 word greetings/acknowledgements without workspace/question cues."""
         cleaned = re.sub(r"[^\w\s]", "", (query or "").strip().lower()).strip()
         words = cleaned.split()
-        if not (1 <= len(words) <= 2):
+        if not (1 <= len(words) <= 3):
             return False
-        return " ".join(words) in {"hi", "hello", "hey", "ok", "okay", "thanks", "thank you", "bye"}
+        return " ".join(words) in _TRIVIAL_GREETINGS
 
     async def _dispatch_turn_inner(
         self,
@@ -1742,6 +1850,13 @@ class CaelusCoreService:
             persona_prompt = self._compose_turn_system_prompt(
                 companion, role_policy, query=extract_user_query(prompt)
             )
+            logger.info(
+                "Turn companion: session=%s companion_id=%s name=%s voice=%s",
+                session_id,
+                companion.id,
+                companion.name,
+                companion.voice_id,
+            )
             if history and history[0].role == Role.SYSTEM:
                 history[0] = ChatMessage(role=Role.SYSTEM, content=persona_prompt)
             else:
@@ -1827,6 +1942,7 @@ class CaelusCoreService:
                         pass
             return
 
+        pending_extract: Optional[Tuple[str, str, str]] = None
         async with self._get_session_lock(session_id):
             # Load or initialize session history
             t_sess0 = time.perf_counter()
@@ -1844,13 +1960,35 @@ class CaelusCoreService:
                 history = self._session_histories[session_id]
             session_db_init_ms = round((time.perf_counter() - t_sess0) * 1000.0, 2)
 
-            # Ensure companion persona + specialist role system prompt is up-to-date at index 0
+            # Use frozen per-session system prompt snapshot to preserve Ollama KV cache prefix
             t_sys0 = time.perf_counter()
-            persona_prompt = self._compose_turn_system_prompt(
-                companion, role_policy, query=extract_user_query(prompt)
+            snap_key = (companion.id, role_policy.id.value)
+            cached_prompt = self._session_system_snapshots.get(session_id)
+            if cached_prompt is not None and self._session_snapshot_meta.get(session_id) == snap_key:
+                persona_prompt = cached_prompt
+            else:
+                persona_prompt = self._compose_turn_system_prompt(
+                    companion, role_policy, query=extract_user_query(prompt)
+                )
+                if (
+                    session_id not in self._session_system_snapshots
+                    and len(self._session_system_snapshots) >= _MAX_SESSION_SNAPSHOTS
+                ):
+                    oldest = next(iter(self._session_system_snapshots))
+                    self._session_system_snapshots.pop(oldest, None)
+                    self._session_snapshot_meta.pop(oldest, None)
+                self._session_system_snapshots[session_id] = persona_prompt
+                self._session_snapshot_meta[session_id] = snap_key
+            logger.info(
+                "Turn companion: session=%s companion_id=%s name=%s voice=%s",
+                session_id,
+                companion.id,
+                companion.name,
+                companion.voice_id,
             )
             if history and history[0].role == Role.SYSTEM:
-                history[0] = ChatMessage(role=Role.SYSTEM, content=persona_prompt)
+                if history[0].content != persona_prompt:
+                    history[0] = ChatMessage(role=Role.SYSTEM, content=persona_prompt)
             else:
                 history.insert(0, ChatMessage(role=Role.SYSTEM, content=persona_prompt))
             system_prompt_build_ms = round((time.perf_counter() - t_sys0) * 1000.0, 2)
@@ -1983,6 +2121,13 @@ class CaelusCoreService:
                         role_id=role_policy.id.value,
                         task_intent=tool_intent,
                     )
+                    if chosen_tier == "local":
+                        from caelus.companions.roles import cap_tools_for_local_tier
+                        selected_tools = cap_tools_for_local_tier(
+                            selected_tools,
+                            tier=chosen_tier,
+                            task_intent=tool_intent,
+                        )
                     turn_tools_kw: Dict[str, Any] = {"tools": selected_tools}
                 else:
                     selected_tools = []
@@ -2077,17 +2222,7 @@ class CaelusCoreService:
                     and self.memory_extractor is not None
                     and query
                 ):
-                    try:
-                        extracted = await self.memory_extractor.extract_and_store(
-                            user_text=query,
-                            assistant_text=assistant_final_text,
-                            session_id=session_id,
-                        )
-                        if extracted and self.graph_rag is not None:
-                            for rec in extracted:
-                                await self.graph_rag.index_text_entities(rec.content, provenance_id=rec.id)
-                    except Exception as ext_err:
-                        logger.debug("Post-turn semantic extraction skipped: %s", ext_err)
+                    pending_extract = (session_id, query, assistant_final_text)
             persistence_ms = round((time.perf_counter() - t_pers0) * 1000.0, 2)
             gw_timings = dict(getattr(self.gateway, "last_phase_timings", {}) or {})
             orch_timings = dict(getattr(turn_orch, "last_phase_timings", {}) or {})
@@ -2107,6 +2242,9 @@ class CaelusCoreService:
                 "tool_set": tool_intent,
             }
             logger.info("Turn phase timings: %s", self.last_turn_phase_timings)
+
+        if pending_extract is not None:
+            self._schedule_post_turn_extraction(*pending_extract)
 
     async def get_kg_subgraph(self, entity: str, depth: int = 2, limit: int = 25) -> Dict[str, Any]:
         """Queries the Knowledge Graph / GraphRAG subgraph for an entity or query string."""
@@ -2233,6 +2371,7 @@ class CaelusCoreService:
         """Rebinds all downstream subsystem references after a live backup restore."""
         self.memory_store = new_store
         self._session_histories.clear()
+        self.reload_session_snapshot(None)
         self._companions.clear()
         if self.retriever is not None:
             self.retriever.store = new_store
@@ -2931,6 +3070,9 @@ class CaelusCoreService:
                 "voice_transcript",
                 {"transcript": clean, "session_id": session_id, "auto_sent": True},
             )
+            effective_session_id = (
+                f"voice-ptt:{self.active_companion_id}" if session_id == "voice-ptt" else session_id
+            )
             stage = "thinking"
             self._emit_event("voice_state", {"state": "thinking", "transcript": clean, "session_id": session_id})
 
@@ -2954,7 +3096,18 @@ class CaelusCoreService:
                         await vp.speak(spoken_ack)
                     return
 
-            splitter = SentenceSplitter(min_clause_words=4)
+            splitter = SentenceSplitter(min_clause_words=4, sentences_only=True)
+            if hasattr(vp, "set_companion_voice"):
+                try:
+                    vp.set_companion_voice(self.active_companion_id)
+                except Exception:
+                    pass
+            logger.info(
+                "Voice PTT turn: session=%s companion_id=%s voice=%s",
+                effective_session_id,
+                self.active_companion_id,
+                self.get_active_voice_id(),
+            )
             speaking_started = False
             t_llm0 = time.perf_counter()
             can_stream_tts = hasattr(vp, "tts") and hasattr(vp, "enqueue_audio")
@@ -2976,11 +3129,14 @@ class CaelusCoreService:
                                 timings["tts_first_chunk_ms"] = round((time.perf_counter() - t_tts0) * 1000.0, 2)
                             await vp.enqueue_audio(audio_chunk)
                 elif hasattr(vp, "speak"):
-                    await vp.speak(sentence_text)
+                    from caelus.speech.tts import sanitize_for_speech
+                    spoken = sanitize_for_speech(sentence_text)
+                    if spoken:
+                        await vp.speak(spoken)
 
             reply_parts: List[str] = []
             final_text_fallback = ""
-            async for evt in self.dispatch_turn(session_id=session_id, prompt=clean):
+            async for evt in self.dispatch_turn(session_id=effective_session_id, prompt=clean):
                 chunk = getattr(evt, "text", None) or ""
                 if chunk:
                     reply_parts.append(str(chunk))

@@ -264,21 +264,25 @@ class SubagentSupervisor:
         # Compute inherited ceiling (<= parent)
         parent_authorizer = getattr(self.firewall, "authorizer", None)
         inherited_tier_ceiling: PermissionTier = p_policy.max_permission_tier
-        inherited_allowed_ceiling: Optional[FrozenSet[str]] = p_policy.allowed_tools
+        explicit_parent_allow_ceil: Optional[FrozenSet[str]] = None
         if parent_authorizer is not None:
             p_tier_ceil = getattr(parent_authorizer, "session_tier_ceilings", {}).get(parent_session_id)
             if p_tier_ceil is not None:
                 inherited_tier_ceiling = min_permission_tier(inherited_tier_ceiling, p_tier_ceil)
             p_allow_ceil = getattr(parent_authorizer, "session_allowed_ceilings", {}).get(parent_session_id)
             if p_allow_ceil is not None:
-                inherited_allowed_ceiling = (
-                    p_allow_ceil
-                    if inherited_allowed_ceiling is None
-                    else frozenset(inherited_allowed_ceiling & p_allow_ceil)
-                )
+                explicit_parent_allow_ceil = frozenset(p_allow_ceil)
 
         # If target_role allows tools parent didn't forbid except high-impact ceiling, tier ceiling governs cap.
         effective_ceiling = min_permission_tier(inherited_tier_ceiling, t_policy.max_permission_tier)
+        if explicit_parent_allow_ceil is not None:
+            child_allowed_ceiling: Optional[FrozenSet[str]] = (
+                frozenset(t_policy.allowed_tools & explicit_parent_allow_ceil)
+                if t_policy.allowed_tools is not None
+                else explicit_parent_allow_ceil
+            )
+        else:
+            child_allowed_ceiling = None
 
         child_token = CancellationToken()
         if parent_cancel_token is not None:
@@ -293,7 +297,7 @@ class SubagentSupervisor:
             self.firewall.set_session_ceiling(
                 child_session_id,
                 max_tier=effective_ceiling,
-                allowed_tools=None,  # child's own role allowlist applies within inherited tier ceiling
+                allowed_tools=child_allowed_ceiling,
             )
 
         sem = self._cloud_sem if self._is_cloud_only_gateway() else self._local_sem

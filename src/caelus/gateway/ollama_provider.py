@@ -247,19 +247,15 @@ class OllamaProvider(ModelProvider):
             if num_ctx_override is not None and num_ctx_override > 0
             else self.inference_config.num_ctx
         )
+        # Note: flash_attention, cache_type_k, cache_type_v are Ollama server env vars
+        # (OLLAMA_FLASH_ATTENTION / OLLAMA_KV_CACHE_TYPE), not per-request /api/chat options.
+        # keep_alive is sent top-level only (normalized) rather than inside options.
+        _ = include_advanced
         opts: dict = {
             "num_ctx": effective_ctx,
-            "keep_alive": self.inference_config.keep_alive,
             "temperature": temperature,
         }
-        if include_advanced:
-            if self.inference_config.flash_attention:
-                opts["flash_attention"] = True
-            if self.inference_config.cache_type_k and self.inference_config.cache_type_k != "f16":
-                opts["cache_type_k"] = self.inference_config.cache_type_k
-            if self.inference_config.cache_type_v and self.inference_config.cache_type_v != "f16":
-                opts["cache_type_v"] = self.inference_config.cache_type_v
-        return {k: v for k, v in opts.items() if not str(k).startswith("OLLAMA_")}
+        return opts
 
     @staticmethod
     def _format_messages_for_ollama_chat(messages: List[ChatMessage]) -> List[dict]:
@@ -321,19 +317,14 @@ class OllamaProvider(ModelProvider):
         payload: dict = {
             "model": target_model,
             "messages": self._format_messages_for_ollama_chat(messages),
-            "temperature": temperature,
             "stream": stream,
+            "keep_alive": _normalize_keep_alive(getattr(self.inference_config, "keep_alive", "15m")),
             "options": self._build_options(temperature, num_ctx_override=num_ctx_override),
         }
         lower_m = (target_model or "").lower()
         if any(tag in lower_m for tag in ("qwen3", "deepseek-r1", "gpt-oss", "qwq")):
-            payload["reasoning_effort"] = "none"
             payload["think"] = False
-        if stream:
-            payload["stream_options"] = {"include_usage": True}
-        payload["keep_alive"] = _normalize_keep_alive(getattr(self.inference_config, "keep_alive", "15m"))
         if max_tokens:
-            payload["max_tokens"] = max_tokens
             payload["options"]["num_predict"] = int(max_tokens)
         if tools:
             payload["tools"] = [t.to_openai_dict() for t in tools]
@@ -367,7 +358,6 @@ class OllamaProvider(ModelProvider):
             }
             lower_m = target.lower()
             if any(tag in lower_m for tag in ("qwen3", "deepseek-r1", "gpt-oss", "qwq")):
-                payload["reasoning_effort"] = "none"
                 payload["think"] = False
             resp = await client.post(
                 f"{self.base_url}/api/chat",

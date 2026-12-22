@@ -77,12 +77,11 @@ def test_core_scratchpad_bounds_persistence_and_dlp_breakout_sanitization(tmp_pa
     with pytest.raises(ValueError):
         pad.write_user("x" * 150, truncate=False)
 
-    # append_memory trims oldest entries to stay <= memory_max_chars
-    for i in range(10):
-        pad.append_memory(f"- Fact number {i}: deterministic persistence check")
+    # append_memory enforces explicit cap instead of silently dropping oldest entries
+    statuses = [pad.append_memory(f"- Fact number {i}: deterministic persistence check") for i in range(10)]
     mem = pad.read_memory()
     assert len(mem) <= 120
-    assert "Fact number 9" in mem
+    assert any(s.startswith("ERROR:") for s in statuses)
 
 
 def test_skill_markdown_registry_lazy_index_and_export(tmp_path: Path) -> None:
@@ -385,7 +384,8 @@ def test_ollama_provider_disables_unbounded_thinking_for_qwen3() -> None:
         max_tokens=None,
         stream=True,
     )
-    assert payload.get("reasoning_effort") == "none"
+    assert payload.get("think") is False
+    assert "reasoning_effort" not in payload
 
 
 def test_egress_dlp_redacts_multiline_obsidian_note_completely() -> None:

@@ -57,7 +57,7 @@ async def test_ollama_and_openrouter_usage_extraction_both_chunk_shapes():
 
     chunks = [c async for c in ollama.stream_chat([ChatMessage(role=Role.USER, content="hi")])]
     assert fake_ollama_client.last_json is not None
-    assert fake_ollama_client.last_json.get("stream_options") == {"include_usage": True}
+    assert "stream_options" not in fake_ollama_client.last_json
     usages = [c.usage for c in chunks if c.usage]
     assert usages == [{"prompt_tokens": 42, "completion_tokens": 8, "total_tokens": 50}]
 

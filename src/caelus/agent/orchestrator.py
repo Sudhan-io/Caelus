@@ -7,6 +7,7 @@ turn state reporting, and loop termination into an uncoupled domain service emit
 
 from __future__ import annotations
 
+import ast
 import asyncio
 from enum import Enum
 import inspect
@@ -71,17 +72,17 @@ def is_complete_json_object(text: str) -> bool:
         return False
 
 
-_UNFINISHED_ANNOUNCE_RE = re.compile(r"\b(?:let me|i'll now|i will)\b", re.IGNORECASE)
+_UNFINISHED_ANNOUNCE_RE = re.compile(r"^(?:let me(?!\s+know\b)|i'll now|i will)\b", re.IGNORECASE)
 
 
-def _is_unfinished_turn(reply_text: str) -> bool:
+def _is_unfinished_turn(reply_text: str, has_active_tools: bool = True) -> bool:
     """Returns True if a no-tool reply is empty or announces an action without executing it."""
+    if not has_active_tools:
+        return False
     stripped = (reply_text or "").strip()
     if not stripped:
         return True
-    if _UNFINISHED_ANNOUNCE_RE.search(stripped):
-        return True
-    if stripped.endswith(":"):
+    if len(stripped) < 160 and (stripped.endswith(":") or bool(_UNFINISHED_ANNOUNCE_RE.search(stripped))):
         return True
     return False
 
@@ -183,6 +184,58 @@ class TurnStateChanged(TurnEvent):
 
 
 _TOOL_CALL_TAG_RE = re.compile(r"(?is)<\s*tool_call\s*>(.*?)<\s*/\s*tool_call\s*>")
+_MAX_TOOL_CALL_HOLDBACK = 4096
+_MAX_TOOL_CALL_REPAIR_LEN = 65536
+_TRAILING_COMMA_RE = re.compile(r",\s*([}\]])")
+_MD_FENCE_START_RE = re.compile(r"^```[a-zA-Z0-9_-]*\s*")
+_MD_FENCE_END_RE = re.compile(r"\s*```$")
+
+
+def _repair_tool_call_json(raw: str) -> Optional[Dict[str, Any]]:
+    """Bounded repair for malformed JSON inside <tool_call> tags; returns dict or None."""
+    if not raw or len(raw) > _MAX_TOOL_CALL_REPAIR_LEN:
+        return None
+    s = raw.strip()
+    if s.startswith("```"):
+        s = _MD_FENCE_START_RE.sub("", s, count=1)
+        s = _MD_FENCE_END_RE.sub("", s, count=1).strip()
+    for candidate in (s, _TRAILING_COMMA_RE.sub(r"\1", s)):
+        try:
+            data = json.loads(candidate)
+            if isinstance(data, dict):
+                return data
+        except Exception:
+            pass
+    for candidate in (s, _TRAILING_COMMA_RE.sub(r"\1", s)):
+        try:
+            data = ast.literal_eval(candidate)
+            if isinstance(data, dict):
+                return data
+        except Exception:
+            pass
+    return None
+
+
+def _truncate_newest_tool_output(messages: List[ChatMessage], target_budget: int) -> bool:
+    """Truncates the newest Role.TOOL message in-place to hit target_budget without busting prefix cache."""
+    if estimate_history_tokens(messages) <= target_budget:
+        return True
+    for i in range(len(messages) - 1, -1, -1):
+        msg = messages[i]
+        if msg.role != Role.TOOL or not msg.content:
+            continue
+        content = str(msg.content)
+        min_keep = 512
+        if len(content) <= min_keep:
+            return False
+        excess_tokens = estimate_history_tokens(messages) - target_budget
+        # Approximate 4 chars/token; trim with a small marker suffix.
+        drop_chars = max(256, excess_tokens * 4 + 128)
+        keep_chars = max(min_keep, len(content) - drop_chars)
+        marker = "\n...[truncated newest tool output to preserve context budget]"
+        msg.content = content[:keep_chars] + marker
+        return estimate_history_tokens(messages) <= target_budget
+    return False
 
 
 def _sanitize_tool_output_tags(text: str) -> str:
@@ -209,7 +262,10 @@ def _split_tool_call_stream_buffer(buf: str) -> Tuple[str, str]:
     if open_idx != -1:
         close_idx = lower.find("</tool_call>", open_idx)
         if close_idx == -1:
-            return buf[:open_idx], buf[open_idx:]
+            holdback = buf[open_idx:]
+            if len(holdback) > _MAX_TOOL_CALL_HOLDBACK:
+                return buf, ""
+            return buf[:open_idx], holdback
         end_idx = close_idx + len("</tool_call>")
         # Both <tool_call> and </tool_call> exist; if caller didn't extract any valid
         # tool calls, flush through end_idx so subsequent tokens never stall behind it.
@@ -247,10 +303,7 @@ def _extract_text_tool_calls(text: str, allowed_names: set[str]) -> Tuple[str, L
 
     def _replace(match: re.Match[str]) -> str:
         raw_body = (match.group(1) or "").strip()
-        try:
-            data = json.loads(raw_body)
-        except Exception:
-            return match.group(0)
+        data = _repair_tool_call_json(raw_body)
         if not isinstance(data, dict):
             return match.group(0)
         name = str(data.get("name") or "").strip()
@@ -813,13 +866,12 @@ class AgentOrchestrator:
                 if not completed_tool_calls:
                     if reply_text:
                         final_asst = ChatMessage(role=Role.ASSISTANT, content=reply_text)
-                        history.append(final_asst)
                         working_history.append(final_asst.model_copy(deep=True))
 
                     if (
                         not unfinished_nudge_sent
                         and turn_counter < self.max_tool_turns
-                        and _is_unfinished_turn(reply_text)
+                        and _is_unfinished_turn(reply_text, has_active_tools=bool(active_tools))
                     ):
                         unfinished_nudge_sent = True
                         if not reply_text:
@@ -844,10 +896,8 @@ class AgentOrchestrator:
                             stop_hook_retries += 1
                             if not reply_text:
                                 empty_asst = ChatMessage(role=Role.ASSISTANT, content="(no output)")
-                                history.append(empty_asst)
                                 working_history.append(empty_asst.model_copy(deep=True))
                             fb_msg = ChatMessage(role=Role.USER, content=hook_res.strip())
-                            history.append(fb_msg)
                             working_history.append(fb_msg.model_copy(deep=True))
                             continue
 
@@ -862,12 +912,6 @@ class AgentOrchestrator:
                                 "<retrieved_context" in str(m.content or "")
                                 for m in working_history
                             )
-                            or next(
-                                (str(m.content or "") for m in reversed(working_history) if m.role == Role.USER),
-                                "",
-                            ).strip().lower() not in {
-                                "", "hi", "hello", "hey", "ok", "okay", "thanks", "thank you", "bye",
-                            }
                         )
                     ):
                         recent_tool_outputs = [
@@ -897,7 +941,6 @@ class AgentOrchestrator:
                         if not critique_res.passed and critique_res.feedback:
                             stop_hook_retries += 1
                             fb_msg = ChatMessage(role=Role.USER, content=critique_res.feedback)
-                            history.append(fb_msg)
                             working_history.append(fb_msg.model_copy(deep=True))
                             continue
 
@@ -920,7 +963,6 @@ class AgentOrchestrator:
                                     role=Role.USER,
                                     content=f"These tool calls failed: {failed_summary}. Report accurately what succeeded and what failed.",
                                 )
-                                history.append(reprompt_msg)
                                 working_history.append(reprompt_msg.model_copy(deep=True))
                                 continue
                             else:
@@ -940,6 +982,9 @@ class AgentOrchestrator:
                             evt_out = TokenChunk(text=extra_out)
                             await _emit_and_yield(evt_out)
                             yield evt_out
+
+                    if reply_text:
+                        history.append(ChatMessage(role=Role.ASSISTANT, content=reply_text))
 
                     _transition_state(TurnState.COMPLETED, "Response completed without tool calls")
                     evt_done = TurnCompleted(
@@ -1026,13 +1071,15 @@ class AgentOrchestrator:
                             and isinstance(dynamic_budget, int)
                             and estimate_history_tokens(working_history) > dynamic_budget
                         ):
-                            working_history = self.compactor.micro_compact(working_history)
-                            if estimate_history_tokens(working_history) > dynamic_budget:
-                                working_history, _ = await self.compactor.compact(
-                                    working_history,
-                                    budget_override=dynamic_budget,
-                                    session_id=session_id,
-                                )
+                            _hysteresis_target = max(0, dynamic_budget - 512)
+                            if not _truncate_newest_tool_output(working_history, _hysteresis_target):
+                                working_history = self.compactor.micro_compact(working_history)
+                                if estimate_history_tokens(working_history) > dynamic_budget:
+                                    working_history, _ = await self.compactor.compact(
+                                        working_history,
+                                        budget_override=dynamic_budget,
+                                        session_id=session_id,
+                                    )
                         cached_env = ToolResultEnvelope(
                             tool_name=tc.name,
                             status="completed",
@@ -1119,22 +1166,33 @@ class AgentOrchestrator:
 
                     tool_failed = is_error
                     res_low_chk = res_str.lower()
-                    if not tool_failed and (
-                        "no window found" in res_low_chk
-                        or "readback mismatch" in res_low_chk
-                        or "command not allowed" in res_low_chk
-                        or "permission denied" in res_low_chk
-                        or "error executing tool" in res_low_chk
-                        or bool(re.search(r"['\"]?exit_code['\"]?\s*[:=]\s*[1-9]\d*", res_low_chk))
-                        or (not is_error and "tool_result" in locals() and hasattr(tool_result, "exit_code") and int(getattr(tool_result, "exit_code", 0) or 0) != 0)
-                    ):
-                        tool_failed = True
+                    is_status_tool = (
+                        tc.name.startswith("uia_")
+                        or tc.name in ("powershell_exec", "run_build_tests")
+                    )
+                    has_nonzero_exit = (
+                        tool_result is not None
+                        and hasattr(tool_result, "exit_code")
+                        and int(getattr(tool_result, "exit_code", 0) or 0) != 0
+                    )
+                    if not tool_failed:
+                        if has_nonzero_exit:
+                            tool_failed = True
+                        elif is_status_tool and (
+                            "no window found" in res_low_chk
+                            or "readback mismatch" in res_low_chk
+                            or "command not allowed" in res_low_chk
+                            or "permission denied" in res_low_chk
+                            or "error executing tool" in res_low_chk
+                            or bool(re.search(r"['\"]?exit_code['\"]?\s*[:=]\s*[1-9]\d*", res_low_chk))
+                        ):
+                            tool_failed = True
                     if tool_failed:
                         failed_tool_records.append({"tool": tc.name, "detail": res_str.strip()[:240]})
 
                     if not is_error and (
                         tc.name in ("run_build_tests", "powershell_exec")
-                        or ("tool_result" in locals() and hasattr(tool_result, "stdout"))
+                        or (tool_result is not None and hasattr(tool_result, "stdout"))
                     ):
                         if res_str.strip():
                             program_output_records.append((tc.name, res_str.strip()))
@@ -1166,13 +1224,15 @@ class AgentOrchestrator:
                         and isinstance(dynamic_budget, int)
                         and estimate_history_tokens(working_history) > dynamic_budget
                     ):
-                        working_history = self.compactor.micro_compact(working_history)
-                        if estimate_history_tokens(working_history) > dynamic_budget:
-                            working_history, _ = await self.compactor.compact(
-                                working_history,
-                                budget_override=dynamic_budget,
-                                session_id=session_id,
-                            )
+                        _hysteresis_target = max(0, dynamic_budget - 512)
+                        if not _truncate_newest_tool_output(working_history, _hysteresis_target):
+                            working_history = self.compactor.micro_compact(working_history)
+                            if estimate_history_tokens(working_history) > dynamic_budget:
+                                working_history, _ = await self.compactor.compact(
+                                    working_history,
+                                    budget_override=dynamic_budget,
+                                    session_id=session_id,
+                                )
 
                     tool_dur_ms = round(max(0.0, (time.perf_counter() - t_tool_start) * 1000.0), 2)
                     scrubbed_res = sanitize_error_message(res_str)

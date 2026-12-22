@@ -28,6 +28,19 @@ class SpecialistRoleId(str, Enum):
 
 
 DEFAULT_SPECIALIST_ROLE_ID = SpecialistRoleId.COMPANION.value
+LOCAL_MAX_TOOLS = 8
+
+
+def cap_tools_for_local_tier(
+    tools: List[Any],
+    tier: str = "local",
+    max_tools: int = LOCAL_MAX_TOOLS,
+    task_intent: Optional[str] = None,
+) -> List[Any]:
+    """Caps authorized tool definitions for local-4B turns while preserving RBAC order."""
+    if not tools or tier != "local" or max_tools <= 0 or len(tools) <= max_tools:
+        return list(tools)
+    return list(tools[:max_tools])
 
 _TIER_RANK: Dict[PermissionTier, int] = {
     PermissionTier.TIER_1_READ_ONLY: 1,

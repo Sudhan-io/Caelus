@@ -114,7 +114,7 @@ class MemoryConfig(BaseModel):
     hybrid_rrf_k: int = Field(default=60, description="Reciprocal Rank Fusion smoothing constant k")
     context_token_budget: int = Field(default=4000, description="Maximum token budget allocated for conversation history")
     max_retrieved_memories: int = Field(default=5, description="Maximum number of memory facts injected into prompt context")
-    min_relevance_score: float = Field(default=0.0, description="Minimum hybrid score threshold for injection")
+    min_relevance_score: float = Field(default=0.30, description="Minimum hybrid score threshold for injection")
 
     @property
     def resolved_db_path(self) -> Path:
@@ -128,7 +128,7 @@ class MemoryConfig(BaseModel):
 
 class InferenceConfig(BaseModel):
     """Configuration for local Ollama inference optimization parameters."""
-    num_ctx: int = Field(default=8192, description="Context window size allocated in VRAM")
+    num_ctx: int = Field(default=4096, description="Context window size allocated in VRAM")
     temperature: float = Field(default=0.7, description="Generation sampling temperature")
     max_tokens: Optional[int] = Field(default=None, description="Optional max output tokens limit per turn")
     flash_attention: bool = Field(default=False, description="Enable Flash Attention in Ollama backend if supported")

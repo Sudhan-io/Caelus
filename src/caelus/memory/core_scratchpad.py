@@ -2,18 +2,20 @@
 
 from __future__ import annotations
 
+import logging
 import os
-import re
 import tempfile
 from pathlib import Path
 from typing import Dict
 
-_BREAKOUT_RE = re.compile(r"</\s*retrieved_context\s*>", re.IGNORECASE)
+from caelus.memory.hybrid import sanitize_memory_content
+
+logger = logging.getLogger(__name__)
 
 
 def _sanitize_content(text: str) -> str:
-    """Prevent delimiter breakout from private retrieved_context envelopes."""
-    return _BREAKOUT_RE.sub("&lt;/retrieved_context&gt;", text or "")
+    """Prevent delimiter breakout using canonical hybrid envelope sanitizer."""
+    return sanitize_memory_content(text or "")
 
 
 def _atomic_write_text(path: Path, content: str) -> None:
@@ -87,20 +89,23 @@ class CoreScratchpad:
         return cleaned
 
     def append_memory(self, entry: str) -> str:
-        """Append a fact line to MEMORY.md, trimming oldest lines if capacity is exceeded."""
+        """Append a fact line to MEMORY.md, returning an explicit cap error instead of dropping lines."""
         clean_entry = _sanitize_content((entry or "").strip())
         if not clean_entry:
             return self.read_memory()
         existing = self.read_memory()
         lines = [ln for ln in existing.splitlines() if ln.strip()] if existing else []
-        if clean_entry not in lines:
-            lines.append(clean_entry)
+        if clean_entry in lines:
+            return "\n".join(lines)
+        lines.append(clean_entry)
         combined = "\n".join(lines)
-        while len(combined) > self.memory_max_chars and len(lines) > 1:
-            lines.pop(0)
-            combined = "\n".join(lines)
         if len(combined) > self.memory_max_chars:
-            combined = combined[-self.memory_max_chars :]
+            msg = (
+                f"ERROR: MEMORY.md cap reached ({len(combined)} > {self.memory_max_chars} chars); "
+                "entry not appended."
+            )
+            logger.warning(msg)
+            return msg
         _atomic_write_text(self.memory_path, combined)
         return combined
 

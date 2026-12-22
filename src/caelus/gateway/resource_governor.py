@@ -22,6 +22,7 @@ from caelus.gateway.hardware import (
     get_ollama_running_models,
     get_system_ram_gb,
 )
+from caelus.gateway.ollama_provider import is_embedding_model
 
 logger = logging.getLogger(__name__)
 
@@ -99,7 +100,7 @@ class ResourceGovernor:
             has_gpu and vram_free_gb < self.vram_elevated_free_gb
         ):
             return ResourcePressureLevel.ELEVATED, self.elevated_max_ctx
-        default_ctx = 8192 if vram_total_gb >= 5.5 else 4096
+        default_ctx = 4096 if vram_total_gb <= 6.5 else 8192
         return ResourcePressureLevel.NORMAL, default_ctx
 
     def get_snapshot(
@@ -181,15 +182,22 @@ class ResourceGovernor:
             snap = await self.aget_snapshot(ollama_url=ollama_url)
 
             if self.single_gpu_model_policy and clean_target and unload_fn is not None:
+                keep_embeddings = (
+                    snap.vram_total_gb > 0.0 and snap.vram_free_gb > self.vram_elevated_free_gb
+                )
                 candidates: List[str] = []
                 for rm in snap.running_ollama_models:
                     rname = str(rm.get("name") or "").strip()
-                    if rname and rname != clean_target and rname not in candidates:
-                        candidates.append(rname)
+                    if not rname or rname == clean_target or rname in candidates:
+                        continue
+                    if keep_embeddings and is_embedding_model(rname):
+                        continue
+                    candidates.append(rname)
                 if (
                     self._active_gpu_model
                     and self._active_gpu_model != clean_target
                     and self._active_gpu_model not in candidates
+                    and not (keep_embeddings and is_embedding_model(self._active_gpu_model))
                 ):
                     candidates.append(self._active_gpu_model)
 

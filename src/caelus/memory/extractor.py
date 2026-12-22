@@ -81,6 +81,23 @@ def score_salience(user_text: str) -> float:
     return round(min(1.0, score), 3)
 
 
+_OVERLAP_STOPWORDS = frozenset({
+    "i", "my", "me", "the", "a", "an", "is", "are", "was", "were", "be", "to",
+    "for", "of", "in", "on", "at", "by", "with", "and", "or", "that", "this",
+    "actually", "remember", "note", "prefer", "use", "using", "moved",
+    "switched", "changed", "updated", "no", "longer", "instead", "now",
+})
+
+
+def _content_overlap(a: str, b: str) -> float:
+    """Computes non-stopword token Jaccard overlap between two strings."""
+    toks_a = {t for t in re.findall(r"[a-z0-9]+", (a or "").lower()) if t not in _OVERLAP_STOPWORDS}
+    toks_b = {t for t in re.findall(r"[a-z0-9]+", (b or "").lower()) if t not in _OVERLAP_STOPWORDS}
+    if not toks_a or not toks_b:
+        return 0.0
+    return len(toks_a & toks_b) / len(toks_a | toks_b)
+
+
 def _derive_subject_key(text: str, category: str) -> str:
     """Derives a normalized subject key to help link and supersede evolving facts."""
     low = re.sub(r"[^a-z0-9\s]+", " ", text.lower()).strip()
@@ -269,13 +286,14 @@ class MemoryExtractor:
             if fact.is_correction and hasattr(self.store, "search_lexical"):
                 try:
                     prior = await self.store.search_lexical(clean_content, limit=5, category=fact.category)
-                    if not prior:
-                        prior = await self.store.search_lexical(clean_content, limit=5)
                     for prev in prior:
-                        if prev.id == rec_id or prev.category in ("conversation_history", "obsidian_note"):
+                        if prev.id == rec_id or prev.category != fact.category:
                             continue
                         prev_subj = (prev.metadata or {}).get("subject_key")
-                        if (fact.subject_key and prev_subj == fact.subject_key) or prev.content.lower() != clean_content.lower():
+                        if (
+                            (fact.subject_key and prev_subj == fact.subject_key)
+                            or _content_overlap(prev.content, clean_content) >= 0.6
+                        ):
                             old_ids_to_supersede.append(prev.id)
                 except Exception:
                     pass

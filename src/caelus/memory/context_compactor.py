@@ -6,6 +6,7 @@ import hashlib
 import json
 import logging
 import math
+import re
 import time
 import uuid
 from typing import Any, Dict, List, Optional, Tuple
@@ -95,6 +96,30 @@ def group_messages_into_turns(messages: List[ChatMessage]) -> List[List[ChatMess
     return turns
 
 
+_SUMMARY_FILE_RE = re.compile(
+    r"(?:[A-Za-z]:\\|/)?(?:[\w.-]+[/\\])+[\w.-]+\.[A-Za-z0-9]+"
+    r"|\b[\w.-]+\.(?:py|ts|tsx|js|jsx|json|md|toml|yaml|yml|rs|sql|txt|cfg|ini)\b"
+)
+_SUMMARY_ERROR_RE = re.compile(
+    r"\b(?:[A-Za-z]*Error|Exception|Traceback|FAILED)\b[^\n]{0,120}"
+)
+_SUMMARY_DECISION_RE = re.compile(
+    r"\b(?:decided|decision|switched to|chose|will use|agreed|fixed by|root cause|conclusion)\b[^\n.]{0,120}",
+    re.IGNORECASE,
+)
+
+
+def _dedupe_capped(items: List[str], cap: int) -> List[str]:
+    seen: set[str] = set()
+    out: List[str] = []
+    for item in items:
+        clean = item.strip()
+        if clean and clean not in seen:
+            seen.add(clean)
+            out.append(clean)
+    return out[-cap:]
+
+
 class ContextCompactor:
     """Non-destructive 3-stage context projection compactor preserving full raw history."""
 
@@ -166,33 +191,75 @@ class ContextCompactor:
         existing_summary: Optional[str] = None,
         max_chars: int = 900,
     ) -> str:
-        """Build a concise offline bullet summary folding prior summary with newly pruned turns."""
-        bullets: List[str] = []
+        """Build a structured offline state summary via regex (zero extra LLM calls)."""
+        goal = ""
+        files: List[str] = []
+        tools: List[str] = []
+        errors: List[str] = []
+        decisions: List[str] = []
+
         if existing_summary:
-            for line in existing_summary.splitlines():
-                stripped = line.strip()
-                if stripped and not stripped.startswith("Session Summary (earlier turns):"):
-                    bullets.append(stripped)
+            section = ""
+            for raw in existing_summary.splitlines():
+                line = raw.strip()
+                if line.startswith("[") and line.endswith("]"):
+                    section = line
+                    continue
+                val = line[2:].strip() if line.startswith("- ") else line
+                if not val or line.startswith("Session Summary"):
+                    continue
+                if section == "[Goal / Last Request]":
+                    goal = val
+                elif section == "[Files & Tools Touched]":
+                    if val.startswith("files:"):
+                        files.extend(p.strip() for p in val[6:].split(",") if p.strip())
+                    elif val.startswith("tools:"):
+                        tools.extend(p.strip() for p in val[6:].split(",") if p.strip())
+                elif section == "[Recent Errors]":
+                    errors.append(val)
+                elif section == "[Key Decisions]":
+                    decisions.append(val)
+
         for msg in messages:
-            if msg.role == Role.USER and msg.content:
-                clean_q = extract_user_query(msg.content)
-                snippet = " ".join(sanitize_memory_content(clean_q).strip().split())
-                if snippet:
-                    if len(snippet) > 140:
-                        snippet = snippet[:137] + "..."
-                    bullets.append(f"- [user] {snippet}")
-            elif msg.role == Role.ASSISTANT and msg.content:
-                snippet = " ".join(sanitize_memory_content(extract_text_from_content(msg.content)).strip().split())
-                if snippet:
-                    if len(snippet) > 140:
-                        snippet = snippet[:137] + "..."
-                    bullets.append(f"- [assistant] {snippet}")
-            elif msg.tool_calls:
-                names = ", ".join(tc.name for tc in msg.tool_calls)
-                bullets.append(f"- [tools] {names}")
-        if len(bullets) > 10:
-            bullets = bullets[-10:]
-        text = "Session Summary (earlier turns):\n" + "\n".join(bullets)
+            if msg.tool_calls:
+                for tc in msg.tool_calls:
+                    tools.append(tc.name)
+                    files.extend(_SUMMARY_FILE_RE.findall(str(tc.arguments or "")))
+            if msg.role == Role.TOOL and msg.name:
+                tools.append(msg.name)
+            if not msg.content:
+                continue
+            raw_text = extract_user_query(msg.content) if msg.role == Role.USER else extract_text_from_content(msg.content)
+            safe_text = sanitize_memory_content(raw_text).strip()
+            if not safe_text:
+                continue
+            files.extend(_SUMMARY_FILE_RE.findall(safe_text))
+            errors.extend(m.group(0).strip() for m in _SUMMARY_ERROR_RE.finditer(safe_text))
+            if msg.role == Role.USER:
+                goal = " ".join(safe_text.split())[:160]
+            if msg.role in (Role.USER, Role.ASSISTANT):
+                decisions.extend(m.group(0).strip() for m in _SUMMARY_DECISION_RE.finditer(safe_text))
+
+        files = _dedupe_capped(files, 12)
+        tools = _dedupe_capped(tools, 10)
+        errors = _dedupe_capped(errors, 4)
+        decisions = _dedupe_capped(decisions, 5)
+
+        sections = ["Session Summary (earlier turns):"]
+        sections.append(f"[Goal / Last Request]\n- {goal}" if goal else "[Goal / Last Request]\n- (none)")
+        ft_lines: List[str] = []
+        if files:
+            ft_lines.append(f"- files: {', '.join(files)}")
+        if tools:
+            ft_lines.append(f"- tools: {', '.join(tools)}")
+        sections.append("[Files & Tools Touched]\n" + ("\n".join(ft_lines) if ft_lines else "- (none)"))
+        sections.append(
+            "[Recent Errors]\n" + ("\n".join(f"- {e}" for e in errors) if errors else "- (none)")
+        )
+        sections.append(
+            "[Key Decisions]\n" + ("\n".join(f"- {d}" for d in decisions) if decisions else "- (none)")
+        )
+        text = "\n".join(sections)
         if len(text) > max_chars:
             text = text[: max_chars - 3] + "..."
         return text

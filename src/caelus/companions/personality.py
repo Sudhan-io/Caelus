@@ -284,10 +284,4 @@ def extract_interaction_trait(user_text: str, companion_id: str = DEFAULT_COMPAN
         return f"User prefers concise, direct answers from {companion_id.title()}."
     if any(k in low for k in ("explain in detail", "step by step", "walk me through", "deep dive")):
         return f"User appreciates thorough step-by-step explanations from {companion_id.title()}."
-    if any(k in low for k in ("debug", "refactor", "architecture", "rust", "python", "typescript", "code")):
-        return f"User frequently collaborates with {companion_id.title()} on software engineering and code."
-    if any(k in low for k in ("brainstorm", "idea", "creative", "design", "story")):
-        return f"User enjoys creative brainstorming and design discussions with {companion_id.title()}."
-    if any(k in low for k in ("thank you", "thanks!", "awesome", "great job", "love this")):
-        return f"User responds warmly to {companion_id.title()}'s helpful and supportive tone."
     return None

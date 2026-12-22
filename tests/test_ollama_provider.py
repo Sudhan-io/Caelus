@@ -152,12 +152,14 @@ async def test_ollama_provider_injects_inference_options(monkeypatch):
         pass
 
     assert len(captured_payloads) == 1
-    sent_opts = captured_payloads[0]["options"]
+    sent_payload = captured_payloads[0]
+    sent_opts = sent_payload["options"]
     assert sent_opts["num_ctx"] == 2048
-    assert sent_opts["keep_alive"] == "10m"
-    assert sent_opts["flash_attention"] is True
-    assert sent_opts["cache_type_k"] == "q8_0"
-    assert sent_opts["cache_type_v"] == "q8_0"
+    assert sent_payload["keep_alive"] == "10m"
+    assert "keep_alive" not in sent_opts
+    assert "flash_attention" not in sent_opts
+    assert "cache_type_k" not in sent_opts
+    assert "cache_type_v" not in sent_opts
 
 
 @pytest.mark.asyncio
