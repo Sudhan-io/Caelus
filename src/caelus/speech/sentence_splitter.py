@@ -12,8 +12,9 @@ COMMON_ABBREVIATIONS = {
 class SentenceSplitter:
     """Buffers streaming token deltas and yields complete sentences or sub-sentence clauses."""
 
-    def __init__(self, min_clause_words: int = 4):
+    def __init__(self, min_clause_words: int = 4, sentences_only: bool = False):
         self.min_clause_words = min_clause_words
+        self.sentences_only = bool(sentences_only)
         self._buffer = ""
 
     def _is_number_internal(self, text: str, match_start: int, match_end: int) -> bool:
@@ -39,8 +40,9 @@ class SentenceSplitter:
 
         start_pos = 0
         while True:
-            # Pattern matching sentence ends (.!?) or clause punctuation (,:;\n—) followed by whitespace or end
-            match = re.search(r'([.!?]+|[,;:\n—]+)(\s+|$)', self._buffer[start_pos:])
+            # Pattern matching sentence ends (.!?) or optionally clause punctuation (,:;\n—)
+            pat = r'([.!?]+)(\s+|$)' if self.sentences_only else r'([.!?]+|[,;:\n—]+)(\s+|$)'
+            match = re.search(pat, self._buffer[start_pos:])
             if not match:
                 break
 

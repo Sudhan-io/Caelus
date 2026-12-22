@@ -244,6 +244,26 @@ export default function App() {
     } catch {}
   };
 
+  const syncEmptyThreadGreeting = (fam: CharacterFamily) => {
+    const tid = activeThreadIdRef.current;
+    setThreads((prevThreads) => {
+      let changed = false;
+      const nextThreads = prevThreads.map((t) => {
+        if (t.id !== tid) return t;
+        const hasUserMsg = t.messages.some((m) => m.role === "user");
+        if (hasUserMsg) return t;
+        const label = `${fam.charAt(0).toUpperCase() + fam.slice(1)} is online`;
+        if (t.companion === fam && t.messages.length === 1 && t.messages[0].content.includes(label)) {
+          return t;
+        }
+        changed = true;
+        return { ...t, companion: fam, messages: [createGreetingMessage(fam)] };
+      });
+      if (changed) persistThreads(nextThreads);
+      return changed ? nextThreads : prevThreads;
+    });
+  };
+
   const setMessages = (updater: ChatMessage[] | ((prev: ChatMessage[]) => ChatMessage[])) => {
     const targetTid = activeThreadIdRef.current;
     const curFam = characterFamilyRef.current;
@@ -368,7 +388,11 @@ export default function App() {
 
           const u2 = await listen<string>("caelus://set-character-family", (e) => {
             if (e.payload && ["satura", "luna", "orbita", "thena"].includes(e.payload)) {
-              setCharacterFamily(e.payload as CharacterFamily);
+              const fam = e.payload as CharacterFamily;
+              characterFamilyRef.current = fam;
+              setCharacterFamily(fam);
+              try { localStorage.setItem("caelus_character_family", fam); } catch {}
+              syncEmptyThreadGreeting(fam);
             }
           });
           if (cancelled) { u2(); return; }
@@ -536,6 +560,7 @@ export default function App() {
           git_commit?: string;
           repo_head?: string;
           started_at?: string;
+          active_companion?: string;
           version: string;
         }>("get_daemon_health");
 
@@ -547,6 +572,17 @@ export default function App() {
         setAuditLocked(res.audit_ledger_locked ?? false);
         setQuarantineMode(Boolean(res.quarantine_mode));
         setQuarantineReason(res.quarantine_reason || "");
+        if (
+          res.active_companion &&
+          ["satura", "luna", "orbita", "thena"].includes(res.active_companion) &&
+          res.active_companion !== characterFamilyRef.current
+        ) {
+          const fam = res.active_companion as CharacterFamily;
+          characterFamilyRef.current = fam;
+          setCharacterFamily(fam);
+          try { localStorage.setItem("caelus_character_family", fam); } catch {}
+          syncEmptyThreadGreeting(fam);
+        }
         if (res.git_commit) setDaemonCommit(res.git_commit);
         if (res.started_at) setDaemonStartedAt(res.started_at);
         if (
@@ -638,8 +674,75 @@ export default function App() {
     let cancelled = false;
     let unlistenTranscript: (() => void) | undefined;
     let unlistenReply: (() => void) | undefined;
-    const resolveTargetThreadId = (sid?: string) =>
-      sid && sid !== "voice-ptt" ? sid : activeThreadIdRef.current;
+    const VALID_FAMILIES = new Set<CharacterFamily>(["satura", "thena", "luna", "orbita"]);
+    const parseVoiceCompanion = (sid?: string): CharacterFamily | null => {
+      if (!sid || !sid.startsWith("voice-ptt:")) return null;
+      const candidate = sid.slice("voice-ptt:".length).trim().toLowerCase() as CharacterFamily;
+      return VALID_FAMILIES.has(candidate) ? candidate : null;
+    };
+    const appendVoiceMessage = (
+      sid: string | undefined,
+      msg: ChatMessage,
+    ) => {
+      const voiceFam = parseVoiceCompanion(sid);
+      setThreads((prevThreads) => {
+        if (sid && !sid.startsWith("voice-ptt")) {
+          const nextThreads = prevThreads.map((t) =>
+            t.id === sid
+              ? {
+                  ...t,
+                  updatedAt: Date.now(),
+                  title:
+                    msg.role === "user" && !t.messages.some((m) => m.role === "user")
+                      ? msg.content.slice(0, 36) + (msg.content.length > 36 ? "..." : "")
+                      : t.title,
+                  messages: [...t.messages, msg],
+                }
+              : t,
+          );
+          persistThreads(nextThreads);
+          return nextThreads;
+        }
+        const targetFam = voiceFam ?? characterFamilyRef.current;
+        const active = prevThreads.find((t) => t.id === activeThreadIdRef.current);
+        let targetThread =
+          active && (!voiceFam || active.companion === voiceFam)
+            ? active
+            : prevThreads.find((t) => t.companion === targetFam);
+        if (!targetThread) {
+          const fresh: ChatThread = {
+            id: `chat_voice_${targetFam}_${Date.now()}`,
+            title:
+              msg.role === "user"
+                ? msg.content.slice(0, 36) + (msg.content.length > 36 ? "..." : "")
+                : "New chat",
+            companion: targetFam,
+            createdAt: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+            updatedAt: Date.now(),
+            messages: [msg],
+          };
+          const nextThreads = [fresh, ...prevThreads];
+          persistThreads(nextThreads);
+          return nextThreads;
+        }
+        const targetTid = targetThread.id;
+        const nextThreads = prevThreads.map((t) =>
+          t.id === targetTid
+            ? {
+                ...t,
+                updatedAt: Date.now(),
+                title:
+                  msg.role === "user" && !t.messages.some((m) => m.role === "user")
+                    ? msg.content.slice(0, 36) + (msg.content.length > 36 ? "..." : "")
+                    : t.title,
+                messages: [...t.messages, msg],
+              }
+            : t,
+        );
+        persistThreads(nextThreads);
+        return nextThreads;
+      });
+    };
 
     import("@tauri-apps/api/event").then(({ listen }) => {
       listen<{ transcript?: string; session_id?: string; auto_sent?: boolean }>(
@@ -650,22 +753,13 @@ export default function App() {
           if (!p.auto_sent) return;
           const text = String(p.transcript || "").trim();
           if (!text) return;
-          const targetTid = resolveTargetThreadId(p.session_id);
           const userMsg: ChatMessage = {
             id: `vuser_${Date.now()}`,
             role: "user",
             content: text,
             timestamp: "Just now",
           };
-          setThreads((prevThreads) => {
-            const nextThreads = prevThreads.map((t) =>
-              t.id === targetTid
-                ? { ...t, updatedAt: Date.now(), messages: [...t.messages, userMsg] }
-                : t,
-            );
-            persistThreads(nextThreads);
-            return nextThreads;
-          });
+          appendVoiceMessage(p.session_id, userMsg);
         },
       ).then((fn) => {
         if (cancelled) fn();
@@ -679,22 +773,13 @@ export default function App() {
           const p = ev.payload || {};
           const text = String(p.reply || "").trim();
           if (!text) return;
-          const targetTid = resolveTargetThreadId(p.session_id);
           const asstMsg: ChatMessage = {
             id: `vasst_${Date.now()}`,
             role: "assistant",
             content: text,
             timestamp: "Just now",
           };
-          setThreads((prevThreads) => {
-            const nextThreads = prevThreads.map((t) =>
-              t.id === targetTid
-                ? { ...t, updatedAt: Date.now(), messages: [...t.messages, asstMsg] }
-                : t,
-            );
-            persistThreads(nextThreads);
-            return nextThreads;
-          });
+          appendVoiceMessage(p.session_id, asstMsg);
         },
       ).then((fn) => {
         if (cancelled) fn();
@@ -1081,7 +1166,9 @@ export default function App() {
   };
 
   const handleSelectFamily = async (fam: CharacterFamily) => {
+    characterFamilyRef.current = fam;
     setCharacterFamily(fam);
+    syncEmptyThreadGreeting(fam);
     try {
       localStorage.setItem("caelus_character_family", fam);
       if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {

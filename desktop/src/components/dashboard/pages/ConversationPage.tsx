@@ -1,5 +1,6 @@
 import React, { useState, useRef, useEffect } from "react";
 import { IconCheck } from "../../ui/Icons";
+import { MarkdownText } from "../../common/MarkdownText";
 import { searchFilesTimeSliced } from "../../../utils/fileIndex";
 import type { SpecialistRoleId } from "./AgentsPage";
 import {
@@ -706,7 +707,11 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
                         </button>
                       </div>
                     )}
-                    <div>{msg.content}</div>
+                    {isUser ? (
+                      <div>{msg.content}</div>
+                    ) : (
+                      <MarkdownText content={msg.content} />
+                    )}
                     {msg.citations && msg.citations.length > 0 && (
                       <div style={{ marginTop: "8px", display: "flex", flexWrap: "wrap", gap: "6px" }}>
                         {msg.citations.map((cite, cIdx) => {
@@ -875,7 +880,7 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
                     </div>
                   )}
                   {streamingText ? (
-                    <span>{streamingText}</span>
+                    <MarkdownText content={streamingText} />
                   ) : (
                     <span style={{ opacity: 0.75, fontSize: "13px" }}>
                       {streamingStatus || `${activeMeta.label} is thinking...`}

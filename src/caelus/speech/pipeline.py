@@ -105,6 +105,10 @@ class VoicePipeline:
         )
         self._audio_queue: Optional[asyncio.Queue] = None
         self._playback_task: Optional[asyncio.Task] = None
+        self._output_stream: Any = None
+        self._output_stream_sr: Optional[int] = None
+        self._stream_lock = threading.Lock()
+        self._playback_aborted = False
 
     def set_companion_voice(self, companion_id: str) -> str:
         """Updates the TTS voice to match the given companion's Kokoro voice ID."""
@@ -160,6 +164,8 @@ class VoicePipeline:
                     self._audio_queue.task_done()
                     if self._audio_queue.empty():
                         self._is_playing_audio = False
+                        loop = asyncio.get_running_loop()
+                        await loop.run_in_executor(None, self._close_output_stream_locked)
                         if self.on_playback_end:
                             try:
                                 if asyncio.iscoroutinefunction(self.on_playback_end):
@@ -175,6 +181,7 @@ class VoicePipeline:
         """Enqueues audio data into the background playback queue."""
         if not audio_data:
             return
+        self._playback_aborted = False
         self._ensure_playback_worker()
         await self._audio_queue.put(audio_data)
 
@@ -187,8 +194,34 @@ class VoicePipeline:
         if self._audio_queue is not None:
             await self._audio_queue.join()
 
+    def _close_output_stream(self) -> None:
+        """Closes the persistent PortAudio OutputStream cleanly if open. Caller must hold _stream_lock."""
+        stream = getattr(self, "_output_stream", None)
+        self._output_stream = None
+        self._output_stream_sr = None
+        if stream is not None:
+            try:
+                stream.stop()
+            except Exception:
+                pass
+            try:
+                stream.close()
+            except Exception:
+                pass
+
+    def _close_output_stream_locked(self) -> None:
+        lock = getattr(self, "_stream_lock", None)
+        if lock is None:
+            self._close_output_stream()
+            return
+        with lock:
+            self._close_output_stream()
+
     async def stop_playback(self) -> None:
         """Immediately halts hardware playback and drains pending items from the queue."""
+        self._playback_aborted = True
+        loop = asyncio.get_running_loop()
+        await loop.run_in_executor(None, self._close_output_stream_locked)
         try:
             import sounddevice as sd
             with _AUDIO_IO_LOCK:
@@ -262,10 +295,30 @@ class VoicePipeline:
                 if not data:
                     return
                 arr = np.frombuffer(data, dtype=np.int16)
-                sr = getattr(self.tts, "sample_rate", 24000)
-                with _AUDIO_IO_LOCK:
-                    sd.play(arr, samplerate=sr)
-                sd.wait()
+                sr = int(getattr(self.tts, "sample_rate", 24000))
+                stream_lock = getattr(self, "_stream_lock", None)
+                if not hasattr(sd, "OutputStream") or stream_lock is None:
+                    with _AUDIO_IO_LOCK:
+                        sd.play(arr, samplerate=sr)
+                    sd.wait()
+                    return
+                block_frames = 4096
+                for offset in range(0, len(arr), block_frames):
+                    if getattr(self, "_playback_aborted", False):
+                        break
+                    block = arr[offset:offset + block_frames].reshape(-1, 1)
+                    with stream_lock:
+                        if getattr(self, "_playback_aborted", False):
+                            break
+                        stream = getattr(self, "_output_stream", None)
+                        if stream is None or getattr(self, "_output_stream_sr", None) != sr:
+                            self._close_output_stream()
+                            with _AUDIO_IO_LOCK:
+                                stream = sd.OutputStream(samplerate=sr, channels=1, dtype="int16")
+                                stream.start()
+                            self._output_stream = stream
+                            self._output_stream_sr = sr
+                        stream.write(block)
 
             await loop.run_in_executor(None, _play)
         except Exception:

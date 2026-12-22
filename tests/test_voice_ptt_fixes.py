@@ -79,7 +79,7 @@ async def test_voice_ptt_stop_preserves_recorded_audio_for_stt(tmp_path: Path) -
         await svc.voice_ptt_stop()
 
     assert seen_pcm == [fake_pcm], f"STT received discarded/empty audio: {[len(x) for x in seen_pcm]}"
-    assert dispatch_calls == [("voice-ptt", "hello satura")]
+    assert dispatch_calls == [("voice-ptt:satura", "hello satura")]
 
     transcripts = [d for n, d in emitted if n == "voice_transcript"]
     assert len(transcripts) == 1

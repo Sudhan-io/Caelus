@@ -1170,8 +1170,22 @@ fn clamp_companion(window: tauri::WebviewWindow) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn broadcast_character_family(app: AppHandle, family: String) -> Result<(), String> {
-    let _ = app.emit("caelus://set-character-family", &family);
+fn broadcast_character_family(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    family: String,
+) -> Result<(), String> {
+    let clean = family.trim().to_lowercase();
+    let _ = app.emit("caelus://set-character-family", &clean);
+    let client = Arc::clone(&state.client);
+    std::thread::spawn(move || {
+        if client.probe_pipe_exists() {
+            let _ = client.call_rpc(
+                "caelus.set_companion",
+                serde_json::json!({ "companion_id": clean }),
+            );
+        }
+    });
     Ok(())
 }
 

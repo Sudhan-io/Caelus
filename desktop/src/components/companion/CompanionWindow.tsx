@@ -22,6 +22,7 @@ import {
   CharacterFamily,
 } from "../characters/CelestialCharacters";
 import { SaturaParticleCanvas } from "../characters/satura/SaturaParticleCanvas";
+import { MarkdownText } from "../common/MarkdownText";
 import { CompanionVisualState } from "./CompanionOrb";
 
 export interface CompanionMessage {
@@ -157,7 +158,22 @@ export const CompanionWindow: React.FC = () => {
               const next = event.payload as CharacterFamily;
               characterFamilyRef.current = next;
               setCharacterFamily(next);
+              try { localStorage.setItem("caelus_character_family", next); } catch {}
             }
+          });
+          // Hydrate orb companion from daemon single source of truth on startup
+          import("@tauri-apps/api/core").then(({ invoke }) => {
+            invoke<{ active_companion?: string }>("get_daemon_health")
+              .then((h) => {
+                const active = h?.active_companion;
+                if (active && ["satura", "luna", "orbita", "thena"].includes(active)) {
+                  const fam = active as CharacterFamily;
+                  characterFamilyRef.current = fam;
+                  setCharacterFamily(fam);
+                  try { localStorage.setItem("caelus_character_family", fam); } catch {}
+                }
+              })
+              .catch(() => {});
           });
           await reg("caelus://cycle-companion", () => {
             markActivity();
@@ -826,7 +842,10 @@ export const CompanionWindow: React.FC = () => {
                     }}
                     title="Click to ask another question"
                   >
-                    {isGenerating ? (streamingText || "Synthesizing...") : (lastResponse || speechBubbleText)}
+                    <MarkdownText
+                      content={isGenerating ? (streamingText || "Synthesizing...") : (lastResponse || speechBubbleText)}
+                      compact
+                    />
                     {isGenerating && <span className="blinking-cursor">_</span>}
                   </div>
                   <div className="pill-action-group">
@@ -983,7 +1002,7 @@ export const CompanionWindow: React.FC = () => {
             <span className={`status-indicator ${companionState.toLowerCase()}`} />
             <span className="status-label">■ {getStatusLabel()}</span>
           </div>
-          <p className="cockpit-speech-text">{speechBubbleText}</p>
+          <div className="cockpit-speech-text"><MarkdownText content={speechBubbleText} compact /></div>
         </div>
       </section>
 
@@ -996,7 +1015,7 @@ export const CompanionWindow: React.FC = () => {
               <span className="msg-time">{m.timestamp}</span>
             </div>
             <div className="msg-text">
-              {m.content}
+              {m.role === "assistant" ? <MarkdownText content={m.content} compact /> : m.content}
               {m.isInterrupted && (
                 <span className="msg-interrupted-tag"> [DISPLAY HALTED]</span>
               )}
@@ -1008,7 +1027,7 @@ export const CompanionWindow: React.FC = () => {
             <div className="msg-meta">
               <span className="msg-role">CAELUS (STREAMING) ›</span>
             </div>
-            <div className="msg-text">{streamingText || "Synthesizing..."}</div>
+            <div className="msg-text"><MarkdownText content={streamingText || "Synthesizing..."} compact /></div>
           </div>
         )}
         <div ref={messagesEndRef} />

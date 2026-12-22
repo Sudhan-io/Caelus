@@ -1,4 +1,5 @@
 import React from "react";
+import { MarkdownText } from "../common/MarkdownText";
 
 interface SpeechBubbleProps {
   text: string;
@@ -26,7 +27,7 @@ export const SpeechBubble: React.FC<SpeechBubbleProps> = ({
           ✕
         </button>
       </div>
-      <div className="bubble-text-content">{text}</div>
+      <div className="bubble-text-content"><MarkdownText content={text} compact /></div>
     </div>
   );
 };

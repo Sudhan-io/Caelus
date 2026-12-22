@@ -4,6 +4,7 @@ import asyncio
 import logging
 import os
 from pathlib import Path
+import re
 import shutil
 import sys
 from dataclasses import dataclass, asdict
@@ -30,6 +31,73 @@ from caelus.security.process_guard import CREATE_SUSPENDED, WindowsProcessGuard
 from caelus.types import JobProfile
 
 logger = logging.getLogger(__name__)
+
+_INTERNAL_BRACKET_TAG_RE = re.compile(
+    r"\[(?:[a-z][a-z0-9]*_[a-z0-9_]+|system|assistant|user|inferred|observed|retrieved|cached|unverified|tool_call|tool_result|source:[^\]]*|memory_ref[^\]]*)\]",
+    re.IGNORECASE,
+)
+_XML_TAG_RE = re.compile(r"<\/?[a-zA-Z][a-zA-Z0-9_:-]*(?:\s[^>]*)?>")
+_FENCE_LINE_RE = re.compile(r"^\s*```[a-zA-Z0-9_+-]*\s*$", re.MULTILINE)
+_IMAGE_RE = re.compile(r"!\[([^\]]*)\]\([^)]*\)")
+_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]*\)")
+_HEADING_RE = re.compile(r"^\s{0,3}#{1,6}\s+", re.MULTILINE)
+_BLOCKQUOTE_RE = re.compile(r"^\s{0,3}>\s*", re.MULTILINE)
+_HR_RE = re.compile(r"^\s*([-*_])\1{2,}\s*$", re.MULTILINE)
+_LIST_MARKER_RE = re.compile(r"^\s*(?:[-*+•]|\d+[.)])\s+", re.MULTILINE)
+_STRONG_EM_RE = re.compile(r"(\*\*\*|\*\*|___|__|~~|\*)")
+_UNDERSCORE_EM_RE = re.compile(r"(?<!\w)_([^_\n]+)_(?!\w)")
+_EMOJI_RE = re.compile(
+    "["
+    "\U0001F600-\U0001F64F"  # emoticons
+    "\U0001F300-\U0001F5FF"  # symbols & pictographs
+    "\U0001F680-\U0001F6FF"  # transport & map
+    "\U0001F1E0-\U0001F1FF"  # flags
+    "\U0001F900-\U0001F9FF"  # supplemental symbols & pictographs
+    "\U0001FA00-\U0001FAFF"  # extended symbols & pictographs
+    "\U00002600-\U000026FF"  # misc symbols
+    "\U00002700-\U000027BF"  # dingbats
+    "\U0000FE0E-\U0000FE0F"  # variation selectors
+    "\U0000200D"             # zero-width joiner
+    "\U0001F3FB-\U0001F3FF"  # skin tone modifiers
+    "]+",
+    re.UNICODE,
+)
+
+
+def sanitize_for_speech(text: str) -> str:
+    """Strips Markdown syntax, emojis, and internal tags while preserving spoken words and pauses."""
+    if not text:
+        return ""
+    s = text.replace("\r\n", "\n").replace("\r", "\n")
+    s = _INTERNAL_BRACKET_TAG_RE.sub("", s)
+    s = _XML_TAG_RE.sub("", s)
+    s = _FENCE_LINE_RE.sub("", s)
+    s = _IMAGE_RE.sub(r"\1", s)
+    s = _LINK_RE.sub(r"\1", s)
+    s = _HR_RE.sub("", s)
+    s = _HEADING_RE.sub("", s)
+    s = _BLOCKQUOTE_RE.sub("", s)
+    s = _LIST_MARKER_RE.sub("", s)
+    s = s.replace("`", "")
+    s = _STRONG_EM_RE.sub("", s)
+    s = _UNDERSCORE_EM_RE.sub(r"\1", s)
+    s = _EMOJI_RE.sub("", s)
+
+    # Preserve natural pauses across lines without altering single-line punctuation
+    lines = [ln.strip() for ln in s.split("\n") if ln.strip()]
+    kept: List[str] = []
+    for idx, ln in enumerate(lines):
+        if idx < len(lines) - 1 and ln[-1] not in ".!?;:,—-":
+            kept.append(ln + ".")
+        else:
+            kept.append(ln)
+    out = " ".join(kept)
+    out = re.sub(r"\s+", " ", out).strip()
+    out = re.sub(r"\s+([.,!?;:])", r"\1", out)
+    # Strip lonely punctuation-only residue (e.g. from ". [user_explicit]")
+    if not any(ch.isalnum() for ch in out):
+        return ""
+    return out
 
 
 def _get_safe_subprocess_env(extra_env: Optional[Dict[str, str]] = None) -> Dict[str, str]:
@@ -706,13 +774,14 @@ class TextToSpeech(TextToSpeechEngine):
         2. Piper neural synthesis (secondary engine if binary is present).
         3. Windows SAPI5 (explicit native fallback with logged diagnostic reason).
         """
-        if not text.strip():
+        spoken_text = sanitize_for_speech(text)
+        if not spoken_text:
             return
 
         self._stopped = False
 
         # Check for unsupported language (e.g. Tamil: Kokoro does NOT support Tamil)
-        is_tamil = any("\u0b80" <= c <= "\u0bff" for c in text) or (self.voice and self.voice.startswith("ta"))
+        is_tamil = any("\u0b80" <= c <= "\u0bff" for c in spoken_text) or (self.voice and self.voice.startswith("ta"))
         use_kokoro = (
             not is_tamil
             and (self.active_engine == "kokoro" or (self.active_engine is None and self.is_kokoro_available))
@@ -727,7 +796,7 @@ class TextToSpeech(TextToSpeechEngine):
             if kokoro is not None:
                 try:
                     chunks_yielded = 0
-                    stream = kokoro.create_stream(text, voice=self.voice, speed=self.speed)
+                    stream = kokoro.create_stream(spoken_text, voice=self.voice, speed=self.speed)
                     async for samples, sr in stream:
                         if self._stopped:
                             return
@@ -746,7 +815,7 @@ class TextToSpeech(TextToSpeechEngine):
         # 2. Piper Secondary Synthesis
         if self.active_engine == "piper" or self.is_piper_available:
             try:
-                audio_bytes = await self._synthesize_piper(text)
+                audio_bytes = await self._synthesize_piper(spoken_text)
                 if not self._stopped and audio_bytes:
                     yield audio_bytes
                     return
@@ -759,7 +828,7 @@ class TextToSpeech(TextToSpeechEngine):
             if not self.last_fallback_reason:
                 self.last_fallback_reason = f"Neither Kokoro 82M ONNX nor Piper is available (active={self.active_engine})"
             logger.warning("TextToSpeech: Falling back to Windows SAPI5 TTS: %s", self.last_fallback_reason)
-            await self._speak_windows_sapi(text)
+            await self._speak_windows_sapi(spoken_text)
 
     def get_diagnostics(self) -> Dict[str, Any]:
         """Provides full diagnostic visibility into TTS engine status, models, and fallback history."""
