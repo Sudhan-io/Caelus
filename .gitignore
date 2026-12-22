@@ -24,13 +24,12 @@ desktop/node_modules/
 desktop/dist/
 desktop/src-tauri/target/
 
-# Private product and engineering references
-/docs/private-reference/
+# Private local docs, references, and working notes
+doc/
 
 # Local User Data & Secrets
 .caelus/
 data/
-docs/
 *.db
 *.sqlite
 *.sqlite3
