@@ -547,6 +547,20 @@ async fn set_active_role(
 }
 
 #[tauri::command]
+async fn reset_session_tools(
+    state: State<'_, AppState>,
+    session_id: Option<String>,
+) -> Result<serde_json::Value, String> {
+    call_daemon_rpc(
+        &state,
+        "caelus.reset_session_tools",
+        serde_json::json!({ "session_id": session_id.unwrap_or_else(|| "default".to_string()) }),
+        10,
+    )
+    .await
+}
+
+#[tauri::command]
 async fn list_subagent_runs(
     state: State<'_, AppState>,
     limit: Option<u32>,
@@ -2448,6 +2462,7 @@ pub fn run() {
             list_specialist_roles,
             get_active_role,
             set_active_role,
+            reset_session_tools,
             list_subagent_runs,
             delegate_subtasks,
             get_usage_summary,

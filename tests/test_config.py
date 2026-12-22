@@ -167,7 +167,9 @@ def test_save_to_file_atomic(tmp_path: Path, monkeypatch):
     orig_replace = os.replace
 
     def mock_replace(src, dst):
-        assert Path(src) == tmp_path / ".config.tmp"
+        src_path = Path(src)
+        assert src_path.parent == tmp_path
+        assert src_path.name.startswith(".config.") and src_path.name.endswith(".tmp")
         assert Path(src).exists()
         replace_calls.append((src, dst))
         return orig_replace(src, dst)

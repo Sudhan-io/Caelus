@@ -325,7 +325,8 @@ COMPANION_ROLE = SpecialistRolePolicy(
     summary="Natural conversation, personal organization, contextual vault/memory assistance, and everyday desktop workflows.",
     system_instructions=(
         "Functional Role: COMPANION (Everyday Personal Assistant).\n"
-        "- Maintain conversational continuity while staying concise, helpful, and grounded in verified memory.\n"
+        "- Reply in 2-4 natural sentences. Do not use bullet lists, headings, or markdown unless the user asks for them.\n"
+        "- Mention remembered facts only when they directly help answer the current message.\n"
         "- Recommend switching to ARCHITECT for code/shell tasks, SCHOLAR for deep research, or ADVISOR for multi-step planning when needed."
     ),
     allowed_tools=_COMPANION_ALLOWED,
@@ -379,15 +380,13 @@ def compose_system_prompt(
 ) -> str:
     """Composes layered system prompt separating Companion Identity from Specialist Role."""
     identity_block = companion.build_system_prompt()
-    sections = [
-        identity_block,
-        (
-            f"[SPECIALIST ROLE — {role.id.value.upper()}]\n"
-            f"{role.system_instructions}\n"
-            f"Max permission tier: {role.max_permission_tier.canonical().value} | "
+    role_block = f"[SPECIALIST ROLE — {role.id.value.upper()}]\n{role.system_instructions}"
+    if role.id != SpecialistRoleId.COMPANION:
+        role_block += (
+            f"\nMax permission tier: {role.max_permission_tier.canonical().value} | "
             f"Delegation allowed: {'Yes' if role.can_delegate else 'No'}"
-        ),
-    ]
+        )
+    sections = [identity_block, role_block]
     clean_user = (user_name or "").strip()
     if clean_user:
         sections.append(f"[User Profile]\nThe user's preferred name is {clean_user}.")

@@ -416,6 +416,7 @@ class OllamaProvider(ModelProvider):
         try:
             for attempt in range(2):
                 retry_without_tools = False
+                retry_with_installed = False
                 async with client.stream("POST", url, **stream_kwargs) as response:
                     if response.status_code != 200:
                         error_text = await response.aread()
@@ -432,19 +433,30 @@ class OllamaProvider(ModelProvider):
                                 raise ContextWindowExceededError(f"Ollama GPU Out of Memory: {decoded_error}")
                             if response.status_code == 404:
                                 installed = await asyncio.to_thread(get_installed_ollama_models, self.base_url)
-                                hint = f" Locally installed models: {', '.join(installed)}." if installed else ""
-                                raise CaelusError(
-                                    f"Ollama model '{active_model}' not found (HTTP 404).{hint} "
-                                    f"Please specify an installed model using --model or configure 'local_model' in ~/.caelus/config.json."
-                                )
-                            if response.status_code >= 500:
+                                if attempt == 0 and installed and installed[0] != active_model:
+                                    logger.warning(
+                                        "Ollama model '%s' not found (HTTP 404); auto-falling back to installed model '%s'.",
+                                        active_model,
+                                        installed[0],
+                                    )
+                                    active_model = installed[0]
+                                    self.model = active_model
+                                    retry_with_installed = True
+                                else:
+                                    hint = f" Locally installed models: {', '.join(installed)}." if installed else ""
+                                    raise CaelusError(
+                                        f"Ollama model '{active_model}' not found (HTTP 404).{hint} "
+                                        f"Please specify an installed model using --model or configure 'local_model' in ~/.caelus/config.json."
+                                    )
+                            elif response.status_code >= 500:
                                 raise ProviderUnavailableError(
                                     f"Ollama server error (HTTP {response.status_code}): {decoded_error}",
                                     provider="ollama",
                                 )
-                            raise CaelusError(f"Ollama returned HTTP {response.status_code}: {decoded_error}")
+                            else:
+                                raise CaelusError(f"Ollama returned HTTP {response.status_code}: {decoded_error}")
 
-                    if not retry_without_tools:
+                    if not retry_without_tools and not retry_with_installed:
                         # Buffer for assembling fragmented tool call JSON per call index
                         tool_call_builders: Dict[int, Dict[str, str]] = {}
                         t_req_start = time.perf_counter()
@@ -612,7 +624,7 @@ class OllamaProvider(ModelProvider):
                             except json.JSONDecodeError:
                                 continue
 
-                if not retry_without_tools:
+                if not retry_without_tools and not retry_with_installed:
                     total_stream_sec = round(time.perf_counter() - t_req_start, 3)
                     prompt_toks = (
                         last_usage_stats.get("prompt_tokens")
@@ -644,7 +656,18 @@ class OllamaProvider(ModelProvider):
                         reasoning_produced,
                     )
                     break
-                payload = {k: v for k, v in payload.items() if k != "tools"}
+                if retry_with_installed:
+                    payload = self._build_payload(
+                        messages=messages,
+                        tools=tools,
+                        temperature=temperature,
+                        max_tokens=max_tokens,
+                        stream=True,
+                        model_override=active_model,
+                        num_ctx_override=num_ctx_override,
+                    )
+                else:
+                    payload = {k: v for k, v in payload.items() if k != "tools"}
                 stream_kwargs["json"] = payload
 
         except (httpx.ConnectError, httpx.TransportError, httpx.ProtocolError, httpx.HTTPError) as e:

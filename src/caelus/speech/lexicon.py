@@ -11,7 +11,10 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_CORE_TERMS: List[str] = [
     "Caelus",
-    "Disha",
+    "Satura",
+    "Thena",
+    "Luna",
+    "Orbita",
     "Gravitas",
     "OpenClaw",
     "OpenSatura",
@@ -132,7 +135,10 @@ class DynamicLexicon:
         """Constructs an autoregressive priming sentence under Whisper's token budget (~224 tokens)."""
         terms = self.collect_terms(workspace_dir=workspace_dir)
 
-        prefix = "The following is a technical voice conversation with Caelus discussing software engineering, including "
+        prefix = (
+            "The following is a voice conversation with Caelus and companions "
+            "Satura, Thena, Luna, and Orbita discussing software engineering, including "
+        )
         prefix_words = prefix.split()
         budget = max_words - len(prefix_words)
 

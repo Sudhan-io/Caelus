@@ -29,6 +29,7 @@ except ImportError:
     sherpa_onnx = None
 
 logger = logging.getLogger(__name__)
+DEFAULT_HOTWORDS = "Caelus, Satura, Thena, Luna, Orbita"
 
 
 class STTEngine(ABC, SpeechToTextEngine):
@@ -139,9 +140,19 @@ class FasterWhisperSTT(STTEngine):
         if initial_prompt:
             transcribe_kwargs["initial_prompt"] = initial_prompt
 
+        if "hotwords" not in kwargs:
+            transcribe_kwargs["hotwords"] = DEFAULT_HOTWORDS
+
         transcribe_kwargs.update(kwargs)
 
-        segments, _ = model.transcribe(audio_float, **transcribe_kwargs)
+        try:
+            segments, _ = model.transcribe(audio_float, **transcribe_kwargs)
+        except TypeError as exc:
+            if "hotwords" in str(exc):
+                transcribe_kwargs.pop("hotwords", None)
+                segments, _ = model.transcribe(audio_float, **transcribe_kwargs)
+            else:
+                raise
         return " ".join(s.text.strip() for s in segments).strip()
 
     async def transcribe(

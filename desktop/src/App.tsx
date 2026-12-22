@@ -574,13 +574,14 @@ export default function App() {
         setQuarantineReason(res.quarantine_reason || "");
         if (
           res.active_companion &&
-          ["satura", "luna", "orbita", "thena"].includes(res.active_companion) &&
-          res.active_companion !== characterFamilyRef.current
+          ["satura", "luna", "orbita", "thena"].includes(res.active_companion)
         ) {
           const fam = res.active_companion as CharacterFamily;
-          characterFamilyRef.current = fam;
-          setCharacterFamily(fam);
-          try { localStorage.setItem("caelus_character_family", fam); } catch {}
+          if (fam !== characterFamilyRef.current) {
+            characterFamilyRef.current = fam;
+            setCharacterFamily(fam);
+            try { localStorage.setItem("caelus_character_family", fam); } catch {}
+          }
           syncEmptyThreadGreeting(fam);
         }
         if (res.git_commit) setDaemonCommit(res.git_commit);
@@ -674,6 +675,7 @@ export default function App() {
     let cancelled = false;
     let unlistenTranscript: (() => void) | undefined;
     let unlistenReply: (() => void) | undefined;
+    let unlistenVoiceState: (() => void) | undefined;
     const VALID_FAMILIES = new Set<CharacterFamily>(["satura", "thena", "luna", "orbita"]);
     const parseVoiceCompanion = (sid?: string): CharacterFamily | null => {
       if (!sid || !sid.startsWith("voice-ptt:")) return null;
@@ -723,9 +725,15 @@ export default function App() {
           };
           const nextThreads = [fresh, ...prevThreads];
           persistThreads(nextThreads);
+          if (activeThreadIdRef.current !== fresh.id) {
+            setActiveThreadId(fresh.id);
+          }
           return nextThreads;
         }
         const targetTid = targetThread.id;
+        if (activeThreadIdRef.current !== targetTid) {
+          setActiveThreadId(targetTid);
+        }
         const nextThreads = prevThreads.map((t) =>
           t.id === targetTid
             ? {
@@ -785,11 +793,32 @@ export default function App() {
         if (cancelled) fn();
         else unlistenReply = fn;
       });
+      listen<{ state?: string; error?: string; stage?: string; session_id?: string }>(
+        "caelus://voice-state",
+        (ev) => {
+          if (cancelled) return;
+          const p = ev.payload || {};
+          if (p.state !== "error") return;
+          const errText = String(p.error || "Voice turn failed.").trim();
+          const stageLabel = p.stage ? ` (${p.stage})` : "";
+          setSpeechBubbleText(`Voice error${stageLabel}: ${errText}`);
+          appendVoiceMessage(p.session_id, {
+            id: `verr_${Date.now()}`,
+            role: "assistant",
+            content: `Voice error${stageLabel}: ${errText}`,
+            timestamp: "Just now",
+          });
+        },
+      ).then((fn) => {
+        if (cancelled) fn();
+        else unlistenVoiceState = fn;
+      });
     });
     return () => {
       cancelled = true;
       unlistenTranscript?.();
       unlistenReply?.();
+      unlistenVoiceState?.();
     };
   }, []);
 

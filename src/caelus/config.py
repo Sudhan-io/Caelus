@@ -329,14 +329,21 @@ class CaelusConfig(BaseModel):
     messaging: MessagingBridgeConfig = Field(default_factory=MessagingBridgeConfig, description="Optional messaging bridge settings")
 
     @classmethod
-    def load_from_file(cls, path: Path) -> "CaelusConfig":
+    def load_from_file(cls, path: Optional[Path] = None) -> "CaelusConfig":
         """Loads configuration from JSON file with corrupted fallback recovery."""
-        target_path = Path(path)
+        target_path = Path(path) if path is not None else (Path.home() / ".caelus" / "config.json")
         if target_path.exists():
             try:
-                with open(target_path, "r", encoding="utf-8") as f:
+                with open(target_path, "r", encoding="utf-8-sig") as f:
                     data = json.load(f)
                 return cls(**data)
+            except PermissionError as e:
+                logger.warning(
+                    "Permission denied reading configuration from %s (%s); falling back to defaults without creating .corrupted backup.",
+                    target_path,
+                    e,
+                )
+                return cls()
             except (json.JSONDecodeError, ValidationError, OSError) as e:
                 logger.warning(
                     "Failed to load configuration from %s: %s. Creating .corrupted backup and falling back to default.",
@@ -353,12 +360,20 @@ class CaelusConfig(BaseModel):
 
     def save_to_file(self, path: Path) -> None:
         """Saves configuration to JSON file atomically."""
+        import uuid
         dest_path = Path(path)
         dest_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path = dest_path.parent / ".config.tmp"
-        with open(tmp_path, "w", encoding="utf-8") as f:
-            f.write(self.model_dump_json(indent=2))
-        os.replace(tmp_path, dest_path)
+        tmp_path = dest_path.parent / f".config.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
+        try:
+            with open(tmp_path, "w", encoding="utf-8") as f:
+                f.write(self.model_dump_json(indent=2))
+            os.replace(tmp_path, dest_path)
+        except Exception:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
 
 
 _ACTIVE_CONFIG: Optional[CaelusConfig] = None

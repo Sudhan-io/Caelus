@@ -1248,6 +1248,13 @@ async def async_main(args: Optional[argparse.Namespace] = None):
                 )
                 history.append(ChatMessage(role=Role.SYSTEM, content=sys_prompt))
             history.append(ChatMessage(role=Role.USER, content=user_content))
+            if firewall.approval_manager.handler is None:
+                CaelusREPL(
+                    gateway=None,
+                    console=console,
+                    voice_mode=False,
+                    firewall=firewall,
+                )
             orchestrator = AgentOrchestrator(
                 gateway=gateway,
                 firewall=firewall,
@@ -1353,7 +1360,11 @@ async def handle_daemon_command(subargs: List[str], console: Optional[Console] =
             out.print(f"[yellow]{e}[/yellow]")
             return 0
 
-        server = NamedPipeServer(core_service=service, user_sid=service.user_sid)
+        server = NamedPipeServer(
+            core_service=service,
+            user_sid=service.user_sid,
+            loop=asyncio.get_running_loop(),
+        )
         server.start()
         out.print(f"[bold green]CAELUS Core daemon listening on {server.pipe_name}[/bold green] (Ctrl+C to stop)")
         try:
@@ -1471,8 +1482,9 @@ def handle_diagnostics_command(argv: list[str]) -> int:
     args = parser.parse_args(argv)
 
     if args.action == "export":
-        client = NamedPipeClient()
+        client = NamedPipeClient(timeout=1.5)
         try:
+            client.connect()
             res = client.call("caelus.export_diagnostics", {"output_path": args.out}, timeout=30.0)
             out.print(f"[green]Diagnostics exported:[/green] {res}")
             return 0
@@ -1482,6 +1494,8 @@ def handle_diagnostics_command(argv: list[str]) -> int:
             res = svc.export_diagnostics(output_path=args.out)
             out.print(f"[green]Diagnostics exported (offline):[/green] {res}")
             return 0
+        finally:
+            client.close()
     return 2
 
 

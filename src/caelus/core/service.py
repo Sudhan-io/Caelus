@@ -53,12 +53,6 @@ from caelus.types import ChatMessage, Role
 logger = logging.getLogger(__name__)
 _MAX_SESSION_SNAPSHOTS = 64
 _MAX_BG_EXTRACT_TASKS = 16
-_TRIVIAL_GREETINGS = frozenset({
-    "hi", "hello", "hey", "yo", "sup",
-    "good morning", "good evening",
-    "how are you", "whats up",
-    "ok", "okay", "thanks", "thank you", "bye", "cool", "nice",
-})
 _ACTIVE_TURN_SESSION_ID: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar(
     "_ACTIVE_TURN_SESSION_ID",
     default=None,
@@ -223,6 +217,7 @@ class _ScopedGatewayProxy:
         fallback_model_override: Optional[str] = None,
         cloud_provider_override: Optional[str] = None,
         allow_cloud_vault: bool = False,
+        task_tier: Optional[str] = None,
     ) -> None:
         self._gateway = gateway
         self.policy = policy
@@ -231,6 +226,7 @@ class _ScopedGatewayProxy:
         self.fallback_model_override = fallback_model_override
         self.cloud_provider_override = cloud_provider_override
         self.allow_cloud_vault = allow_cloud_vault
+        self.task_tier = task_tier
 
     @property
     def ollama(self):
@@ -255,6 +251,8 @@ class _ScopedGatewayProxy:
                 extra["fallback_model_override"] = self.fallback_model_override
             if self.cloud_provider_override is not None:
                 extra["cloud_provider_override"] = self.cloud_provider_override
+            if self.task_tier is not None:
+                extra["task_tier"] = self.task_tier
             return self._gateway._stream_chat_with_policy(
                 self.policy,
                 *args,
@@ -1696,6 +1694,7 @@ class CaelusCoreService:
         companion: Any,
         role_policy: Any,
         query: str = "",
+        include_tools: bool = True,
     ) -> str:
         from caelus.companions.roles import compose_system_prompt
 
@@ -1707,8 +1706,11 @@ class CaelusCoreService:
                 f"If asked your name or identity, always answer as {companion.name}, "
                 "even if earlier messages or retrieved history mention another companion."
             ),
-            "If the target of an action is not named, ask one clarifying question before using any tool.",
         ]
+        if include_tools:
+            parts.append(
+                "If the target of an action is not named, ask one clarifying question before using any tool."
+            )
         if not self.quarantine_mode:
             if self.core_scratchpad is not None:
                 try:
@@ -1717,7 +1719,11 @@ class CaelusCoreService:
                         parts.append(env)
                 except Exception as exc:
                     logger.debug("CoreScratchpad injection skipped: %s", exc)
-            if self.skill_markdown_registry is not None and bool(getattr(self.cfg, "enable_tools_in_chat", True)):
+            if (
+                include_tools
+                and self.skill_markdown_registry is not None
+                and bool(getattr(self.cfg, "enable_tools_in_chat", True))
+            ):
                 try:
                     index_block = self.skill_markdown_registry.build_index_prompt()
                     if index_block:
@@ -1728,12 +1734,10 @@ class CaelusCoreService:
 
     @staticmethod
     def _is_trivial_greeting(query: str) -> bool:
-        """Return True for simple 1-3 word greetings/acknowledgements without workspace/question cues."""
-        cleaned = re.sub(r"[^\w\s]", "", (query or "").strip().lower()).strip()
-        words = cleaned.split()
-        if not (1 <= len(words) <= 3):
-            return False
-        return " ".join(words) in _TRIVIAL_GREETINGS
+        """Return True only when the whole message is strict small talk (greeting, thanks, sum, or identity)."""
+        from caelus.security.firewall import is_strict_small_talk
+
+        return is_strict_small_talk(query)
 
     async def _dispatch_turn_inner(
         self,
@@ -1766,7 +1770,10 @@ class CaelusCoreService:
             ):
                 yield _inner_ev
         finally:
-            _ACTIVE_TURN_SESSION_ID.reset(sid_tok)
+            try:
+                _ACTIVE_TURN_SESSION_ID.reset(sid_tok)
+            except ValueError:
+                pass
 
     async def _dispatch_turn_body(
         self,
@@ -1847,8 +1854,10 @@ class CaelusCoreService:
             else:
                 history = []
 
+            query = extract_user_query(prompt)
+            is_small_talk = self._is_trivial_greeting(query)
             persona_prompt = self._compose_turn_system_prompt(
-                companion, role_policy, query=extract_user_query(prompt)
+                companion, role_policy, query=query, include_tools=not is_small_talk
             )
             logger.info(
                 "Turn companion: session=%s companion_id=%s name=%s voice=%s",
@@ -1862,9 +1871,8 @@ class CaelusCoreService:
             else:
                 history.insert(0, ChatMessage(role=Role.SYSTEM, content=persona_prompt))
 
-            query = extract_user_query(prompt)
             augmented_prompt = prompt
-            if not self.quarantine_mode and self.retriever and query and not self._is_trivial_greeting(query):
+            if not self.quarantine_mode and self.retriever and query and not is_small_talk:
                 try:
                     try:
                         retrieved = await self.retriever.retrieve(query, session_id=None, dedup_session=False)
@@ -1889,6 +1897,7 @@ class CaelusCoreService:
 
             if (
                 not self.quarantine_mode
+                and not is_small_talk
                 and self.skill_markdown_registry is not None
                 and bool(getattr(self.cfg, "enable_tools_in_chat", True))
                 and query
@@ -1962,13 +1971,15 @@ class CaelusCoreService:
 
             # Use frozen per-session system prompt snapshot to preserve Ollama KV cache prefix
             t_sys0 = time.perf_counter()
-            snap_key = (companion.id, role_policy.id.value)
+            query = extract_user_query(prompt)
+            is_small_talk = self._is_trivial_greeting(query)
+            snap_key = (companion.id, role_policy.id.value, not is_small_talk)
             cached_prompt = self._session_system_snapshots.get(session_id)
             if cached_prompt is not None and self._session_snapshot_meta.get(session_id) == snap_key:
                 persona_prompt = cached_prompt
             else:
                 persona_prompt = self._compose_turn_system_prompt(
-                    companion, role_policy, query=extract_user_query(prompt)
+                    companion, role_policy, query=query, include_tools=not is_small_talk
                 )
                 if (
                     session_id not in self._session_system_snapshots
@@ -1995,7 +2006,6 @@ class CaelusCoreService:
 
             # Hybrid retrieval augmentation (blocked in Quarantine Mode)
             t_ret0 = time.perf_counter()
-            query = extract_user_query(prompt)
 
             # Deterministic fast-path for explicit "remember that X" across all roles/companions
             remember_fact = None if image_data_url else _extract_explicit_remember_statement(query)
@@ -2033,7 +2043,7 @@ class CaelusCoreService:
 
             augmented_prompt = prompt
             retrieved = []
-            if not self.quarantine_mode and self.retriever and query and not self._is_trivial_greeting(query):
+            if not self.quarantine_mode and self.retriever and query and not is_small_talk:
                 try:
                     try:
                         retrieved = await self.retriever.retrieve(query, session_id=session_id, dedup_session=True)
@@ -2059,6 +2069,7 @@ class CaelusCoreService:
 
             if (
                 not self.quarantine_mode
+                and not is_small_talk
                 and self.skill_markdown_registry is not None
                 and bool(getattr(self.cfg, "enable_tools_in_chat", True))
                 and query
@@ -2114,6 +2125,7 @@ class CaelusCoreService:
                     if hasattr(self.gateway, "classify_task_tier")
                     else "local"
                 )
+                turn_gateway.task_tier = chosen_tier
                 tool_intent = classify_tool_intent(query, role_id=role_policy.id.value)
                 if bool(getattr(self.cfg, "enable_tools_in_chat", True)) and self.firewall is not None:
                     selected_tools = self.firewall.get_tool_definitions(
@@ -2356,7 +2368,7 @@ class CaelusCoreService:
             "warmup_errors": dict(self._warmup_errors),
             "last_cloud_fallback_reason": getattr(self.gateway, "last_cloud_fallback_reason", None),
             "git_commit": getattr(self, "_git_commit", "unknown"),
-            "repo_head": _resolve_repo_git_commit(),
+            "repo_head": getattr(self, "_git_commit", "unknown"),
             "started_at": getattr(self, "_started_at", None),
             "recent_turn_timelines": list(getattr(self, "_recent_turn_timelines", [])),
             "version": "1.0.0",
@@ -3048,7 +3060,21 @@ class CaelusCoreService:
                 stage = "transcribing"
                 self._emit_event("voice_state", {"state": "transcribing", "session_id": session_id})
                 t_stt0 = time.perf_counter()
-                transcript = await vp.stt.transcribe(pcm_bytes, sample_rate=getattr(vp.capture, "sample_rate", 16000))
+                stt_prompt = None
+                lex = getattr(vp, "lexicon", None)
+                if lex is not None and hasattr(lex, "build_initial_prompt"):
+                    try:
+                        stt_prompt = lex.build_initial_prompt()
+                    except Exception:
+                        stt_prompt = None
+                sr = getattr(vp.capture, "sample_rate", 16000)
+                if stt_prompt:
+                    try:
+                        transcript = await vp.stt.transcribe(pcm_bytes, sample_rate=sr, initial_prompt=stt_prompt)
+                    except TypeError:
+                        transcript = await vp.stt.transcribe(pcm_bytes, sample_rate=sr)
+                else:
+                    transcript = await vp.stt.transcribe(pcm_bytes, sample_rate=sr)
                 timings["stt_ms"] = round((time.perf_counter() - t_stt0) * 1000.0, 2)
             else:
                 stage = "transcribing"

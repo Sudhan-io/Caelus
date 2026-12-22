@@ -290,13 +290,15 @@ class NamedPipeServer:
         core_service: CaelusCoreService,
         pipe_name: Optional[str] = None,
         user_sid: Optional[str] = None,
+        loop: Optional[asyncio.AbstractEventLoop] = None,
     ) -> None:
         self.core_service = core_service
         self.user_sid = user_sid or getattr(core_service, "user_sid", None) or get_user_sid()
         self.pipe_name = pipe_name or f"\\\\.\\pipe\\caelus-ipc-{self.user_sid}"
         self._running = False
         self._listener_thread: Optional[threading.Thread] = None
-        self._loop: Optional[asyncio.AbstractEventLoop] = None
+        self._loop: Optional[asyncio.AbstractEventLoop] = loop
+        self._owns_loop: bool = loop is None
         self._loop_thread: Optional[threading.Thread] = None
         self._active_clients: List[threading.Thread] = []
         self._client_streams: Dict[int, tuple[Any, threading.Lock]] = {}
@@ -333,6 +335,7 @@ class NamedPipeServer:
             t = threading.Thread(target=_run_loop, daemon=True, name="CaelusIpcLoop")
             t.start()
             ready.wait(timeout=2.0)
+            self._owns_loop = True
             self._loop = loop
             self._loop_thread = t
             return loop
@@ -609,15 +612,16 @@ class NamedPipeServer:
             if client.is_alive():
                 client.join(timeout=0.5)
 
-        if self._loop is not None and self._loop.is_running():
-            self._loop.call_soon_threadsafe(self._loop.stop)
-        if self._loop_thread is not None and self._loop_thread.is_alive():
-            self._loop_thread.join(timeout=1.0)
-        if self._loop is not None and not self._loop.is_closed():
-            try:
-                self._loop.close()
-            except Exception:
-                pass
+        if self._owns_loop:
+            if self._loop is not None and self._loop.is_running():
+                self._loop.call_soon_threadsafe(self._loop.stop)
+            if self._loop_thread is not None and self._loop_thread.is_alive():
+                self._loop_thread.join(timeout=1.0)
+            if self._loop is not None and not self._loop.is_closed():
+                try:
+                    self._loop.close()
+                except Exception:
+                    pass
         self._loop = None
         self._loop_thread = None
 
@@ -758,6 +762,7 @@ class NamedPipeServer:
         finally:
             with self._lock:
                 self._client_streams.pop(id(stream), None)
+            self._cleanup_client_approvals(stream)
             try:
                 stream.close()
             except Exception:
@@ -766,6 +771,25 @@ class NamedPipeServer:
                 current_thread = threading.current_thread()
                 if current_thread in self._active_clients:
                     self._active_clients.remove(current_thread)
+
+    def _cleanup_client_approvals(self, stream: Any) -> None:
+        """Denies any pending approval futures originating from a disconnected client stream."""
+        orphaned_approvals: List[asyncio.Future[Dict[str, Any]]] = []
+        with self._lock:
+            for aid, entry in list(self._pending_approvals.items()):
+                fut, origin_stream, _origin_session = entry
+                if origin_stream is stream:
+                    self._pending_approvals.pop(aid, None)
+                    orphaned_approvals.append(fut)
+        for fut in orphaned_approvals:
+            if not fut.done():
+                fut_loop = fut.get_loop()
+                if fut_loop.is_running():
+                    fut_loop.call_soon_threadsafe(
+                        lambda f=fut: not f.done() and f.set_result(
+                            {"decision": "deny", "approved": False, "reason": "IPC client disconnected"}
+                        )
+                    )
 
     def _dispatch_rpc_request(self, stream: Any, frame: Frame) -> None:
         """Dispatches JSON-RPC 2.0 requests to CaelusCoreService."""
@@ -814,6 +838,18 @@ class NamedPipeServer:
                     loop,
                 ).result(timeout=15.0)
                 payload = {"jsonrpc": "2.0", "id": req_id, "result": {"cleared": True, "session_id": sid}}
+            except Exception as exc:
+                payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": str(exc)}}
+            self._write_frame(stream, Frame(frame_type=FrameType.RESPONSE, request_id=req_id, payload=payload))
+
+        elif method == "caelus.reset_session_tools":
+            try:
+                sid = str(params.get("session_id") or "default") if isinstance(params, dict) else "default"
+                fw = getattr(self.core_service, "firewall", None)
+                tracker = getattr(fw, "denial_tracker", None) if fw is not None else None
+                if tracker is not None and hasattr(tracker, "reset"):
+                    tracker.reset(sid)
+                payload = {"jsonrpc": "2.0", "id": req_id, "result": {"reset": True, "session_id": sid}}
             except Exception as exc:
                 payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": str(exc)}}
             self._write_frame(stream, Frame(frame_type=FrameType.RESPONSE, request_id=req_id, payload=payload))
@@ -1808,6 +1844,8 @@ class NamedPipeServer:
                     role_id=role_id,
                     image_data_url=image_data_url,
                 ):
+                    if had_turn_error:
+                        continue
                     if isinstance(event, TokenChunk):
                         now_tok = time.perf_counter()
                         if event.text:

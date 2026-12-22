@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 
 from caelus.protocols import PermissionDeniedError, ToolExecutionError
 from caelus.types import PermissionTier, PolicyOutcome
-from caelus.security.approval_manager import ApprovalManager
+from caelus.security.approval_manager import ApprovalDeniedError, ApprovalManager
 from caelus.security.audit_ledger import AuditIntegrityError, AuditLedger
 from caelus.security.dangerous_patterns import check_dangerous_command
 from caelus.security.denial_tracker import DenialTracker
@@ -301,12 +301,53 @@ def _has_any_word(text: str, words: Tuple[str, ...]) -> bool:
     return any(re.search(rf"\b{re.escape(w)}\b", text) for w in words)
 
 
+_SMALL_TALK_ACTION_WORDS: Tuple[str, ...] = (
+    "open", "create", "write", "search", "run", "find",
+    "send", "save", "delete", "read", "launch", "browse",
+)
+
+_SMALL_TALK_PHRASES: FrozenSet[str] = frozenset({
+    "hi", "hi there", "hello", "hello there", "hey", "hey there", "yo", "sup",
+    "good morning", "good afternoon", "good evening", "good night", "gm", "gn",
+    "how are you", "how are you doing", "hows it going", "how is it going",
+    "how was your day", "whats up", "what is up",
+    "ok", "okay", "thanks", "thanks a lot", "thank you", "thank you so much",
+    "bye", "goodbye", "see you", "cool", "nice", "awesome", "got it", "lol", "haha",
+    "whats your name", "what is your name", "who are you", "your name",
+    "tell me your name", "may i know your name",
+})
+
+_SIMPLE_MATH_SYM_RE = re.compile(
+    r"^(?:what(?:'s|s| is)\s+)?-?\d+(?:\.\d+)?(?:\s*[+\-*/%^]\s*-?\d+(?:\.\d+)?)+$"
+)
+_SIMPLE_MATH_WORD_RE = re.compile(
+    r"^(?:what(?:'s|s| is)\s+)?-?\d+(?:\.\d+)?(?:\s+(?:plus|minus|times|multiplied by|divided by|over|mod)\s+-?\d+(?:\.\d+)?)+$"
+)
+
+
+def is_strict_small_talk(query: str) -> bool:
+    """Return True only when the WHOLE message is a greeting, thanks, simple sum, or identity question."""
+    raw = (query or "").strip().lower()
+    if not raw:
+        return False
+    if _has_any_word(raw, _SMALL_TALK_ACTION_WORDS):
+        return False
+    stripped_q = raw.rstrip("?.! ").strip()
+    if _SIMPLE_MATH_SYM_RE.fullmatch(stripped_q):
+        return True
+    cleaned = re.sub(r"[^\w\s]", "", raw).strip()
+    cleaned = re.sub(r"\s+", " ", cleaned)
+    if not cleaned:
+        return False
+    if cleaned in _SMALL_TALK_PHRASES:
+        return True
+    return bool(_SIMPLE_MATH_WORD_RE.fullmatch(cleaned))
+
+
 def classify_tool_intent(prompt: str, role_id: Optional[str] = None) -> str:
     """Deterministically picks a focused dynamic tool set for the current turn."""
     text = (prompt or "").strip().lower()
-    if not text or (len(text) <= 24 and text in {
-        "hi", "hello", "hey", "ok", "okay", "thanks", "thank you", "bye", "good morning", "good night",
-    }):
+    if not text or is_strict_small_talk(text):
         return "chat"
     if _has_any_word(text, ("click", "screenshot", "screen", "window", "clipboard", "hotkey", "scroll", "drag", "notepad", "type into", "calculator", "calc")):
         return "desktop"
@@ -687,8 +728,11 @@ class PolicyAuthorizer:
 
         # 1b. Denial circuit breaker check
         if self.denial_tracker.is_tripped(session_id):
+            cooldown_min = int(round(getattr(self.denial_tracker, "cooldown_seconds", 600.0) / 60.0))
             raise PermissionDeniedError(
-                f"Execution halted: denial circuit breaker tripped for session '{session_id}'. User intervention required."
+                f"Tools are paused for session '{session_id}' after repeated explicit denials. "
+                f"They will auto-resume after {cooldown_min} minutes, or reset them now via "
+                "'reset_session_tools' / Reset tools / starting a new chat."
             )
 
         # 2. Hard-block permanently prohibited tools
@@ -758,7 +802,6 @@ class PolicyAuthorizer:
                 or inner_name in ("call_deferred_tool", "tool_search")
                 or not isinstance(inner_args, dict)
             ):
-                self.denial_tracker.record_denial(session_id, tool_name, f"Invalid deferred target '{inner_name}'")
                 self.audit_ledger.append_event(
                     session_id=session_id,
                     turn_id=turn_id,
@@ -786,7 +829,6 @@ class PolicyAuthorizer:
             capability_tier=cap.tier,
         )
         if not role_ok:
-            self.denial_tracker.record_denial(session_id, tool_name, role_reason)
             self.audit_ledger.append_event(
                 session_id=session_id,
                 turn_id=turn_id,
@@ -803,7 +845,6 @@ class PolicyAuthorizer:
         if cap.command_arg_name and cap.command_arg_name in arguments:
             cmd_match = check_dangerous_command(str(arguments[cap.command_arg_name]))
             if cmd_match is not None:
-                self.denial_tracker.record_denial(session_id, tool_name, cmd_match.reason)
                 self.audit_ledger.append_event(
                     session_id=session_id,
                     turn_id=turn_id,
@@ -1001,7 +1042,8 @@ class PolicyAuthorizer:
                     self.approval_manager.verify_and_redeem_token(token, tool_name, arguments)
                     approval_id = token.request_id
                 except Exception as exc:
-                    self.denial_tracker.record_denial(session_id, tool_name, str(exc))
+                    if isinstance(exc, ApprovalDeniedError):
+                        self.denial_tracker.record_denial(session_id, tool_name, str(exc))
                     self.audit_ledger.append_event(
                         session_id=session_id,
                         turn_id=turn_id,
@@ -2187,7 +2229,7 @@ class ExecutionFirewall:
                 except (PathSecurityViolationError, ValueError) as exc:
                     raise PermissionDeniedError(f"Batch patch pre-write verification failed: {exc}") from exc
 
-            if tool_name == "tool_search":
+            if tool_name in ("tool_search", "request_tools"):
                 result = await self.executor.execute(
                     tool_name,
                     arguments,

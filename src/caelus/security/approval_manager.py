@@ -23,6 +23,11 @@ class TokenSecurityError(PermissionDeniedError):
     pass
 
 
+class ApprovalDeniedError(PermissionDeniedError):
+    """Raised when the user explicitly rejects an approval request."""
+    pass
+
+
 def canonicalize_arguments(args: Dict[str, Any]) -> str:
     """Return deterministic canonical JSON serialization of arguments."""
     return json.dumps(args, sort_keys=True, separators=(",", ":"))
@@ -162,7 +167,7 @@ class ApprovalManager:
 
         if not response.approved:
             reason_str = response.reason or "Rejected by user"
-            raise PermissionDeniedError(f"Approval denied: {reason_str}")
+            raise ApprovalDeniedError(f"Approval denied: {reason_str}")
 
         if requires_double_confirmation and not response.double_confirmed:
             raise PermissionDeniedError(
