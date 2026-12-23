@@ -1189,6 +1189,12 @@ class AgentOrchestrator:
                                     denial_msg += f" [CRITICAL: Audit logging failed: {audit_err}]"
                             raise PermissionDeniedError(denial_msg)
 
+                        if turn_tools is not None and allowed_tool_names and tc.name not in allowed_tool_names:
+                            raise PermissionDeniedError(
+                                f"Tool '{tc.name}' is not enabled in the current mode or tool set. "
+                                "Do not retry this tool in the current mode; explain this limitation to the user."
+                            )
+
                         if not isinstance(args_dict, dict):
                             raise ValueError(f"Arguments for tool '{tc.name}' must be a JSON object.")
 
@@ -1236,10 +1242,16 @@ class AgentOrchestrator:
                         is_error = True
                         safe_err = sanitize_error_message(pde)
                         res_str = f"Permission denied for tool '{tc.name}': {safe_err}"
-                        if "approval denied" in safe_err.lower() or "rejected" in safe_err.lower():
+                        low_err = safe_err.lower()
+                        if "approval denied" in low_err or "rejected" in low_err:
                             res_str += (
                                 " The user explicitly denied this action. Do not retry it or attempt a workaround "
                                 "with another tool; acknowledge the denial and ask how the user wants to proceed."
+                            )
+                        elif "timed out" in low_err:
+                            res_str += (
+                                " Approval timed out waiting for user response. Do not retry it immediately "
+                                "or attempt a workaround; inform the user and ask them to try again when ready."
                             )
                     except Exception as err:
                         is_error = True

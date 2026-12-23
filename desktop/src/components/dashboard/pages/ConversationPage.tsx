@@ -32,6 +32,7 @@ export interface ToolTraceEntry {
 export interface ChatMessage {
   id: string;
   role: "user" | "assistant";
+  companion?: CharacterFamily;
   content: string;
   timestamp: string;
   isInterrupted?: boolean;
@@ -538,14 +539,16 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
                     {t.title}
                   </div>
                   <div style={{ fontSize: "11px", opacity: t.mode === "project" ? 0.9 : 0.5, marginTop: "2px", color: t.mode === "project" ? "#67e8f9" : undefined }}>
-                    {t.mode === "project"
-                      ? (() => {
-                          const folderLabel = t.workspaceRoot
-                            ? t.workspaceRoot.split(/[\\/]/).filter(Boolean).pop() || t.workspaceRoot
-                            : "";
-                          return folderLabel ? `Project · ${folderLabel}` : "Project";
-                        })()
-                      : `${t.companion.charAt(0).toUpperCase() + t.companion.slice(1)} · ${t.createdAt}`}
+                    {(() => {
+                      const compLabel = t.companion.charAt(0).toUpperCase() + t.companion.slice(1);
+                      if (t.mode === "project") {
+                        const folderLabel = t.workspaceRoot
+                          ? t.workspaceRoot.split(/[\\/]/).filter(Boolean).pop() || t.workspaceRoot
+                          : "";
+                        return folderLabel ? `Project · ${folderLabel} · ${compLabel}` : `Project · ${compLabel}`;
+                      }
+                      return `${compLabel} · ${t.createdAt}`;
+                    })()}
                   </div>
                 </div>
                 {threads.length > 1 && (
@@ -746,7 +749,7 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
                     color: "var(--text-muted)",
                   }}
                 >
-                  Conversation only — local files &amp; terminal tools disabled
+                  Conversation only — project files, terminal, vault writes, browser &amp; UI tools disabled
                 </span>
               </div>
               {onNewProjectThread && (
@@ -837,7 +840,11 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
                   >
                     {!isUser && (
                       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "6px", fontSize: "11.5px", opacity: 0.65 }}>
-                        <span style={{ fontWeight: 600 }}>{activeMeta.label}</span>
+                        <span style={{ fontWeight: 600 }}>
+                          {msg.companion
+                            ? msg.companion.charAt(0).toUpperCase() + msg.companion.slice(1)
+                            : activeMeta.label}
+                        </span>
                         <button
                           onClick={() => handleCopy(msg.id, msg.content)}
                           style={{
@@ -860,6 +867,10 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
                     )}
                     {(() => {
                       if (!msg.citations || msg.citations.length === 0) return null;
+                      if (msg.isInterrupted) return null;
+                      if (msg.traces && msg.traces.length > 0 && msg.traces.every((tr) => tr.status === "failed")) {
+                        return null;
+                      }
                       const seen = new Set<string>();
                       const visibleCitations = msg.citations.filter((cite) => {
                         if (

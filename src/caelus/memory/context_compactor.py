@@ -42,7 +42,8 @@ def estimate_message_tokens(msg: ChatMessage) -> int:
             tokens += int(math.ceil(len(text_body) / CHARS_PER_TOKEN))
         img_count = count_image_blocks(msg.content)
         if img_count:
-            tokens += img_count * 768
+            # Conservative estimate for local vision encoders (e.g. qwen3.5:4b) so compaction stays inside num_ctx
+            tokens += img_count * 1536
 
     if msg.tool_calls:
         for tc in msg.tool_calls:

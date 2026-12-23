@@ -82,6 +82,33 @@ _PROJECT_ONLY_TOOLS = frozenset({
     "request_tools",
 })
 
+_GENERAL_CHAT_EXCLUDED_TOOLS = _PROJECT_ONLY_TOOLS | frozenset({
+    "write_obsidian_note",
+    "browser_navigate",
+    "browser_inspect",
+    "browser_extract",
+    "browser_click",
+    "browser_type",
+    "browser_close",
+    "tool_search",
+    "call_deferred_tool",
+    "focus_application",
+    "open_application",
+    "kill_process",
+    "screen_capture",
+    "screen_som_annotate",
+    "ocr_screen_region",
+    "clipboard_read",
+    "clipboard_write",
+    "uia_inspect_window",
+    "uia_click_element",
+    "uia_type_field",
+    "uia_scroll",
+    "uia_drag",
+    "uia_hotkey",
+    "uia_click_mark",
+})
+
 
 def _extract_explicit_remember_statement(text: str) -> Optional[str]:
     """Extracts the fact body from an explicit 'remember that X' command (never questions)."""
@@ -112,8 +139,14 @@ _INSTANT_HOTKEY_COMMANDS: Dict[str, Tuple[List[str], str]] = {
     "redo": (["ctrl", "y"], "Redid last action"),
     "save file": (["ctrl", "s"], "Saved active file"),
     "find on page": (["ctrl", "f"], "Opened find bar"),
+    "scroll to top": (["ctrl", "home"], "Scrolled to top"),
+    "scroll top": (["ctrl", "home"], "Scrolled to top"),
+    "scroll to bottom": (["ctrl", "end"], "Scrolled to bottom"),
+    "scroll bottom": (["ctrl", "end"], "Scrolled to bottom"),
 }
-_INSTANT_SCROLL_RE = re.compile(r"scroll\s+(up|down|left|right)(?:\s+(\d{1,2}))?")
+_INSTANT_SCROLL_RE = re.compile(
+    r"(?:please\s+)?scroll\s+(?:the\s+page\s+)?(up|down|left|right)(?:\s+(\d{1,2})|\s+(?:a\s+bit|a\s+little|slightly|more))?"
+)
 
 
 def _get_cursor_position_or_center() -> Tuple[int, int]:
@@ -1904,8 +1937,11 @@ class CaelusCoreService:
         ]
         if chat_mode == "chat":
             parts.append(
-                "Mode: General Conversation Chat. Local project filesystem and shell coding tools are disabled in this mode. "
-                "If the user asks to inspect, create, or edit files in a project, tell them to start a Project Chat and select a folder."
+                "Mode: General Conversation Chat. Local project filesystem, shell coding, vault note writing, "
+                "browser/UI automation, and tool discovery tools are disabled in this mode. "
+                "Only read-only memory, Obsidian search/knowledge graph, web fetch (http_fetch), and system metrics tools may be used. "
+                "If the user asks to inspect, create, or edit project files, write Obsidian vault notes, or drive a browser, "
+                "tell them to start a Project Chat and select a folder (or use the Knowledge page)."
             )
         elif chat_mode == "project":
             parts.append(
@@ -2435,7 +2471,7 @@ class CaelusCoreService:
                     if norm_chat_mode == "chat":
                         selected_tools = [
                             t for t in selected_tools
-                            if (t.get("name", "") if isinstance(t, dict) else getattr(t, "name", "")) not in _PROJECT_ONLY_TOOLS
+                            if (t.get("name", "") if isinstance(t, dict) else getattr(t, "name", "")) not in _GENERAL_CHAT_EXCLUDED_TOOLS
                         ]
                     if chosen_tier == "local":
                         from caelus.companions.roles import cap_tools_for_local_tier
@@ -3575,10 +3611,26 @@ class CaelusCoreService:
             )
             win_title = str(uia_res.get("window_title") or "Active Screen")
             summary = f"Window: {win_title} ({len(som.marks)} SoM marks, {len(ocr_boxes)} OCR lines)"
+            out_data_url = som.image_data_url
+            try:
+                import io
+                from PIL import Image
+
+                if out_data_url.startswith("data:image/") and ";base64," in out_data_url:
+                    raw_img_bytes = base64.b64decode(out_data_url.split(";base64,", 1)[1])
+                    with Image.open(io.BytesIO(raw_img_bytes)) as im:
+                        if max(im.size) > 1024:
+                            im_copy = im.convert("RGB")
+                            im_copy.thumbnail((1024, 1024), Image.Resampling.LANCZOS)
+                            buf = io.BytesIO()
+                            im_copy.save(buf, format="JPEG", quality=82, optimize=True)
+                            out_data_url = "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+            except Exception as img_err:
+                logger.debug("Screen context downscale skipped: %s", img_err)
             return {
                 "window_title": win_title,
                 "summary": summary,
-                "image_data_url": som.image_data_url,
+                "image_data_url": out_data_url,
                 "marks": {str(k): v for k, v in som.marks.items()},
                 "width": som.width,
                 "height": som.height,

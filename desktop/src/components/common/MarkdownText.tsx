@@ -87,7 +87,11 @@ export const MarkdownText: React.FC<MarkdownTextProps> = ({ content, compact = f
             );
           case "ol":
             return (
-              <ol key={key} style={{ margin: 0, paddingLeft: compact ? "18px" : "22px", lineHeight: 1.55 }}>
+              <ol
+                key={key}
+                start={block.start}
+                style={{ margin: 0, paddingLeft: compact ? "18px" : "22px", lineHeight: 1.55 }}
+              >
                 {block.items.map((item, iIdx) => (
                   <li key={`${key}_li_${iIdx}`}>{renderInline(item, `${key}_li_${iIdx}`)}</li>
                 ))}

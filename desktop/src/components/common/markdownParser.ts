@@ -2,7 +2,7 @@ export type MarkdownBlock =
   | { type: "heading"; level: number; text: string }
   | { type: "paragraph"; text: string }
   | { type: "ul"; items: string[] }
-  | { type: "ol"; items: string[] }
+  | { type: "ol"; start: number; items: string[] }
   | { type: "blockquote"; text: string }
   | { type: "code"; lang: string; text: string };
 
@@ -17,7 +17,7 @@ export type InlineToken =
 const SAFE_LINK_RE = /^https?:\/\/[^\s]+$/i;
 const HEADING_RE = /^(#{1,6})\s+(.*)$/;
 const UL_RE = /^\s*[-*+•]\s+(.*)$/;
-const OL_RE = /^\s*\d+[.)]\s+(.*)$/;
+const OL_RE = /^\s*(\d+)[.)]\s+(.*)$/;
 const BQ_RE = /^\s*>\s?(.*)$/;
 const FENCE_OPEN_RE = /^\s*```([a-zA-Z0-9_+-]*)\s*$/;
 const FENCE_CLOSE_RE = /^\s*```\s*$/;
@@ -73,14 +73,15 @@ export function parseMarkdownBlocks(input: string): MarkdownBlock[] {
 
     const olMatch = OL_RE.exec(line);
     if (olMatch) {
+      const start = Math.max(1, Number.parseInt(olMatch[1], 10) || 1);
       const items: string[] = [];
       while (i < lines.length) {
         const m = OL_RE.exec(lines[i]);
         if (!m) break;
-        items.push(m[1].trim());
+        items.push(m[2].trim());
         i += 1;
       }
-      blocks.push({ type: "ol", items });
+      blocks.push({ type: "ol", start, items });
       continue;
     }
 

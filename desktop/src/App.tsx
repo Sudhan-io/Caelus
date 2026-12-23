@@ -298,10 +298,11 @@ export default function App() {
         const nextTitle = firstUser
           ? firstUser.content.slice(0, 36) + (firstUser.content.length > 36 ? "..." : "")
           : t.title;
+        const hadUser = t.messages.some((m) => m.role === "user");
         return {
           ...t,
           title: nextTitle,
-          companion: curFam,
+          companion: hadUser ? t.companion : curFam,
           updatedAt: Date.now(),
           messages: nextMsgs,
         };
@@ -399,7 +400,7 @@ export default function App() {
   const handleSelectThread = (threadId: string) => {
     setActiveThreadId(threadId);
     const found = threadsRef.current.find((t) => t.id === threadId);
-    if (found && found.companion && found.companion !== characterFamily) {
+    if (found && found.companion && found.companion !== characterFamilyRef.current) {
       handleSelectFamily(found.companion);
     }
     if (
@@ -430,9 +431,10 @@ export default function App() {
           id: `chat_${Date.now()}`,
           title: "New chat",
           companion: characterFamily,
+          mode: "chat",
           createdAt: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
           updatedAt: Date.now(),
-          messages: [createGreetingMessage(characterFamily, userName)],
+          messages: [createGreetingMessage(characterFamily, userName, "chat")],
         };
         setActiveThreadId(fresh.id);
         try {
@@ -1058,7 +1060,16 @@ export default function App() {
         const nextTitle = firstUser
           ? firstUser.content.slice(0, 36) + (firstUser.content.length > 36 ? "..." : "")
           : t.title;
-        return { ...t, title: nextTitle, companion: characterFamilyRef.current, updatedAt: Date.now(), messages: nextMsgs };
+        const hadUser = t.messages.some((m) => m.role === "user");
+        const nextMode = effectiveChatMode === "project" ? "project" : (t.mode || "chat");
+        return {
+          ...t,
+          title: nextTitle,
+          mode: nextMode,
+          companion: hadUser ? t.companion : characterFamilyRef.current,
+          updatedAt: Date.now(),
+          messages: nextMsgs,
+        };
       });
       persistThreads(nextThreads);
       return nextThreads;
@@ -1148,7 +1159,7 @@ export default function App() {
             };
             collectedTraces.push(traceObj);
             setStreamingTraces([...collectedTraces]);
-            if (p.metrics?.trust_tier) {
+            if (p.metrics?.trust_tier && !p.is_error && p.status !== "failed") {
               collectedCitations.push({
                 category: p.tool,
                 trust_tier: p.metrics.trust_tier,
@@ -1161,7 +1172,7 @@ export default function App() {
         const effectiveRole = roleOverride ?? specialistRole;
         const reply = await invoke<string>("send_prompt", {
           prompt: text,
-          companionId: characterFamily,
+          companionId: characterFamilyRef.current,
           roleId: effectiveRole,
           sessionId: targetThreadId,
           ephemeral: false,
@@ -1172,15 +1183,21 @@ export default function App() {
         if (activeTurnSeqRef.current !== myTurnSeq) return false;
         const wasCancelled = turnCancelledRef.current;
         setCompanionState(wasCancelled ? "IDLE" : "SUCCESS");
+        const allToolsFailed =
+          collectedTraces.length > 0 && collectedTraces.every((tr) => tr.status === "failed");
         const asstMsg: ChatMessage = {
           id: `asst_${Date.now()}`,
           role: "assistant",
+          companion: characterFamilyRef.current,
           content: reply || (wasCancelled ? "Turn cancelled by operator." : ""),
           timestamp: "Just now",
           isInterrupted: wasCancelled,
           failoverProvider: failoverProviderUsed,
           traces: collectedTraces.length > 0 ? [...collectedTraces] : undefined,
-          citations: collectedCitations.length > 0 ? [...collectedCitations] : undefined,
+          citations:
+            !wasCancelled && !allToolsFailed && collectedCitations.length > 0
+              ? [...collectedCitations]
+              : undefined,
         };
         setThreads((prevThreads) => {
           const nextThreads = prevThreads.map((t) =>

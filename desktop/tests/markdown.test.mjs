@@ -45,3 +45,13 @@ test("treats raw HTML and javascript: links as plain text", () => {
   assert.ok(joined.includes("<script>alert(1)</script>"));
   assert.ok(joined.includes("<img src=x onerror=alert(2)>"));
 });
+
+test("preserves ordered list start numbering across separated blocks", () => {
+  const md = "1. First\n\n2. Second\n\n3. Third";
+  const olBlocks = parseMarkdownBlocks(md).filter((b) => b.type === "ol");
+  assert.equal(olBlocks.length, 3);
+  assert.deepEqual(
+    olBlocks.map((b) => b.start),
+    [1, 2, 3],
+  );
+});

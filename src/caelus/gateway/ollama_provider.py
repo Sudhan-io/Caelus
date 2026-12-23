@@ -429,8 +429,18 @@ class OllamaProvider(ModelProvider):
                         ):
                             retry_without_tools = True
                         else:
-                            if "out of memory" in decoded_error.lower() or "cuda" in decoded_error.lower():
-                                raise ContextWindowExceededError(f"Ollama GPU Out of Memory: {decoded_error}")
+                            if (
+                                "out of memory" in decoded_error.lower()
+                                or "cuda" in decoded_error.lower()
+                                or (
+                                    response.status_code == 400
+                                    and any(
+                                        k in decoded_error.lower()
+                                        for k in ("exceeds", "too long", "context length", "num_ctx", "available context")
+                                    )
+                                )
+                            ):
+                                raise ContextWindowExceededError(f"Ollama context/memory limit: {decoded_error}")
                             if response.status_code == 404:
                                 installed = await asyncio.to_thread(get_installed_ollama_models, self.base_url)
                                 if attempt == 0 and installed and installed[0] != active_model:

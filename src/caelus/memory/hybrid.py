@@ -272,6 +272,7 @@ class HybridRetriever:
                 "this", "that", "these", "those", "my", "your", "our", "their", "its",
                 "on", "in", "at", "to", "for", "of", "with", "by", "from", "about",
                 "do", "does", "did", "can", "could", "will", "would", "should", "me",
+                "told", "remember", "forget", "said", "say", "please", "know", "recall",
             }
             raw_q_terms = {t for t in re.findall(r"[a-z0-9]{2,}", (query or "").lower())}
             q_terms = (raw_q_terms - _STOPWORDS) or raw_q_terms
