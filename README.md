@@ -22,6 +22,10 @@ Caelus runs large language models locally via Ollama with optional cloud failove
 - **3-Tier Interactive Security Firewall:** Tier 1 read-only autonomous, Tier 2 audited mutations, Tier 3 high-impact/build actions requiring explicit human confirmation over duplex Named Pipe IPC, plus Win32 Job Object Profiles A & B, handle-first `WindowsPathGuard`, and HMAC-SHA256 audit & tombstone ledgers.
 - **Tiered Memory, Obsidian & Diagnostics:** Hybrid vector + FTS5 memory with context compaction, optional Obsidian vault sync, fail-closed Quarantine Mode, `--safe-mode` recovery, encrypted backup/restore, and secret-scrubbed diagnostics export.
 - **Neural Voice Pipeline:** Faster-Whisper STT + Silero VAD + Kokoro-82M ONNX neural TTS (with Piper and Windows SAPI5 fallbacks) and debounced push-to-talk.
+- **Desktop Automation & Browser Control (Beta):** UIA/Set-of-Mark desktop automation and SSRF-guarded Playwright browsing with:
+  - **Desktop Control Modes:** `Drive` (approved execution), `Guide` (click-through on-screen visual coaching overlay without sending input), and `Dry-Run` (chat preview only).
+  - **Zero-Latency Instant Commands:** Deterministic fast-path routing for common navigation shortcuts (`next tab`, `scroll down`, `undo`, `refresh page`, etc.) enforced through `ExecutionFirewall`.
+  - **Emergency Abort & Privacy Exclusions:** Passive double-`Esc` panic stop alongside `Ctrl+Alt+Esc`, plus configurable per-app capture/UIA blocklist (`excluded_apps`, defaulting to common password managers).
 
 ---
 
@@ -216,8 +220,8 @@ node --test desktop/tests/markdown.test.mjs
 - [x] General Chat vs. Project Mode with native Windows File Explorer folder picker.
 - [x] DAG Task Planner, topological execution, and SQLite checkpointing.
 - [x] Asymmetric voice pipeline (Faster-Whisper STT, Silero VAD, Kokoro ONNX TTS).
-- [x] Windows UI Automation tool integration (`uiautomation`).
-- [x] Multi-modal vision integration for desktop screen understanding.
+- [x] Windows UI Automation tool integration (`uiautomation`, Beta).
+- [x] Multi-modal vision & Playwright browser automation (Beta).
 - [ ] Automated installer & signed release build pipeline.
 
 ---
