@@ -2,7 +2,7 @@
  * CAELUS — Live Hierarchical Task DAG Execution Viewport
  */
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { OrbitaCharacter } from "../../characters/CelestialCharacters";
 import { IconCheck, IconRefresh, IconFile, IconChevronRight } from "../../ui/Icons";
 
@@ -52,7 +52,10 @@ export const TasksPage: React.FC = () => {
   const [objectiveInput, setObjectiveInput] = useState("");
   const [isPlanning, setIsPlanning] = useState(false);
   const [isExecuting, setIsExecuting] = useState(false);
+  const [isCancelling, setIsCancelling] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
+  const selectedPlanIdRef = useRef<string>(selectedPlanId);
+  selectedPlanIdRef.current = selectedPlanId;
 
   const upsertPlan = (plan: TaskPlanRecord) => {
     setPlans((prev) => {
@@ -68,13 +71,15 @@ export const TasksPage: React.FC = () => {
     if (!isTauri) return;
     try {
       const { invoke } = await import("@tauri-apps/api/core");
-      const list = await invoke<TaskPlanRecord[]>("list_task_plans", { limit: 50 });
-      if (Array.isArray(list)) {
-        setPlans(list);
-        if (list.length > 0 && !selectedPlanId) {
-          setSelectedPlanId(list[0].id);
-          if (list[0].steps.length > 0) setSelectedStepId(list[0].steps[0].id);
-        }
+      const raw = await invoke<TaskPlanRecord[] | { plans?: TaskPlanRecord[] }>("list_task_plans", { limit: 50 });
+      const list = Array.isArray(raw) ? raw : Array.isArray(raw?.plans) ? raw.plans : [];
+      setErrorMsg("");
+      setPlans(list);
+      const currentId = selectedPlanIdRef.current;
+      const stillExists = currentId ? list.some((p) => p.id === currentId) : false;
+      if (list.length > 0 && (!currentId || !stillExists)) {
+        setSelectedPlanId(list[0].id);
+        if (list[0].steps.length > 0) setSelectedStepId(list[0].steps[0].id);
       }
     } catch (err) {
       setErrorMsg(String(err));
@@ -114,7 +119,7 @@ export const TasksPage: React.FC = () => {
   ): "COMPLETED" | "RUNNING" | "PENDING" | "FAILED" | "INTERRUPTED" | "DEAD_LETTER" => {
     const s = (raw || "").toUpperCase();
     if (s === "COMPLETED") return "COMPLETED";
-    if (s === "RUNNING" || s === "IN_PROGRESS" || s === "ACTIVE") return "RUNNING";
+    if (s === "RUNNING" || s === "IN_PROGRESS" || s === "ACTIVE" || s === "WAITING_APPROVAL") return "RUNNING";
     if (s === "DEAD_LETTER") return "DEAD_LETTER";
     if (s === "INTERRUPTED") return "INTERRUPTED";
     if (s === "FAILED" || s === "CANCELLED" || s === "SKIPPED") return "FAILED";
@@ -133,11 +138,19 @@ export const TasksPage: React.FC = () => {
     try {
       if (isTauri) {
         const { invoke } = await import("@tauri-apps/api/core");
-        const created = await invoke<TaskPlanRecord>("create_task_plan", { objective: obj });
-        upsertPlan(created);
-        setSelectedPlanId(created.id);
-        setSelectedStepId(created.steps?.[0]?.id || "");
-        setObjectiveInput("");
+        const rawCreated = await invoke<TaskPlanRecord | { plan?: TaskPlanRecord }>("create_task_plan", { objective: obj });
+        const created =
+          rawCreated && "plan" in rawCreated && rawCreated.plan
+            ? rawCreated.plan
+            : (rawCreated as TaskPlanRecord);
+        if (created && created.id) {
+          upsertPlan(created);
+          setSelectedPlanId(created.id);
+          setSelectedStepId(created.steps?.[0]?.id || "");
+          setObjectiveInput("");
+        } else {
+          setErrorMsg("Plan creation failed: daemon returned an unexpected response.");
+        }
       }
     } catch (err) {
       setErrorMsg(`Plan creation failed: ${String(err)}`);
@@ -166,13 +179,17 @@ export const TasksPage: React.FC = () => {
   };
 
   const handleCancelPlan = async () => {
-    if (!selectedPlan || !isTauri) return;
+    if (!selectedPlan || isCancelling || !isTauri) return;
+    setIsCancelling(true);
+    setErrorMsg("");
     try {
       const { invoke } = await import("@tauri-apps/api/core");
       await invoke("cancel_task_plan", { planId: selectedPlan.id });
       await refreshPlans();
     } catch (err) {
       setErrorMsg(`Cancel error: ${String(err)}`);
+    } finally {
+      setIsCancelling(false);
     }
   };
 
@@ -288,8 +305,12 @@ export const TasksPage: React.FC = () => {
               </div>
               <div style={{ display: "flex", gap: "8px" }}>
                 {planIsRunning && (
-                  <button className="provider-action-btn" onClick={() => void handleCancelPlan()}>
-                    Cancel
+                  <button
+                    className="provider-action-btn"
+                    disabled={isCancelling}
+                    onClick={() => void handleCancelPlan()}
+                  >
+                    {isCancelling ? "Cancelling..." : "Cancel"}
                   </button>
                 )}
                 <button

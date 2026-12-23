@@ -172,6 +172,9 @@ def _find_balanced_json(text: str) -> Optional[Dict[str, Any]]:
 def extract_json_from_response(text: str) -> Dict[str, Any]:
     """Extracts a valid JSON object from Markdown code fences, raw strings, or mixed text."""
     s = text.strip()
+    stripped = re.sub(r"<think>.*?</think>", "", s, flags=re.DOTALL | re.IGNORECASE).strip()
+    if stripped:
+        s = stripped
     if not s:
         raise PlanValidationError("Could not parse valid JSON from empty response.")
 
@@ -544,9 +547,13 @@ class TaskPlanner:
                         chunks.append(chunk.text_delta)
                 parsed = self.parse_plan("".join(chunks), default_objective=plan.objective)
                 recovery_steps: List[TaskStep] = []
+                valid_dep_ids = {s.id for s in plan.steps if s.id != failed_step.id}
                 for idx, rstep in enumerate(parsed.steps):
                     rstep.id = f"{failed_step.id}_rec{attempt}_{idx + 1}"
-                    rstep.dependencies = [d for d in rstep.dependencies if d != failed_step.id]
+                    rstep.dependencies = [
+                        d for d in rstep.dependencies if d in valid_dep_ids and d != rstep.id
+                    ]
+                    valid_dep_ids.add(rstep.id)
                     recovery_steps.append(rstep)
                 if recovery_steps:
                     return recovery_steps

@@ -9,7 +9,65 @@ import struct
 import sys
 import zlib
 from dataclasses import dataclass
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
+
+from caelus.protocols import PermissionDeniedError
+
+
+def normalize_excluded_apps(excluded_apps: Optional[Iterable[str]]) -> Set[str]:
+    """Normalizes excluded process names to lowercase (including stem and .exe variants)."""
+    out: Set[str] = set()
+    for raw in excluded_apps or ():
+        name = str(raw or "").strip().lower()
+        if not name:
+            continue
+        out.add(name)
+        if name.endswith(".exe"):
+            stem = name[:-4]
+            if stem:
+                out.add(stem)
+        else:
+            out.add(f"{name}.exe")
+    return out
+
+
+def get_foreground_process_name() -> Optional[str]:
+    """Returns the executable name of the active foreground window on Windows, or None."""
+    if sys.platform != "win32":
+        return None
+    try:
+        import psutil
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.GetForegroundWindow.argtypes = []
+        user32.GetForegroundWindow.restype = wintypes.HWND
+        user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+        user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+        hwnd = user32.GetForegroundWindow()
+        if not hwnd:
+            return None
+        pid = wintypes.DWORD(0)
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if not pid.value:
+            return None
+        return psutil.Process(int(pid.value)).name()
+    except Exception:
+        return None
+
+
+def assert_foreground_not_excluded(excluded_apps: Optional[Iterable[str]]) -> None:
+    """Raises PermissionDeniedError if the active foreground process is in excluded_apps."""
+    excl = normalize_excluded_apps(excluded_apps)
+    if not excl:
+        return
+    pname = get_foreground_process_name()
+    if not pname:
+        return
+    low = pname.strip().lower()
+    if low in excl or (low.endswith(".exe") and low[:-4] in excl):
+        raise PermissionDeniedError(
+            f"Blocked: foreground application '{pname}' is in desktop_control.excluded_apps."
+        )
 
 
 @dataclass(frozen=True)
@@ -173,10 +231,15 @@ def _get_monitor_rects() -> List[Tuple[int, int, int, int]]:
     return [rect for _, rect in monitors]
 
 
-def capture_screen(monitor_index: int = 0) -> Dict[str, Any]:
+def capture_screen(
+    monitor_index: int = 0,
+    excluded_apps: Optional[Iterable[str]] = None,
+) -> Dict[str, Any]:
     """Captures the requested monitor via Win32 BitBlt (respects WDA_EXCLUDEFROMCAPTURE)."""
     if sys.platform != "win32":
         raise RuntimeError("screen_capture requires Windows.")
+    if excluded_apps:
+        assert_foreground_not_excluded(excluded_apps)
 
     rects = _get_monitor_rects()
     if monitor_index < 0 or monitor_index >= len(rects):
@@ -253,5 +316,7 @@ def capture_screen(monitor_index: int = 0) -> Dict[str, Any]:
         "height": height,
         "origin_x": ox,
         "origin_y": oy,
+        "image_base64": b64,
+        "transform": {"origin_x": ox, "origin_y": oy, "width": width, "height": height},
         "_multimodal_image_url": f"data:image/png;base64,{b64}",
     }

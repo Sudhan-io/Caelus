@@ -14,7 +14,7 @@ import logging
 import os
 import sys
 import time
-from typing import Any, Callable, Dict, Iterator, Optional
+from typing import Any, Callable, Dict, Iterator, List, Optional
 
 from caelus.core.service import get_user_sid
 from caelus.ipc.protocol import Frame, FrameType, ProtocolError
@@ -123,13 +123,36 @@ class _OverlappedClientPipeStream:
             err = ctypes.get_last_error()
             if err != _ERROR_IO_PENDING:
                 return b""
-            wait_ms = self._read_timeout_ms if self._read_timeout_ms is not None else _INFINITE
-            wait = _k32.WaitForSingleObject(self._read_event, wait_ms)
-            if wait == _WAIT_OBJECT_0:
-                transferred = wintypes.DWORD(0)
-                if not _k32.GetOverlappedResult(self._handle, ctypes.byref(ov), ctypes.byref(transferred), True):
-                    return b""
-                return bytes(buf[: transferred.value])
+            deadline = (
+                time.perf_counter() + (self._read_timeout_ms / 1000.0)
+                if self._read_timeout_ms is not None
+                else None
+            )
+            try:
+                while not self._closed:
+                    if deadline is not None:
+                        rem_ms = int((deadline - time.perf_counter()) * 1000.0)
+                        if rem_ms <= 0:
+                            wait = _WAIT_TIMEOUT
+                            break
+                        slice_ms = max(1, min(200, rem_ms))
+                    else:
+                        slice_ms = 200
+                    wait = _k32.WaitForSingleObject(self._read_event, slice_ms)
+                    if wait == _WAIT_OBJECT_0:
+                        transferred = wintypes.DWORD(0)
+                        if not _k32.GetOverlappedResult(self._handle, ctypes.byref(ov), ctypes.byref(transferred), True):
+                            return b""
+                        return bytes(buf[: transferred.value])
+                    if wait != _WAIT_TIMEOUT:
+                        break
+                else:
+                    wait = -1
+            except BaseException:
+                _k32.CancelIoEx(self._handle, ctypes.byref(ov))
+                dummy = wintypes.DWORD(0)
+                _k32.GetOverlappedResult(self._handle, ctypes.byref(ov), ctypes.byref(dummy), True)
+                raise
             _k32.CancelIoEx(self._handle, ctypes.byref(ov))
             dummy = wintypes.DWORD(0)
             _k32.GetOverlappedResult(self._handle, ctypes.byref(ov), ctypes.byref(dummy), True)
@@ -420,7 +443,6 @@ class NamedPipeClient:
                         from caelus.security.log_scrubber import scrub_secrets_from_string
                         tool_n = req_data.get("tool_name", "unknown")
                         expl = scrub_secrets_from_string(str(req_data.get("explanation", "")))
-                        from caelus.security.audit_ledger import sanitize_audit_arguments
                         safe_args = sanitize_audit_arguments(req_data.get("arguments") or {}, tool_name=tool_n)
                         args_preview = json.dumps(safe_args, ensure_ascii=False)
                         if len(args_preview) > 240:
@@ -458,10 +480,17 @@ class NamedPipeClient:
                         if token:
                             yield token
                     elif evt == "reset":
-                        prov = data.get("failover_provider") or "cloud"
-                        yield f"\n[Notice: Switched to {prov}; restarting response]\n"
+                        prov = data.get("failover_provider")
+                        if prov:
+                            yield f"\n[Notice: Switched to {prov}; restarting response]\n"
+                        else:
+                            yield "\n[Restarting response...]\n"
                     elif evt == "tool_requested":
                         yield f"\n[Tool] {data.get('tool', 'unknown')}...\n"
+                    elif evt == "tool_executed":
+                        if data.get("is_error"):
+                            err_summary = str(data.get("summary") or data.get("result") or "failed")
+                            yield f"\n[Tool Error] {data.get('tool', 'unknown')}: {err_summary}\n"
                     elif evt == "cancelled":
                         yield f"\n[Cancelled] {data.get('reason', 'stopped')}\n"
                     else:
@@ -481,6 +510,22 @@ class NamedPipeClient:
     def health_check(self) -> Dict[str, Any]:
         """Retrieves daemon health diagnostics."""
         return self.call("caelus.health_check")
+
+    def cancel_turn(self, session_id: str = "default") -> bool:
+        """Sends a CANCEL_TURN control frame to abort an active streaming turn on the daemon."""
+        if self._stream is None:
+            return False
+        frame = Frame(
+            frame_type=FrameType.CANCEL_TURN,
+            request_id=0,
+            payload={"session_id": session_id},
+        )
+        try:
+            self._write_all(frame.serialize())
+            return True
+        except Exception as exc:
+            logger.debug("Failed sending CANCEL_TURN frame: %s", exc)
+            return False
 
     def list_proactive_rules(self, *, enabled_only: bool = False) -> List[Dict[str, Any]]:
         res = self.call("caelus.list_proactive_rules", {"enabled_only": bool(enabled_only)})

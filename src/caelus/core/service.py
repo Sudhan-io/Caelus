@@ -53,12 +53,6 @@ from caelus.types import ChatMessage, Role
 logger = logging.getLogger(__name__)
 _MAX_SESSION_SNAPSHOTS = 64
 _MAX_BG_EXTRACT_TASKS = 16
-_TRIVIAL_GREETINGS = frozenset({
-    "hi", "hello", "hey", "yo", "sup",
-    "good morning", "good evening",
-    "how are you", "whats up",
-    "ok", "okay", "thanks", "thank you", "bye", "cool", "nice",
-})
 _ACTIVE_TURN_SESSION_ID: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar(
     "_ACTIVE_TURN_SESSION_ID",
     default=None,
@@ -71,6 +65,23 @@ _EXPLICIT_REMEMBER_SAVE_RE = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 
+_PROJECT_ONLY_TOOLS = frozenset({
+    "read_file",
+    "write_file",
+    "append_file",
+    "edit_file",
+    "delete_file",
+    "list_directory",
+    "grep_search",
+    "glob_files",
+    "find_symbols",
+    "get_file_outline",
+    "apply_multi_file_patch",
+    "run_build_tests",
+    "powershell_exec",
+    "request_tools",
+})
+
 
 def _extract_explicit_remember_statement(text: str) -> Optional[str]:
     """Extracts the fact body from an explicit 'remember that X' command (never questions)."""
@@ -82,6 +93,74 @@ def _extract_explicit_remember_statement(text: str) -> Optional[str]:
         return None
     body = m.group(1).strip().rstrip(".!")
     return body or None
+
+
+_INSTANT_HOTKEY_COMMANDS: Dict[str, Tuple[List[str], str]] = {
+    "next tab": (["ctrl", "tab"], "Switched to next tab"),
+    "previous tab": (["ctrl", "shift", "tab"], "Switched to previous tab"),
+    "prev tab": (["ctrl", "shift", "tab"], "Switched to previous tab"),
+    "new tab": (["ctrl", "t"], "Opened a new tab"),
+    "reopen tab": (["ctrl", "shift", "t"], "Reopened closed tab"),
+    "reopen closed tab": (["ctrl", "shift", "t"], "Reopened closed tab"),
+    "go back": (["alt", "left"], "Navigated back"),
+    "navigate back": (["alt", "left"], "Navigated back"),
+    "go forward": (["alt", "right"], "Navigated forward"),
+    "navigate forward": (["alt", "right"], "Navigated forward"),
+    "refresh page": (["f5"], "Refreshed page"),
+    "reload page": (["f5"], "Refreshed page"),
+    "undo": (["ctrl", "z"], "Undid last action"),
+    "redo": (["ctrl", "y"], "Redid last action"),
+    "save file": (["ctrl", "s"], "Saved active file"),
+    "find on page": (["ctrl", "f"], "Opened find bar"),
+}
+_INSTANT_SCROLL_RE = re.compile(r"scroll\s+(up|down|left|right)(?:\s+(\d{1,2}))?")
+
+
+def _get_cursor_position_or_center() -> Tuple[int, int]:
+    """Returns current physical cursor coordinates on Windows, or (960, 540) fallback."""
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            class _POINT(ctypes.Structure):
+                _fields_ = [("x", wintypes.LONG), ("y", wintypes.LONG)]
+
+            user32 = ctypes.WinDLL("user32", use_last_error=True)
+            user32.GetCursorPos.argtypes = [ctypes.POINTER(_POINT)]
+            user32.GetCursorPos.restype = wintypes.BOOL
+            pt = _POINT()
+            if user32.GetCursorPos(ctypes.byref(pt)):
+                return int(pt.x), int(pt.y)
+        except Exception:
+            pass
+    return (960, 540)
+
+
+def _match_instant_desktop_command(text: str) -> Optional[Tuple[str, Dict[str, Any], str]]:
+    """Matches short, unambiguous imperative desktop commands (never questions)."""
+    raw = (text or "").strip()
+    if not raw or raw.endswith("?"):
+        return None
+    clean = re.sub(r"\s+", " ", raw.lower()).rstrip(".! ")
+    clean = re.sub(r"^please\s+", "", clean)
+    if not clean:
+        return None
+    hk = _INSTANT_HOTKEY_COMMANDS.get(clean)
+    if hk is not None:
+        keys, label = hk
+        return ("uia_hotkey", {"keys": list(keys)}, label)
+    m_scroll = _INSTANT_SCROLL_RE.fullmatch(clean)
+    if m_scroll:
+        direction = m_scroll.group(1)
+        clicks = max(1, min(10, int(m_scroll.group(2)))) if m_scroll.group(2) else 3
+        cx, cy = _get_cursor_position_or_center()
+        return (
+            "uia_scroll",
+            {"x": cx, "y": cy, "direction": direction, "clicks": clicks},
+            f"Scrolled {direction}",
+        )
+    return None
 
 
 def _build_user_message_content(text_content: str, image_data_url: Optional[str]) -> Any:
@@ -223,6 +302,7 @@ class _ScopedGatewayProxy:
         fallback_model_override: Optional[str] = None,
         cloud_provider_override: Optional[str] = None,
         allow_cloud_vault: bool = False,
+        task_tier: Optional[str] = None,
     ) -> None:
         self._gateway = gateway
         self.policy = policy
@@ -231,6 +311,7 @@ class _ScopedGatewayProxy:
         self.fallback_model_override = fallback_model_override
         self.cloud_provider_override = cloud_provider_override
         self.allow_cloud_vault = allow_cloud_vault
+        self.task_tier = task_tier
 
     @property
     def ollama(self):
@@ -255,6 +336,8 @@ class _ScopedGatewayProxy:
                 extra["fallback_model_override"] = self.fallback_model_override
             if self.cloud_provider_override is not None:
                 extra["cloud_provider_override"] = self.cloud_provider_override
+            if self.task_tier is not None:
+                extra["task_tier"] = self.task_tier
             return self._gateway._stream_chat_with_policy(
                 self.policy,
                 *args,
@@ -349,6 +432,11 @@ class CaelusCoreService:
         )
         if getattr(self.firewall, "config", None) is None:
             self.firewall.config = self.cfg
+        if self.firewall is not None and hasattr(self.firewall, "on_guide_annotation"):
+            self.firewall.on_guide_annotation = lambda preview: self._emit_event(
+                "overlay_guide",
+                dict(preview) if isinstance(preview, dict) else {"preview": str(preview)},
+            )
 
         self.memory_store = memory_store
         self.embedding_engine: Optional[EmbeddingEngine] = None
@@ -642,6 +730,100 @@ class CaelusCoreService:
         self._save_config()
         return clean
 
+    def set_workspace_root(self, workspace_path: str) -> Dict[str, Any]:
+        """Updates the active project workspace root across config, firewall, path/process guards, and critique gate."""
+        raw = (workspace_path or "").strip()
+        if not raw:
+            raise ValueError("Workspace folder path cannot be empty.")
+        ws_path = Path(raw).expanduser().resolve()
+        if not ws_path.is_dir():
+            raise ValueError(f"Workspace folder does not exist or is not a directory: {ws_path}")
+
+        old_ws = getattr(self.cfg, "workspace_root", None)
+        self.cfg.workspace_root = ws_path
+        if self.firewall is not None:
+            self.firewall.workspace_root = ws_path
+            if getattr(self.firewall, "process_guard", None) is not None:
+                self.firewall.process_guard.workspace_root = ws_path
+            if hasattr(self.firewall, "path_guard"):
+                if hasattr(self.firewall.path_guard, "workspace_root"):
+                    self.firewall.path_guard.workspace_root = ws_path
+                if hasattr(self.firewall.path_guard, "allowed_roots"):
+                    roots = [
+                        r for r in (self.firewall.path_guard.allowed_roots or [])
+                        if old_ws is None or Path(r).resolve() != Path(old_ws).resolve()
+                    ]
+                    if ws_path not in roots:
+                        roots.insert(0, ws_path)
+                    self.firewall.path_guard.allowed_roots = roots
+        if self.critique_gate is not None and hasattr(self.critique_gate, "workspace_root"):
+            self.critique_gate.workspace_root = ws_path
+        self.reload_session_snapshot(None)
+        self._save_config()
+        logger.info("Workspace root updated: %s", ws_path)
+        return {"workspace_root": str(ws_path)}
+
+    def get_desktop_control_settings(self) -> Dict[str, Any]:
+        """Returns current desktop control mode, privacy exclusions, and instant-command flags."""
+        dc = getattr(self.cfg, "desktop_control", None)
+        mode = (
+            self.firewall.get_desktop_control_mode()
+            if (self.firewall is not None and hasattr(self.firewall, "get_desktop_control_mode"))
+            else getattr(dc, "mode", "drive")
+        )
+        return {
+            "mode": mode,
+            "excluded_apps": list(getattr(dc, "excluded_apps", []) or []),
+            "instant_commands_enabled": bool(getattr(dc, "instant_commands_enabled", True)),
+            "double_esc_abort": bool(getattr(dc, "double_esc_abort", True)),
+        }
+
+    def update_desktop_control_settings(self, updates: Dict[str, Any]) -> Dict[str, Any]:
+        """Updates and persists desktop control settings, syncing ExecutionFirewall mode live."""
+        from caelus.config import DesktopControlConfig
+
+        if getattr(self.cfg, "desktop_control", None) is None:
+            self.cfg.desktop_control = DesktopControlConfig()
+        dc = self.cfg.desktop_control
+
+        if "mode" in updates and updates["mode"] is not None:
+            clean_mode = str(updates["mode"]).strip().lower()
+            if clean_mode not in ("drive", "guide", "dry_run"):
+                raise ValueError(
+                    f"Unsupported desktop control mode '{updates['mode']}'. Expected 'drive', 'guide', or 'dry_run'."
+                )
+            dc.mode = clean_mode
+            if self.firewall is not None and hasattr(self.firewall, "set_desktop_control_mode"):
+                self.firewall.set_desktop_control_mode(clean_mode)
+
+        if "excluded_apps" in updates and updates["excluded_apps"] is not None:
+            raw_excl = updates["excluded_apps"]
+            if isinstance(raw_excl, str):
+                items = [part.strip() for part in raw_excl.split(",")]
+            elif isinstance(raw_excl, list):
+                items = [str(part).strip() for part in raw_excl]
+            else:
+                raise ValueError("excluded_apps must be a list of strings or a comma-separated string.")
+            seen_lower: set[str] = set()
+            deduped: List[str] = []
+            for item in items:
+                if not item:
+                    continue
+                low = item.lower()
+                if low not in seen_lower:
+                    seen_lower.add(low)
+                    deduped.append(item)
+            dc.excluded_apps = deduped
+
+        if "instant_commands_enabled" in updates and updates["instant_commands_enabled"] is not None:
+            dc.instant_commands_enabled = bool(updates["instant_commands_enabled"])
+
+        if "double_esc_abort" in updates and updates["double_esc_abort"] is not None:
+            dc.double_esc_abort = bool(updates["double_esc_abort"])
+
+        self._save_config()
+        return self.get_desktop_control_settings()
+
     def set_policy(self, policy_str: str) -> str:
         """Updates the persistent ModelGateway routing policy."""
         clean = (policy_str or "").strip().lower()
@@ -860,6 +1042,7 @@ class CaelusCoreService:
                 "kokoro_ready": kokoro_ready,
                 "tts_model_path": str(speech_cfg.resolved_tts_model_path) if (speech_cfg and speech_cfg.resolved_tts_model_path) else None,
             },
+            "desktop_control": self.get_desktop_control_settings(),
         }
 
     async def complete_onboarding(self, payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -1159,6 +1342,11 @@ class CaelusCoreService:
                     self.firewall.audit_ledger = self.audit_ledger
                 if getattr(self.firewall, "obsidian_vault", None) is None and self.obsidian_vault:
                     self.firewall.obsidian_vault = self.obsidian_vault
+                if hasattr(self.firewall, "on_guide_annotation"):
+                    self.firewall.on_guide_annotation = lambda preview: self._emit_event(
+                        "overlay_guide",
+                        dict(preview) if isinstance(preview, dict) else {"preview": str(preview)},
+                    )
         except Exception:
             pass
 
@@ -1665,6 +1853,8 @@ class CaelusCoreService:
         cloud_provider: Optional[str] = None,
         role_id: Optional[str] = None,
         image_data_url: Optional[str] = None,
+        chat_mode: Optional[str] = None,
+        workspace_root: Optional[str] = None,
     ) -> AsyncIterator[TurnEvent]:
         """Dispatches a user turn through the cognitive orchestrator, streaming TurnEvents."""
         if not self._running:
@@ -1686,6 +1876,8 @@ class CaelusCoreService:
                 cloud_provider=cloud_provider,
                 role_id=role_id,
                 image_data_url=image_data_url,
+                chat_mode=chat_mode,
+                workspace_root=workspace_root,
             ):
                 yield _ev
         finally:
@@ -1696,6 +1888,8 @@ class CaelusCoreService:
         companion: Any,
         role_policy: Any,
         query: str = "",
+        include_tools: bool = True,
+        chat_mode: Optional[str] = None,
     ) -> str:
         from caelus.companions.roles import compose_system_prompt
 
@@ -1707,8 +1901,21 @@ class CaelusCoreService:
                 f"If asked your name or identity, always answer as {companion.name}, "
                 "even if earlier messages or retrieved history mention another companion."
             ),
-            "If the target of an action is not named, ask one clarifying question before using any tool.",
         ]
+        if chat_mode == "chat":
+            parts.append(
+                "Mode: General Conversation Chat. Local project filesystem and shell coding tools are disabled in this mode. "
+                "If the user asks to inspect, create, or edit files in a project, tell them to start a Project Chat and select a folder."
+            )
+        elif chat_mode == "project":
+            parts.append(
+                f"Mode: Project Workspace ({self.cfg.workspace_root}). "
+                "You may use authorized file and coding tools inside this selected project folder."
+            )
+        if include_tools:
+            parts.append(
+                "If the target of an action is not named, ask one clarifying question before using any tool."
+            )
         if not self.quarantine_mode:
             if self.core_scratchpad is not None:
                 try:
@@ -1717,7 +1924,11 @@ class CaelusCoreService:
                         parts.append(env)
                 except Exception as exc:
                     logger.debug("CoreScratchpad injection skipped: %s", exc)
-            if self.skill_markdown_registry is not None and bool(getattr(self.cfg, "enable_tools_in_chat", True)):
+            if (
+                include_tools
+                and self.skill_markdown_registry is not None
+                and bool(getattr(self.cfg, "enable_tools_in_chat", True))
+            ):
                 try:
                     index_block = self.skill_markdown_registry.build_index_prompt()
                     if index_block:
@@ -1728,12 +1939,10 @@ class CaelusCoreService:
 
     @staticmethod
     def _is_trivial_greeting(query: str) -> bool:
-        """Return True for simple 1-3 word greetings/acknowledgements without workspace/question cues."""
-        cleaned = re.sub(r"[^\w\s]", "", (query or "").strip().lower()).strip()
-        words = cleaned.split()
-        if not (1 <= len(words) <= 3):
-            return False
-        return " ".join(words) in _TRIVIAL_GREETINGS
+        """Return True only when the whole message is strict small talk (greeting, thanks, sum, or identity)."""
+        from caelus.security.firewall import is_strict_small_talk
+
+        return is_strict_small_talk(query)
 
     async def _dispatch_turn_inner(
         self,
@@ -1748,6 +1957,8 @@ class CaelusCoreService:
         cloud_provider: Optional[str] = None,
         role_id: Optional[str] = None,
         image_data_url: Optional[str] = None,
+        chat_mode: Optional[str] = None,
+        workspace_root: Optional[str] = None,
     ) -> AsyncIterator[TurnEvent]:
         sid_tok = _ACTIVE_TURN_SESSION_ID.set(session_id)
         try:
@@ -1763,10 +1974,15 @@ class CaelusCoreService:
                 cloud_provider=cloud_provider,
                 role_id=role_id,
                 image_data_url=image_data_url,
+                chat_mode=chat_mode,
+                workspace_root=workspace_root,
             ):
                 yield _inner_ev
         finally:
-            _ACTIVE_TURN_SESSION_ID.reset(sid_tok)
+            try:
+                _ACTIVE_TURN_SESSION_ID.reset(sid_tok)
+            except ValueError:
+                pass
 
     async def _dispatch_turn_body(
         self,
@@ -1781,7 +1997,16 @@ class CaelusCoreService:
         cloud_provider: Optional[str] = None,
         role_id: Optional[str] = None,
         image_data_url: Optional[str] = None,
+        chat_mode: Optional[str] = None,
+        workspace_root: Optional[str] = None,
     ) -> AsyncIterator[TurnEvent]:
+        raw_chat_mode = (chat_mode or "").strip().lower() or None
+        norm_chat_mode = raw_chat_mode if raw_chat_mode in ("chat", "project") else None
+        if workspace_root and str(workspace_root).strip() and norm_chat_mode != "chat":
+            target_ws = Path(workspace_root).expanduser().resolve()
+            current_ws = Path(self.cfg.workspace_root).resolve()
+            if target_ws != current_ws:
+                self.set_workspace_root(str(target_ws))
 
         if not ephemeral and companion_id:
             self.set_active_companion(companion_id)
@@ -1847,8 +2072,14 @@ class CaelusCoreService:
             else:
                 history = []
 
+            query = extract_user_query(prompt)
+            is_small_talk = self._is_trivial_greeting(query)
             persona_prompt = self._compose_turn_system_prompt(
-                companion, role_policy, query=extract_user_query(prompt)
+                companion,
+                role_policy,
+                query=query,
+                include_tools=not is_small_talk,
+                chat_mode=norm_chat_mode,
             )
             logger.info(
                 "Turn companion: session=%s companion_id=%s name=%s voice=%s",
@@ -1862,9 +2093,8 @@ class CaelusCoreService:
             else:
                 history.insert(0, ChatMessage(role=Role.SYSTEM, content=persona_prompt))
 
-            query = extract_user_query(prompt)
             augmented_prompt = prompt
-            if not self.quarantine_mode and self.retriever and query and not self._is_trivial_greeting(query):
+            if not self.quarantine_mode and self.retriever and query and not is_small_talk:
                 try:
                     try:
                         retrieved = await self.retriever.retrieve(query, session_id=None, dedup_session=False)
@@ -1889,6 +2119,7 @@ class CaelusCoreService:
 
             if (
                 not self.quarantine_mode
+                and not is_small_talk
                 and self.skill_markdown_registry is not None
                 and bool(getattr(self.cfg, "enable_tools_in_chat", True))
                 and query
@@ -1962,13 +2193,25 @@ class CaelusCoreService:
 
             # Use frozen per-session system prompt snapshot to preserve Ollama KV cache prefix
             t_sys0 = time.perf_counter()
-            snap_key = (companion.id, role_policy.id.value)
+            query = extract_user_query(prompt)
+            is_small_talk = self._is_trivial_greeting(query)
+            snap_key = (
+                companion.id,
+                role_policy.id.value,
+                not is_small_talk,
+                norm_chat_mode or "",
+                str(self.cfg.workspace_root) if norm_chat_mode == "project" else "",
+            )
             cached_prompt = self._session_system_snapshots.get(session_id)
             if cached_prompt is not None and self._session_snapshot_meta.get(session_id) == snap_key:
                 persona_prompt = cached_prompt
             else:
                 persona_prompt = self._compose_turn_system_prompt(
-                    companion, role_policy, query=extract_user_query(prompt)
+                    companion,
+                    role_policy,
+                    query=query,
+                    include_tools=not is_small_talk,
+                    chat_mode=norm_chat_mode,
                 )
                 if (
                     session_id not in self._session_system_snapshots
@@ -1995,7 +2238,6 @@ class CaelusCoreService:
 
             # Hybrid retrieval augmentation (blocked in Quarantine Mode)
             t_ret0 = time.perf_counter()
-            query = extract_user_query(prompt)
 
             # Deterministic fast-path for explicit "remember that X" across all roles/companions
             remember_fact = None if image_data_url else _extract_explicit_remember_statement(query)
@@ -2031,9 +2273,76 @@ class CaelusCoreService:
                 )
                 return
 
+            instant_enabled = bool(
+                getattr(getattr(self.cfg, "desktop_control", None), "instant_commands_enabled", True)
+            )
+            instant_cmd = (
+                _match_instant_desktop_command(query)
+                if (
+                    not image_data_url
+                    and not self.quarantine_mode
+                    and instant_enabled
+                    and bool(getattr(self.cfg, "enable_tools_in_chat", True))
+                    and self.firewall is not None
+                )
+                else None
+            )
+            if instant_cmd is not None:
+                tool_name, tool_args, friendly_label = instant_cmd
+                tool_count = 0
+                try:
+                    inst_res = await self.firewall.execute_tool(
+                        tool_name,
+                        dict(tool_args),
+                        session_id=session_id,
+                        turn_id="instant",
+                        role_id=role_policy.id.value,
+                    )
+                    tool_count = 1
+                    reply_text = f"{friendly_label}."
+                    if isinstance(inst_res, str):
+                        try:
+                            parsed = json.loads(inst_res)
+                            if isinstance(parsed, dict) and parsed.get("executed") is False and "preview" in parsed:
+                                preview_mode = str(parsed.get("mode") or "dry_run")
+                                preview_label = (
+                                    (parsed.get("preview") or {}).get("label") or friendly_label
+                                )
+                                if preview_mode == "guide":
+                                    reply_text = (
+                                        f"[Guide Mode] {preview_label} (highlighted on screen, no input sent)."
+                                    )
+                                else:
+                                    reply_text = (
+                                        f"[Dry-Run] {preview_label} (preview only, no input sent)."
+                                    )
+                        except (json.JSONDecodeError, TypeError):
+                            pass
+                except PermissionDeniedError as exc:
+                    tool_count = 0
+                    reply_text = f"Action blocked: {exc}"
+
+                history.append(ChatMessage(role=Role.USER, content=query))
+                history.append(ChatMessage(role=Role.ASSISTANT, content=reply_text))
+                if self.memory_store and not self.quarantine_mode:
+                    try:
+                        await self.memory_store.save_session(session_id, history, role_id=role_policy.id.value)
+                    except TypeError:
+                        await self.memory_store.save_session(session_id, history)
+                    except Exception as s_err:
+                        logger.warning("Failed saving session history: %s", s_err)
+                yield TokenChunk(text=reply_text)
+                yield TurnCompleted(
+                    final_text=reply_text,
+                    tool_calls_executed=tool_count,
+                    turn_counter=1,
+                    model="instant_router",
+                )
+                return
+
             augmented_prompt = prompt
             retrieved = []
-            if not self.quarantine_mode and self.retriever and query and not self._is_trivial_greeting(query):
+            if not self.quarantine_mode and self.retriever and query and not is_small_talk:
                 try:
                     try:
                         retrieved = await self.retriever.retrieve(query, session_id=session_id, dedup_session=True)
@@ -2059,6 +2368,7 @@ class CaelusCoreService:
 
             if (
                 not self.quarantine_mode
+                and not is_small_talk
                 and self.skill_markdown_registry is not None
                 and bool(getattr(self.cfg, "enable_tools_in_chat", True))
                 and query
@@ -2114,6 +2424,7 @@ class CaelusCoreService:
                     if hasattr(self.gateway, "classify_task_tier")
                     else "local"
                 )
+                turn_gateway.task_tier = chosen_tier
                 tool_intent = classify_tool_intent(query, role_id=role_policy.id.value)
                 if bool(getattr(self.cfg, "enable_tools_in_chat", True)) and self.firewall is not None:
                     selected_tools = self.firewall.get_tool_definitions(
@@ -2121,6 +2432,11 @@ class CaelusCoreService:
                         role_id=role_policy.id.value,
                         task_intent=tool_intent,
                     )
+                    if norm_chat_mode == "chat":
+                        selected_tools = [
+                            t for t in selected_tools
+                            if (t.get("name", "") if isinstance(t, dict) else getattr(t, "name", "")) not in _PROJECT_ONLY_TOOLS
+                        ]
                     if chosen_tier == "local":
                         from caelus.companions.roles import cap_tools_for_local_tier
                         selected_tools = cap_tools_for_local_tier(
@@ -2356,7 +2672,7 @@ class CaelusCoreService:
             "warmup_errors": dict(self._warmup_errors),
             "last_cloud_fallback_reason": getattr(self.gateway, "last_cloud_fallback_reason", None),
             "git_commit": getattr(self, "_git_commit", "unknown"),
-            "repo_head": _resolve_repo_git_commit(),
+            "repo_head": getattr(self, "_git_commit", "unknown"),
             "started_at": getattr(self, "_started_at", None),
             "recent_turn_timelines": list(getattr(self, "_recent_turn_timelines", [])),
             "version": "1.0.0",
@@ -3048,7 +3364,21 @@ class CaelusCoreService:
                 stage = "transcribing"
                 self._emit_event("voice_state", {"state": "transcribing", "session_id": session_id})
                 t_stt0 = time.perf_counter()
-                transcript = await vp.stt.transcribe(pcm_bytes, sample_rate=getattr(vp.capture, "sample_rate", 16000))
+                stt_prompt = None
+                lex = getattr(vp, "lexicon", None)
+                if lex is not None and hasattr(lex, "build_initial_prompt"):
+                    try:
+                        stt_prompt = lex.build_initial_prompt()
+                    except Exception:
+                        stt_prompt = None
+                sr = getattr(vp.capture, "sample_rate", 16000)
+                if stt_prompt:
+                    try:
+                        transcript = await vp.stt.transcribe(pcm_bytes, sample_rate=sr, initial_prompt=stt_prompt)
+                    except TypeError:
+                        transcript = await vp.stt.transcribe(pcm_bytes, sample_rate=sr)
+                else:
+                    transcript = await vp.stt.transcribe(pcm_bytes, sample_rate=sr)
                 timings["stt_ms"] = round((time.perf_counter() - t_stt0) * 1000.0, 2)
             else:
                 stage = "transcribing"
@@ -3187,10 +3517,25 @@ class CaelusCoreService:
         from caelus.tools.vision_capture import capture_screen
 
         def _capture() -> Dict[str, Any]:
-            cap = capture_screen(int(monitor_index))
+            excluded = (
+                self.firewall.get_excluded_apps()
+                if (self.firewall is not None and hasattr(self.firewall, "get_excluded_apps"))
+                else []
+            )
+            try:
+                cap = capture_screen(int(monitor_index), excluded_apps=excluded)
+            except TypeError:
+                cap = capture_screen(int(monitor_index))
             b64 = cap.get("image_base64") or ""
+            if not b64:
+                data_url = str(cap.get("_multimodal_image_url") or "")
+                if "," in data_url:
+                    b64 = data_url.split(",", 1)[1]
             png_bytes = base64.b64decode(b64)
-            raw_uia = uia_inspect_window(max_elements=25)
+            try:
+                raw_uia = uia_inspect_window(max_elements=25, excluded_apps=excluded)
+            except TypeError:
+                raw_uia = uia_inspect_window(max_elements=25)
             if isinstance(raw_uia, str):
                 try:
                     uia_res = json.loads(raw_uia)
@@ -3225,8 +3570,8 @@ class CaelusCoreService:
                 uia_elements=uia_els,
                 ocr_boxes=ocr_boxes,
                 max_marks=30,
-                origin_x=int(transform.get("origin_x", 0)),
-                origin_y=int(transform.get("origin_y", 0)),
+                origin_x=int(transform.get("origin_x", cap.get("origin_x", 0))),
+                origin_y=int(transform.get("origin_y", cap.get("origin_y", 0))),
             )
             win_title = str(uia_res.get("window_title") or "Active Screen")
             summary = f"Window: {win_title} ({len(som.marks)} SoM marks, {len(ocr_boxes)} OCR lines)"

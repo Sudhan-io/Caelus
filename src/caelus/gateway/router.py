@@ -71,6 +71,20 @@ def build_cloud_provider_from_config(
 logger = logging.getLogger(__name__)
 
 
+def _is_ollama_model_installed(local_model: str, installed: List[str]) -> bool:
+    """Returns True only if exact local_model (or its :latest equivalent) is installed."""
+    target = (local_model or "").strip()
+    if not target:
+        return False
+    if target in installed:
+        return True
+    if ":" not in target and f"{target}:latest" in installed:
+        return True
+    if target.endswith(":latest") and target[:-7] in installed:
+        return True
+    return False
+
+
 _TRUSTED_CLOUD_HOSTS = (
     "openrouter.ai",
     "generativelanguage.googleapis.com",
@@ -160,9 +174,7 @@ class ModelGateway(ModelProvider):
             if not defer_model_discovery:
                 installed = get_installed_ollama_models(cfg.ollama_url)
                 if installed:
-                    installed_clean = [m.split(":")[0] for m in installed]
-                    cfg_clean = local_model.split(":")[0]
-                    if local_model not in installed and cfg_clean not in installed_clean:
+                    if not _is_ollama_model_installed(local_model, installed):
                         logger.info(
                             "Configured local model '%s' not found in Ollama. Auto-selecting installed model '%s'",
                             local_model,
@@ -224,9 +236,7 @@ class ModelGateway(ModelProvider):
         base_url = getattr(self.ollama, "base_url", None) or get_config().ollama_url
         installed = await asyncio.to_thread(get_installed_ollama_models, base_url)
         if installed:
-            installed_clean = [m.split(":")[0] for m in installed]
-            cfg_clean = local_model.split(":")[0]
-            if local_model not in installed and cfg_clean not in installed_clean:
+            if not _is_ollama_model_installed(local_model, installed):
                 logger.info(
                     "Configured local model '%s' not found in Ollama. Auto-selecting installed model '%s'",
                     local_model,
@@ -514,9 +524,14 @@ class ModelGateway(ModelProvider):
                         err_kind = getattr(cloud_exc, "error_kind", type(cloud_exc).__name__)
                         self.last_cloud_fallback_reason = f"cloud model unavailable, used the local model; fell back to local ({err_kind})"
                         logger.warning("Task-tiered cloud route fell back to local (fail-closed): %s", cloud_exc)
-                        if self.emit_notice:
+                        if callable(self.emit_notice):
                             try:
                                 self.emit_notice("cloud model unavailable, used the local model")
+                            except Exception:
+                                pass
+                        elif self.on_fallback:
+                            try:
+                                self.on_fallback("Cloud model unavailable; falling back to local model.", cloud_exc)
                             except Exception:
                                 pass
                         if cloud_yielded:
@@ -628,7 +643,7 @@ class ModelGateway(ModelProvider):
         if local_kwargs and not isinstance(self.ollama, type):
             import inspect
             try:
-                sig_p = inspect.signature(self.ollama.stream_chat).parameters
+                sig_p = inspect.signature(self.ollama.complete_chat).parameters
                 accepts_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_p.values())
                 if not accepts_varkw:
                     local_kwargs = {k: v for k, v in local_kwargs.items() if k in sig_p}

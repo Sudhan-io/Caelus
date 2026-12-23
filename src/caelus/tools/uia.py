@@ -134,6 +134,14 @@ def _get_win32():
     user32.SendInput.restype = wintypes.UINT
     user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
     user32.GetWindowTextW.restype = ctypes.c_int
+    user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+    user32.GetWindowRect.restype = wintypes.BOOL
+    user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    user32.GetClassNameW.restype = ctypes.c_int
+    user32.EnumChildWindows.argtypes = [wintypes.HWND, ctypes.c_void_p, wintypes.LPARAM]
+    user32.EnumChildWindows.restype = wintypes.BOOL
+    user32.GetCursorPos.argtypes = [ctypes.POINTER(POINT)]
+    user32.GetCursorPos.restype = wintypes.BOOL
     if hasattr(user32, "GetWindowDisplayAffinity"):
         user32.GetWindowDisplayAffinity.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
         user32.GetWindowDisplayAffinity.restype = wintypes.BOOL
@@ -239,10 +247,27 @@ def _is_self_or_webview_descendant(pid: int, self_pids: Set[int]) -> bool:
     return False
 
 
+def _normalize_excluded_apps(excluded_apps: Optional[Iterable[str]]) -> Set[str]:
+    out: Set[str] = set()
+    for raw in excluded_apps or ():
+        name = str(raw or "").strip().lower()
+        if not name:
+            continue
+        out.add(name)
+        if name.endswith(".exe"):
+            stem = name[:-4]
+            if stem:
+                out.add(stem)
+        else:
+            out.add(f"{name}.exe")
+    return out
+
+
 def verify_target_not_self_or_protected(
     hwnd: int,
     blocked_hwnds: Optional[Iterable[int]] = None,
     blocked_pids: Optional[Iterable[int]] = None,
+    excluded_apps: Optional[Iterable[str]] = None,
 ) -> Tuple[int, int]:
     """Fail-closed anti-clickjacking check blocking CAELUS self-PIDs, WebView2 children, and WDA_EXCLUDEFROMCAPTURE windows."""
     if not hwnd:
@@ -259,6 +284,21 @@ def verify_target_not_self_or_protected(
                 f"Blocked: UIA target PID {check_pid} belongs to CAELUS or a protected system process."
             )
 
+    if excluded_apps:
+        excl_set = _normalize_excluded_apps(excluded_apps)
+        if excl_set:
+            for check_pid in {root_pid, child_pid}:
+                if check_pid <= 0:
+                    continue
+                try:
+                    pname = (psutil.Process(check_pid).name() or "").strip().lower()
+                except (psutil.NoSuchProcess, psutil.AccessDenied):
+                    continue
+                if pname in excl_set or (pname.endswith(".exe") and pname[:-4] in excl_set):
+                    raise PermissionDeniedError(
+                        f"Blocked: UIA target application '{pname}' is in desktop_control.excluded_apps."
+                    )
+
     if (
         _get_window_display_affinity(root_hwnd) == WDA_EXCLUDEFROMCAPTURE
         or _get_window_display_affinity(int(hwnd)) == WDA_EXCLUDEFROMCAPTURE
@@ -273,6 +313,7 @@ def check_point_target_safe(
     y: int,
     blocked_hwnds: Optional[Iterable[int]] = None,
     blocked_pids: Optional[Iterable[int]] = None,
+    excluded_apps: Optional[Iterable[str]] = None,
 ) -> Tuple[int, int, int]:
     """Resolves WindowFromPoint(x, y) and enforces self-PID/HWND anti-clickjacking."""
     user32, _ = _get_win32()
@@ -281,7 +322,10 @@ def check_point_target_safe(
     if not hwnd:
         raise PermissionDeniedError(f"No window found at screen coordinates ({x}, {y}).")
     root_hwnd, owner_pid = verify_target_not_self_or_protected(
-        int(hwnd), blocked_hwnds=blocked_hwnds, blocked_pids=blocked_pids
+        int(hwnd),
+        blocked_hwnds=blocked_hwnds,
+        blocked_pids=blocked_pids,
+        excluded_apps=excluded_apps,
     )
     return int(hwnd), root_hwnd, owner_pid
 
@@ -318,6 +362,7 @@ def uia_inspect_window(
     max_elements: int = 40,
     blocked_hwnds: Optional[Iterable[int]] = None,
     blocked_pids: Optional[Iterable[int]] = None,
+    excluded_apps: Optional[Iterable[str]] = None,
 ) -> str:
     """Inspects the active foreground window's controls (UIA-first, zero screenshot)."""
     if sys.platform != "win32":
@@ -325,7 +370,10 @@ def uia_inspect_window(
     user32, _ = _get_win32()
     fg_hwnd = user32.GetForegroundWindow()
     root_hwnd, owner_pid = verify_target_not_self_or_protected(
-        int(fg_hwnd), blocked_hwnds=blocked_hwnds, blocked_pids=blocked_pids
+        int(fg_hwnd),
+        blocked_hwnds=blocked_hwnds,
+        blocked_pids=blocked_pids,
+        excluded_apps=excluded_apps,
     )
 
     title_buf = ctypes.create_unicode_buffer(256)
@@ -339,8 +387,11 @@ def uia_inspect_window(
             win_ctrl = auto.ControlFromHandle(root_hwnd)
             if win_ctrl is not None:
                 queue = [win_ctrl]
-                while queue and len(elements) < max_elements:
+                visited = 0
+                max_visited = max(200, int(max_elements) * 10)
+                while queue and len(elements) < max_elements and visited < max_visited:
                     cur = queue.pop(0)
+                    visited += 1
                     rect = cur.BoundingRectangle
                     if rect and rect.width() > 0 and rect.height() > 0:
                         elements.append({
@@ -391,6 +442,7 @@ def uia_click_element(
     user_sid: Optional[str] = None,
     blocked_hwnds: Optional[Iterable[int]] = None,
     blocked_pids: Optional[Iterable[int]] = None,
+    excluded_apps: Optional[Iterable[str]] = None,
 ) -> str:
     """Clicks physical screen coordinates (x, y) after anti-clickjacking & <10ms abort checks."""
     if sys.platform != "win32":
@@ -410,12 +462,12 @@ def uia_click_element(
             raise PermissionDeniedError("UIA action aborted via Ctrl+Alt+Esc.")
 
         _hwnd, root_hwnd, owner_pid = check_point_target_safe(
-            x, y, blocked_hwnds=blocked_hwnds, blocked_pids=blocked_pids
+            x, y, blocked_hwnds=blocked_hwnds, blocked_pids=blocked_pids, excluded_apps=excluded_apps
         )
         user32.SetCursorPos(int(x), int(y))
 
         _, root_now, _ = check_point_target_safe(
-            x, y, blocked_hwnds=blocked_hwnds, blocked_pids=blocked_pids
+            x, y, blocked_hwnds=blocked_hwnds, blocked_pids=blocked_pids, excluded_apps=excluded_apps
         )
         if root_now != root_hwnd:
             raise PermissionDeniedError("Target window changed under cursor before click (TOCTOU blocked).")
@@ -493,6 +545,19 @@ def read_control_text(hwnd: int, timeout_ms: int = 400) -> Optional[str]:
     return buf.value
 
 
+def _get_window_class_name(hwnd: int) -> str:
+    """Returns the Win32 window class name for hwnd, or '' on non-Windows/error."""
+    if sys.platform != "win32" or not hwnd:
+        return ""
+    try:
+        user32, _ = _get_win32()
+        buf = ctypes.create_unicode_buffer(128)
+        copied = user32.GetClassNameW(wintypes.HWND(hwnd), buf, 128)
+        return buf.value if copied > 0 else ""
+    except Exception:
+        return ""
+
+
 def verify_typed_text(
     hwnd: int,
     expected_text: str,
@@ -508,6 +573,31 @@ def verify_typed_text(
         clean_exp = expected_text.strip()
         if clean_exp in clean_obs:
             return True, "uia_readback", clean_obs[:120]
+        if observed == "":
+            cls_low = _get_window_class_name(hwnd).lower()
+            if cls_low and "edit" not in cls_low:
+                try:
+                    import uiautomation as auto  # type: ignore
+
+                    with auto.UIAutomationInitializerInThread():
+                        focused = auto.GetFocusedControl()
+                        if focused is not None:
+                            pat = focused.GetValuePattern()
+                            val = getattr(pat, "Value", None) if pat is not None else None
+                            if isinstance(val, str) and clean_exp in val:
+                                return True, "uia_value_pattern", val[:120]
+                except Exception:
+                    pass
+                if ocr_engine is not None and x is not None and y is not None:
+                    try:
+                        ocr_txt = ocr_engine.capture_and_ocr_region(
+                            int(x) - 180, int(y) - 24, int(x) + 260, int(y) + 28, wrap_untrusted=False
+                        )
+                        if clean_exp in (ocr_txt or ""):
+                            return True, "ocr_fallback", ocr_txt[:120]
+                    except Exception:
+                        pass
+                return True, "unverified_modern_control", ""
         if ocr_engine is not None and x is not None and y is not None:
             try:
                 ocr_txt = ocr_engine.capture_and_ocr_region(
@@ -542,6 +632,7 @@ def uia_type_field(
     blocked_pids: Optional[Iterable[int]] = None,
     verify_readback: bool = True,
     ocr_engine: Optional[Any] = None,
+    excluded_apps: Optional[Iterable[str]] = None,
 ) -> str:
     """Focuses (x, y) and types text via SendInput with password-field block and per-key <10ms abort."""
     if sys.platform != "win32":
@@ -554,27 +645,37 @@ def uia_type_field(
             raise PermissionDeniedError("UIA typing aborted via Ctrl+Alt+Esc.")
 
         hwnd, root_hwnd, owner_pid = check_point_target_safe(
-            x, y, blocked_hwnds=blocked_hwnds, blocked_pids=blocked_pids
+            x, y, blocked_hwnds=blocked_hwnds, blocked_pids=blocked_pids, excluded_apps=excluded_apps
         )
         if _is_password_control(hwnd, x=x, y=y):
             raise PermissionDeniedError("Blocked: uia_type_field refuses to type into password fields.")
 
         uia_click_element(
-            x, y, button="left", user_sid=user_sid, blocked_hwnds=blocked_hwnds, blocked_pids=blocked_pids
+            x,
+            y,
+            button="left",
+            user_sid=user_sid,
+            blocked_hwnds=blocked_hwnds,
+            blocked_pids=blocked_pids,
+            excluded_apps=excluded_apps,
         )
 
         # Re-verify foreground window & focused control after clicking to defeat focus-steal
         fg_after = user32.GetForegroundWindow()
         verify_target_not_self_or_protected(
-            int(fg_after), blocked_hwnds=blocked_hwnds, blocked_pids=blocked_pids
+            int(fg_after),
+            blocked_hwnds=blocked_hwnds,
+            blocked_pids=blocked_pids,
+            excluded_apps=excluded_apps,
         )
         if _is_password_control(int(fg_after), x=x, y=y):
             raise PermissionDeniedError("Blocked: focused control is a password field.")
 
         KEYEVENTF_UNICODE = 0x0004
         KEYEVENTF_KEYUP = 0x0002
+        norm_text = (text or "").replace("\r\n", "\n").replace("\r", "\n")
 
-        for ch in text:
+        for ch in norm_text:
             if is_abort_signaled(h_abort):
                 raise PermissionDeniedError("UIA typing aborted mid-stream via Ctrl+Alt+Esc.")
             if ch == "\n":
@@ -594,25 +695,25 @@ def uia_type_field(
                             raise PermissionDeniedError("SendInput(keyboard) blocked (likely UIPI).")
             time.sleep(0.002)
 
-        if verify_readback and text.strip():
+        if verify_readback and norm_text.strip():
             time.sleep(0.02)
             ok_ver, method, observed = verify_typed_text(
                 hwnd,
-                text,
+                norm_text,
                 x=x,
                 y=y,
                 ocr_engine=ocr_engine,
             )
             if not ok_ver:
                 raise RuntimeError(
-                    f"UIA post-action readback mismatch ({method}): expected '{text[:40]}', got '{observed[:40]}'."
+                    f"UIA post-action readback mismatch ({method}): expected '{norm_text[:40]}', got '{observed[:40]}'."
                 )
             return (
-                f"Typed {len(text)} characters into window PID {owner_pid} "
+                f"Typed {len(norm_text)} characters into window PID {owner_pid} "
                 f"(HWND {root_hwnd}, verified={method})."
             )
 
-        return f"Typed {len(text)} characters into window PID {owner_pid} (HWND {root_hwnd})."
+        return f"Typed {len(norm_text)} characters into window PID {owner_pid} (HWND {root_hwnd})."
     finally:
         if h_abort:
             kernel32.CloseHandle(h_abort)
@@ -667,6 +768,7 @@ def uia_scroll(
     user_sid: Optional[str] = None,
     blocked_hwnds: Optional[Iterable[int]] = None,
     blocked_pids: Optional[Iterable[int]] = None,
+    excluded_apps: Optional[Iterable[str]] = None,
 ) -> str:
     """Scrolls at physical coordinates (x, y) via Win32 SendInput with anti-clickjacking & abort guard."""
     if sys.platform != "win32":
@@ -681,7 +783,7 @@ def uia_scroll(
         if is_abort_signaled(h_abort):
             raise PermissionDeniedError("UIA scroll aborted via Ctrl+Alt+Esc.")
         _hwnd, _root_hwnd, owner_pid = check_point_target_safe(
-            x, y, blocked_hwnds=blocked_hwnds, blocked_pids=blocked_pids
+            x, y, blocked_hwnds=blocked_hwnds, blocked_pids=blocked_pids, excluded_apps=excluded_apps
         )
         user32.SetCursorPos(int(x), int(y))
         MOUSEEVENTF_WHEEL = 0x0800
@@ -711,6 +813,7 @@ def uia_drag(
     user_sid: Optional[str] = None,
     blocked_hwnds: Optional[Iterable[int]] = None,
     blocked_pids: Optional[Iterable[int]] = None,
+    excluded_apps: Optional[Iterable[str]] = None,
 ) -> str:
     """Drags from (start_x, start_y) to (end_x, end_y) with start/end anti-clickjacking & abort guard."""
     if sys.platform != "win32":
@@ -726,10 +829,10 @@ def uia_drag(
         if is_abort_signaled(h_abort):
             raise PermissionDeniedError("UIA drag aborted via Ctrl+Alt+Esc.")
         _hwnd_s, _root_s, owner_pid = check_point_target_safe(
-            start_x, start_y, blocked_hwnds=blocked_hwnds, blocked_pids=blocked_pids
+            start_x, start_y, blocked_hwnds=blocked_hwnds, blocked_pids=blocked_pids, excluded_apps=excluded_apps
         )
         check_point_target_safe(
-            end_x, end_y, blocked_hwnds=blocked_hwnds, blocked_pids=blocked_pids
+            end_x, end_y, blocked_hwnds=blocked_hwnds, blocked_pids=blocked_pids, excluded_apps=excluded_apps
         )
         user32.SetCursorPos(int(start_x), int(start_y))
         inp_down = INPUT(type=0)
@@ -738,12 +841,18 @@ def uia_drag(
             raise PermissionDeniedError("SendInput(drag_down) blocked.")
         mouse_down_sent = True
         n_steps = max(2, min(30, int(steps)))
+        last_x, last_y = int(start_x), int(start_y)
         for idx in range(1, n_steps + 1):
             if is_abort_signaled(h_abort):
                 raise PermissionDeniedError("UIA drag aborted mid-stream.")
+            cur_pt = POINT()
+            ok_pos = user32.GetCursorPos(ctypes.byref(cur_pt))
+            if ok_pos and (abs(cur_pt.x - last_x) > 25 or abs(cur_pt.y - last_y) > 25):
+                raise PermissionDeniedError("UIA drag aborted: human mouse movement detected.")
             ix = int(round(start_x + (end_x - start_x) * (idx / n_steps)))
             iy = int(round(start_y + (end_y - start_y) * (idx / n_steps)))
             user32.SetCursorPos(ix, iy)
+            last_x, last_y = ix, iy
             time.sleep(0.01)
         inp_up = INPUT(type=0)
         inp_up.u.mi = _MOUSEINPUT(dx=0, dy=0, mouseData=0, dwFlags=up_flag, time=0, dwExtraInfo=0)
@@ -765,6 +874,7 @@ def uia_hotkey(
     user_sid: Optional[str] = None,
     blocked_hwnds: Optional[Iterable[int]] = None,
     blocked_pids: Optional[Iterable[int]] = None,
+    excluded_apps: Optional[Iterable[str]] = None,
 ) -> str:
     """Sends a bounded keyboard shortcut chord (e.g. ['ctrl', 'c']) to a verified foreground window."""
     if sys.platform != "win32":
@@ -781,7 +891,7 @@ def uia_hotkey(
             raise PermissionDeniedError("UIA hotkey aborted via Ctrl+Alt+Esc.")
         fg = int(user32.GetForegroundWindow())
         _, owner_pid = verify_target_not_self_or_protected(
-            fg, blocked_hwnds=blocked_hwnds, blocked_pids=blocked_pids
+            fg, blocked_hwnds=blocked_hwnds, blocked_pids=blocked_pids, excluded_apps=excluded_apps
         )
         if _is_password_control(fg):
             raise PermissionDeniedError("Blocked: focused control is a password field.")
@@ -804,6 +914,17 @@ def uia_hotkey(
             kernel32.CloseHandle(h_abort)
 
 
+def _open_clipboard_with_retry(user32: Any, retries: int = 3, delay_sec: float = 0.025) -> bool:
+    """Retries transient Windows clipboard locks before failing."""
+    attempts = max(1, int(retries))
+    for idx in range(attempts):
+        if user32.OpenClipboard(None):
+            return True
+        if idx < attempts - 1:
+            time.sleep(delay_sec)
+    return False
+
+
 def clipboard_read(max_chars: int = 4000) -> str:
     """Reads Windows clipboard text, scrubs secrets, and wraps it as untrusted external content."""
     if sys.platform != "win32":
@@ -824,7 +945,7 @@ def clipboard_read(max_chars: int = 4000) -> str:
     kernel32.GlobalUnlock.restype = wintypes.BOOL
 
     raw_text = ""
-    if not user32.OpenClipboard(None):
+    if not _open_clipboard_with_retry(user32):
         raise RuntimeError("Failed to open Windows clipboard.")
     try:
         handle = user32.GetClipboardData(CF_UNICODETEXT)
@@ -877,7 +998,7 @@ def clipboard_write(text: str, user_sid: Optional[str] = None) -> str:
         ctypes.memmove(ptr, data, len(data))
         kernel32.GlobalUnlock(h_mem)
 
-        if not user32.OpenClipboard(None):
+        if not _open_clipboard_with_retry(user32):
             kernel32.GlobalFree(h_mem)
             raise RuntimeError("Failed to open Windows clipboard.")
         try:

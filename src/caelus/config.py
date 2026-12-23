@@ -271,6 +271,39 @@ class ProactiveConfig(BaseModel):
     max_ram_percent: float = Field(default=85.0, ge=50.0, le=98.0, description="Yield proactive work above this RAM percentage")
 
 
+DEFAULT_EXCLUDED_APPS: list[str] = [
+    "1password.exe",
+    "bitwarden.exe",
+    "keepass.exe",
+    "keepassxc.exe",
+    "dashlane.exe",
+    "lastpass.exe",
+    "enpass.exe",
+    "protonpass.exe",
+]
+
+
+class DesktopControlConfig(BaseModel):
+    """Configuration for desktop automation mode and privacy exclusions."""
+
+    mode: Literal["drive", "guide", "dry_run"] = Field(
+        default="drive",
+        description="Desktop control mode: drive (execute input), guide (highlight target on overlay without clicking), dry_run (preview only)",
+    )
+    excluded_apps: list[str] = Field(
+        default_factory=lambda: list(DEFAULT_EXCLUDED_APPS),
+        description="Process names excluded from screen capture and UIA inspection/input",
+    )
+    instant_commands_enabled: bool = Field(
+        default=True,
+        description="Allow fast deterministic routing for simple desktop navigation commands",
+    )
+    double_esc_abort: bool = Field(
+        default=True,
+        description="Allow rapid double-Esc press to trigger emergency UIA abort",
+    )
+
+
 class MessagingBridgeConfig(BaseModel):
     """Optional fail-closed messaging gateway settings (Telegram)."""
 
@@ -327,16 +360,27 @@ class CaelusConfig(BaseModel):
     mcp_servers: list["McpServerConfig"] = Field(default_factory=list, description="Configured stdio MCP servers")
     proactive: "ProactiveConfig" = Field(default_factory=lambda: ProactiveConfig(), description="Proactive intelligence configuration")
     messaging: MessagingBridgeConfig = Field(default_factory=MessagingBridgeConfig, description="Optional messaging bridge settings")
+    desktop_control: DesktopControlConfig = Field(
+        default_factory=DesktopControlConfig,
+        description="Desktop automation mode and privacy exclusion settings",
+    )
 
     @classmethod
-    def load_from_file(cls, path: Path) -> "CaelusConfig":
+    def load_from_file(cls, path: Optional[Path] = None) -> "CaelusConfig":
         """Loads configuration from JSON file with corrupted fallback recovery."""
-        target_path = Path(path)
+        target_path = Path(path) if path is not None else (Path.home() / ".caelus" / "config.json")
         if target_path.exists():
             try:
-                with open(target_path, "r", encoding="utf-8") as f:
+                with open(target_path, "r", encoding="utf-8-sig") as f:
                     data = json.load(f)
                 return cls(**data)
+            except PermissionError as e:
+                logger.warning(
+                    "Permission denied reading configuration from %s (%s); falling back to defaults without creating .corrupted backup.",
+                    target_path,
+                    e,
+                )
+                return cls()
             except (json.JSONDecodeError, ValidationError, OSError) as e:
                 logger.warning(
                     "Failed to load configuration from %s: %s. Creating .corrupted backup and falling back to default.",
@@ -353,12 +397,20 @@ class CaelusConfig(BaseModel):
 
     def save_to_file(self, path: Path) -> None:
         """Saves configuration to JSON file atomically."""
+        import uuid
         dest_path = Path(path)
         dest_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path = dest_path.parent / ".config.tmp"
-        with open(tmp_path, "w", encoding="utf-8") as f:
-            f.write(self.model_dump_json(indent=2))
-        os.replace(tmp_path, dest_path)
+        tmp_path = dest_path.parent / f".config.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
+        try:
+            with open(tmp_path, "w", encoding="utf-8") as f:
+                f.write(self.model_dump_json(indent=2))
+            os.replace(tmp_path, dest_path)
+        except Exception:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
 
 
 _ACTIVE_CONFIG: Optional[CaelusConfig] = None

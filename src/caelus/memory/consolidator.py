@@ -110,7 +110,7 @@ class AutoDreamConsolidator:
         if self._task is not None and not self._task.done():
             return
         self._loop = asyncio.get_running_loop()
-        self._stop_event.clear()
+        self._stop_event = asyncio.Event()
         self._task = asyncio.create_task(self._run_loop(), name="caelus-autodream")
 
     async def stop(self) -> None:
@@ -170,7 +170,7 @@ class AutoDreamConsolidator:
     async def run_once(self) -> Dict[str, int]:
         """Run one small batched consolidation pass, yielding if busy, quarantined, or locked."""
         if self.store is None or self.should_pause():
-            return {"processed": 0, "consolidated": 0}
+            return {"processed": 0, "consolidated": 0, "superseded": 0}
 
         try:
             records: List[MemoryRecord] = await self.store.async_list_recent_memories(
@@ -184,7 +184,7 @@ class AutoDreamConsolidator:
             if self.obsidian_vault is not None and not self.should_pause():
                 await self._sync_and_export_obsidian(records)
             self.cycles_completed += 1
-            return {"processed": len(records), "consolidated": 0}
+            return {"processed": len(records), "consolidated": 0, "superseded": 0}
 
         seen_by_cat: Dict[tuple[str, str], MemoryRecord] = {}
         consolidated_count = 0
@@ -274,11 +274,20 @@ class AutoDreamConsolidator:
         surviving_records = [r for r in records if r.id not in deleted_ids]
         superseded_count = 0
         superseded_ids: set[str] = set()
+        embedding_cache: Dict[str, Optional[List[float]]] = {}
+        audit_aborted = False
+
+        async def _get_embedding(rec: MemoryRecord) -> Optional[List[float]]:
+            if rec.id in embedding_cache:
+                return embedding_cache[rec.id]
+            vec = await self.embedding_engine.embed_text_async(rec.content)
+            embedding_cache[rec.id] = vec
+            return vec
 
         # Sort newest-first so newer assertions supersede older contradictory ones
         ordered = sorted(surviving_records, key=lambda r: float(getattr(r, "created_at", 0.0) or 0.0), reverse=True)
         for i, newer in enumerate(ordered):
-            if self.should_pause() or (consolidated_count + superseded_count) >= self.batch_size:
+            if audit_aborted or self.should_pause() or (consolidated_count + superseded_count) >= self.batch_size:
                 break
             if newer.id in superseded_ids or newer.id in deleted_ids:
                 continue
@@ -286,7 +295,7 @@ class AutoDreamConsolidator:
                 continue
 
             for older in ordered[i + 1 :]:
-                if self.should_pause() or (consolidated_count + superseded_count) >= self.batch_size:
+                if audit_aborted or self.should_pause() or (consolidated_count + superseded_count) >= self.batch_size:
                     break
                 if older.id in superseded_ids or older.id in deleted_ids:
                     continue
@@ -312,31 +321,60 @@ class AutoDreamConsolidator:
                     and hasattr(self.store, "consolidate_record")
                 ):
                     try:
-                        v1 = await self.embedding_engine.embed_text_async(newer.content)
-                        v2 = await self.embedding_engine.embed_text_async(older.content)
+                        v1 = await _get_embedding(newer)
+                        v2 = await _get_embedding(older)
                         if v1 and v2 and cosine_similarity(v1, v2) >= 0.92:
                             if self.audit_ledger is not None:
                                 if getattr(self.audit_ledger, "is_locked", False):
+                                    audit_aborted = True
                                     break
-                                self.audit_ledger.append_event(
-                                    session_id="autodream",
-                                    turn_id=f"dream-{int(time.time())}",
-                                    tool_name="autoDream",
-                                    arguments={"deleted_id": older.id, "canonical_id": newer.id},
-                                    tier=PermissionTier.TIER_1_READ_ONLY,
-                                    decision="ALLOW",
-                                    outcome="PENDING",
-                                    action_type="MEMORY_HARD_DELETE",
-                                )
-                            if await self.store.consolidate_record(
+                                try:
+                                    self.audit_ledger.append_event(
+                                        session_id="autodream",
+                                        turn_id=f"dream-{int(time.time())}",
+                                        tool_name="autoDream",
+                                        arguments={"deleted_id": older.id, "canonical_id": newer.id},
+                                        tier=PermissionTier.TIER_1_READ_ONLY,
+                                        decision="ALLOW",
+                                        outcome="PENDING",
+                                        action_type="MEMORY_HARD_DELETE",
+                                    )
+                                except Exception as audit_err:
+                                    logger.warning(
+                                        "Audit ledger append failed during semantic autoDream merge; aborting delete: %s",
+                                        audit_err,
+                                    )
+                                    audit_aborted = True
+                                    break
+
+                            if self.should_pause():
+                                break
+
+                            deleted = await self.store.consolidate_record(
                                 source_id=older.id,
                                 target_id=newer.id,
                                 relation="consolidated_into",
                                 reason="autoDream semantic similarity merge",
-                            ):
+                            )
+                            if deleted:
                                 deleted_ids.add(older.id)
                                 consolidated_count += 1
                                 self.records_consolidated += 1
+
+                            if self.audit_ledger is not None and not getattr(self.audit_ledger, "is_locked", False):
+                                try:
+                                    self.audit_ledger.append_event(
+                                        session_id="autodream",
+                                        turn_id=f"dream-{int(time.time())}",
+                                        tool_name="autoDream",
+                                        arguments={"deleted_id": older.id, "canonical_id": newer.id},
+                                        tier=PermissionTier.TIER_1_READ_ONLY,
+                                        decision="ALLOW",
+                                        outcome="SUCCESS" if deleted else "FAILED",
+                                        action_type="MEMORY_HARD_DELETE",
+                                    )
+                                except Exception as audit_err:
+                                    logger.warning("Audit ledger post-delete append failed: %s", audit_err)
                     except Exception as sem_err:
                         logger.debug("Semantic consolidation skipped: %s", sem_err)
 

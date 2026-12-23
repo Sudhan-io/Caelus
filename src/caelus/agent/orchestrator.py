@@ -77,11 +77,11 @@ _UNFINISHED_ANNOUNCE_RE = re.compile(r"^(?:let me(?!\s+know\b)|i'll now|i will)\
 
 def _is_unfinished_turn(reply_text: str, has_active_tools: bool = True) -> bool:
     """Returns True if a no-tool reply is empty or announces an action without executing it."""
-    if not has_active_tools:
-        return False
     stripped = (reply_text or "").strip()
     if not stripped:
         return True
+    if not has_active_tools:
+        return False
     if len(stripped) < 160 and (stripped.endswith(":") or bool(_UNFINISHED_ANNOUNCE_RE.search(stripped))):
         return True
     return False
@@ -585,6 +585,23 @@ class AgentOrchestrator:
                 cand_ctx = getattr(getattr(getattr(self.gateway, "ollama", None), "inference_config", None), "num_ctx", None)
             if isinstance(cand_ctx, int) and not isinstance(cand_ctx, bool) and cand_ctx > 0:
                 model_num_ctx = cand_ctx
+            if policy_val != "cloud_only" and model_num_ctx is not None:
+                base_gw = getattr(self.gateway, "_gateway", self.gateway)
+                gov = getattr(base_gw, "resource_governor", None)
+                if gov is not None and hasattr(gov, "get_effective_num_ctx"):
+                    ol = getattr(self.gateway, "ollama", None)
+                    ol_url = getattr(ol, "base_url", None) if ol is not None else None
+                    active_local = (
+                        getattr(self.gateway, "local_model_override", None)
+                        or (getattr(ol, "model", None) if ol is not None else None)
+                    )
+                    eff_ctx = gov.get_effective_num_ctx(
+                        requested_num_ctx=model_num_ctx,
+                        ollama_url=ol_url,
+                        requested_model=active_local,
+                    )
+                    if isinstance(eff_ctx, int) and not isinstance(eff_ctx, bool) and eff_ctx > 0:
+                        model_num_ctx = min(model_num_ctx, eff_ctx)
         except Exception:
             model_num_ctx = None
         tool_schema_tokens = estimate_tools_tokens(initial_tools)
@@ -667,6 +684,7 @@ class AgentOrchestrator:
         unfinished_nudge_sent = False
         self.last_provider_request_perf: Optional[float] = None
 
+        turn_tools: Optional[List[Any]] = list(tools) if tools is not None else None
         try:
             while turn_counter < self.max_tool_turns:
                 if _is_cancelled():
@@ -682,7 +700,7 @@ class AgentOrchestrator:
                     self.current_turn_report.turn_id = current_turn_id
                     self.current_turn_report.turn_counter = turn_counter
 
-                active_tools = tools if tools is not None else _get_fw_tools()
+                active_tools = turn_tools if turn_tools is not None else _get_fw_tools()
                 allowed_tool_names: set[str] = _extract_allowed_tool_names(active_tools)
                 fallback_parsing_active = bool(allowed_tool_names)
 
@@ -824,8 +842,8 @@ class AgentOrchestrator:
                     evt_err = TurnError(error=safe_err, error_type=type(stream_err).__name__, recoverable=False)
                     await _emit_and_yield(evt_err)
                     yield evt_err
-                    if hasattr(stream_err, "error_kind") or "Provider" in type(stream_err).__name__:
-                        err_msg = "cloud model unavailable, used the local model"
+                    if safe_err:
+                        err_msg = f"Model provider error ({type(stream_err).__name__}): {safe_err}"
                     else:
                         err_msg = "Model provider unavailable; please try again."
                     tok_evt = TokenChunk(text=err_msg)
@@ -871,9 +889,19 @@ class AgentOrchestrator:
                     if (
                         not unfinished_nudge_sent
                         and turn_counter < self.max_tool_turns
-                        and _is_unfinished_turn(reply_text, has_active_tools=bool(active_tools))
+                        and _is_unfinished_turn(reply_text, has_active_tools=(active_tools is None or bool(active_tools)))
                     ):
                         unfinished_nudge_sent = True
+                        if not reply_text and self.compactor is not None and len(working_history) > 2:
+                            try:
+                                tight_budget = max(256, int((dynamic_budget or 1024) * 0.6))
+                                working_history, _ = await self.compactor.compact(
+                                    working_history,
+                                    budget_override=tight_budget,
+                                    session_id=session_id,
+                                )
+                            except Exception:
+                                pass
                         if not reply_text:
                             empty_asst = ChatMessage(role=Role.ASSISTANT, content="(no output)")
                             working_history.append(empty_asst)
@@ -882,6 +910,10 @@ class AgentOrchestrator:
                             content="Continue: call the tool or give the final answer.",
                         )
                         working_history.append(nudge_msg)
+                        if reply_text:
+                            evt_reset = TurnReset()
+                            await _emit_and_yield(evt_reset)
+                            yield evt_reset
                         continue
 
                     if (
@@ -899,6 +931,10 @@ class AgentOrchestrator:
                                 working_history.append(empty_asst.model_copy(deep=True))
                             fb_msg = ChatMessage(role=Role.USER, content=hook_res.strip())
                             working_history.append(fb_msg.model_copy(deep=True))
+                            if reply_text:
+                                evt_reset = TurnReset()
+                                await _emit_and_yield(evt_reset)
+                                yield evt_reset
                             continue
 
                     if (
@@ -942,12 +978,19 @@ class AgentOrchestrator:
                             stop_hook_retries += 1
                             fb_msg = ChatMessage(role=Role.USER, content=critique_res.feedback)
                             working_history.append(fb_msg.model_copy(deep=True))
+                            if reply_text:
+                                evt_reset = TurnReset()
+                                await _emit_and_yield(evt_reset)
+                                yield evt_reset
                             continue
 
                     # Truthfulness guard (deterministic, no extra model call unless misleading)
                     if failed_tool_records and reply_text:
                         r_low = reply_text.lower()
-                        claims_success = bool(re.search(r"\b(done|completed|verified|successfully|created)\b", r_low))
+                        claims_success = bool(
+                            re.search(r"\b(done|completed|verified|successfully)\b", r_low)
+                            or re.search(r"(?<!\bnot\s)(?<!\bbe\s)\bcreated\b", r_low)
+                        )
                         mentions_failure = any(
                             w in r_low
                             for w in (
@@ -961,9 +1004,16 @@ class AgentOrchestrator:
                                 failed_summary = "; ".join(f"{f['tool']} ({f['detail']})" for f in failed_tool_records)
                                 reprompt_msg = ChatMessage(
                                     role=Role.USER,
-                                    content=f"These tool calls failed: {failed_summary}. Report accurately what succeeded and what failed.",
+                                    content=(
+                                        f"These tool calls failed: {failed_summary}. "
+                                        "Report ONLY what actually happened in the tool outputs above. Do NOT invent or assume any actions succeeded."
+                                    ),
                                 )
                                 working_history.append(reprompt_msg.model_copy(deep=True))
+                                if reply_text:
+                                    evt_reset = TurnReset()
+                                    await _emit_and_yield(evt_reset)
+                                    yield evt_reset
                                 continue
                             else:
                                 reply_text = "Some tool calls failed during this turn:\n" + "\n".join(
@@ -982,6 +1032,19 @@ class AgentOrchestrator:
                             evt_out = TokenChunk(text=extra_out)
                             await _emit_and_yield(evt_out)
                             yield evt_out
+
+                    if (
+                        not reply_text.strip()
+                        and model_num_ctx is not None
+                        and usage_totals.get("max_prompt_tokens", 0) >= max(256, model_num_ctx - 64)
+                    ):
+                        reply_text = (
+                            f"[Context window full ({usage_totals['max_prompt_tokens']}/{model_num_ctx} tokens): "
+                            "no room left for the model to reply. Run /clear to reset session history or reduce active tools.]"
+                        )
+                        evt_ctx = TokenChunk(text=reply_text)
+                        await _emit_and_yield(evt_ctx)
+                        yield evt_ctx
 
                     if reply_text:
                         history.append(ChatMessage(role=Role.ASSISTANT, content=reply_text))
@@ -1139,6 +1202,25 @@ class AgentOrchestrator:
                                 exec_kwargs["turn_id"] = current_turn_id
                             tool_result = await self.firewall.execute_tool(**exec_kwargs)
 
+                            if not is_error and tc.name == "request_tools" and self.firewall is not None and turn_tools is not None:
+                                req_cat = str(args_dict.get("category") or "default").strip().lower()
+                                if req_cat == "all":
+                                    unlocked_defs = self.firewall.get_tool_definitions(
+                                        session_id=session_id,
+                                        include_deferred=True,
+                                    )
+                                else:
+                                    unlocked_defs = self.firewall.get_tool_definitions(
+                                        session_id=session_id,
+                                        task_intent=req_cat,
+                                    )
+                                existing_names = _extract_allowed_tool_names(turn_tools)
+                                for d in unlocked_defs:
+                                    d_name = d.get("name") if isinstance(d, dict) else getattr(d, "name", None)
+                                    if d_name and d_name not in existing_names:
+                                        turn_tools.append(d)
+                                        existing_names.add(d_name)
+
                             if isinstance(tool_result, dict) and "_multimodal_image_url" in tool_result:
                                 res_str = str(tool_result.get("summary") or "Captured screen image.")
                             elif hasattr(tool_result, "stdout") and hasattr(tool_result, "stderr"):
@@ -1154,6 +1236,11 @@ class AgentOrchestrator:
                         is_error = True
                         safe_err = sanitize_error_message(pde)
                         res_str = f"Permission denied for tool '{tc.name}': {safe_err}"
+                        if "approval denied" in safe_err.lower() or "rejected" in safe_err.lower():
+                            res_str += (
+                                " The user explicitly denied this action. Do not retry it or attempt a workaround "
+                                "with another tool; acknowledge the denial and ask how the user wants to proceed."
+                            )
                     except Exception as err:
                         is_error = True
                         safe_err = sanitize_error_message(err)
@@ -1168,7 +1255,7 @@ class AgentOrchestrator:
                     res_low_chk = res_str.lower()
                     is_status_tool = (
                         tc.name.startswith("uia_")
-                        or tc.name in ("powershell_exec", "run_build_tests")
+                        or tc.name in ("powershell_exec", "run_build_tests", "focus_application", "open_application")
                     )
                     has_nonzero_exit = (
                         tool_result is not None

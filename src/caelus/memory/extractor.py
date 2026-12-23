@@ -81,6 +81,8 @@ def score_salience(user_text: str) -> float:
     return round(min(1.0, score), 3)
 
 
+_SUPERSEDABLE_CATEGORIES = frozenset({"preference", "project", "fact", "user_explicit"})
+
 _OVERLAP_STOPWORDS = frozenset({
     "i", "my", "me", "the", "a", "an", "is", "are", "was", "were", "be", "to",
     "for", "of", "in", "on", "at", "by", "with", "and", "or", "that", "this",
@@ -96,6 +98,16 @@ def _content_overlap(a: str, b: str) -> float:
     if not toks_a or not toks_b:
         return 0.0
     return len(toks_a & toks_b) / len(toks_a | toks_b)
+
+
+def _content_containment(a: str, b: str) -> tuple[int, float]:
+    """Returns (shared_token_count, overlap_coefficient) on non-stopword tokens."""
+    toks_a = {t for t in re.findall(r"[a-z0-9]+", (a or "").lower()) if t not in _OVERLAP_STOPWORDS}
+    toks_b = {t for t in re.findall(r"[a-z0-9]+", (b or "").lower()) if t not in _OVERLAP_STOPWORDS}
+    if not toks_a or not toks_b:
+        return 0, 0.0
+    shared = len(toks_a & toks_b)
+    return shared, shared / min(len(toks_a), len(toks_b))
 
 
 def _derive_subject_key(text: str, category: str) -> str:
@@ -285,20 +297,39 @@ class MemoryExtractor:
             old_ids_to_supersede: List[str] = []
             if fact.is_correction and hasattr(self.store, "search_lexical"):
                 try:
-                    prior = await self.store.search_lexical(clean_content, limit=5, category=fact.category)
+                    try:
+                        prior = await self.store.search_lexical(clean_content, limit=8)
+                    except TypeError:
+                        prior = await self.store.search_lexical(clean_content, limit=8, category=fact.category)
                     for prev in prior:
-                        if prev.id == rec_id or prev.category != fact.category:
+                        if prev.id == rec_id:
+                            continue
+                        if prev.category not in _SUPERSEDABLE_CATEGORIES and prev.category != fact.category:
                             continue
                         prev_subj = (prev.metadata or {}).get("subject_key")
+                        same_subj = bool(
+                            fact.subject_key
+                            and prev_subj
+                            and (
+                                prev_subj == fact.subject_key
+                                or prev_subj.split(":", 1)[-1] == fact.subject_key.split(":", 1)[-1]
+                            )
+                        )
+                        overlap = _content_overlap(prev.content, clean_content)
+                        shared_cnt, containment = _content_containment(prev.content, clean_content)
                         if (
-                            (fact.subject_key and prev_subj == fact.subject_key)
-                            or _content_overlap(prev.content, clean_content) >= 0.6
+                            same_subj
+                            or (prev.category == fact.category and overlap >= 0.45)
+                            or overlap >= 0.50
+                            or (shared_cnt >= 2 and containment >= 0.60)
                         ):
                             old_ids_to_supersede.append(prev.id)
                 except Exception:
                     pass
 
             saved_id = await self.store.store(record, embedding=emb, deduplicate=not fact.is_correction)
+            if isinstance(saved_id, str) and saved_id:
+                record.id = saved_id
             if fact.is_correction and hasattr(self.store, "supersede_memory"):
                 for old_id in old_ids_to_supersede:
                     if old_id != saved_id:

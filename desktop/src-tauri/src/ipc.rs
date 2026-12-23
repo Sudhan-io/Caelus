@@ -1154,6 +1154,35 @@ impl CaelusIpcClient {
         session_id: Option<&str>,
         ephemeral: bool,
         image_data_url: Option<&str>,
+        on_event: F,
+    ) -> Result<String, String>
+    where
+        F: FnMut(&serde_json::Value),
+    {
+        self.dispatch_turn_with_context(
+            prompt,
+            companion_id,
+            role_id,
+            session_id,
+            ephemeral,
+            image_data_url,
+            None,
+            None,
+            on_event,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn dispatch_turn_with_context<F>(
+        &self,
+        prompt: &str,
+        companion_id: Option<&str>,
+        role_id: Option<&str>,
+        session_id: Option<&str>,
+        ephemeral: bool,
+        image_data_url: Option<&str>,
+        chat_mode: Option<&str>,
+        workspace_root: Option<&str>,
         mut on_event: F,
     ) -> Result<String, String>
     where
@@ -1176,6 +1205,16 @@ impl CaelusIpcClient {
         if let Some(img) = image_data_url {
             if let Some(obj) = params.as_object_mut() {
                 obj.insert("image_data_url".to_string(), serde_json::json!(img));
+            }
+        }
+        if let Some(cm) = chat_mode {
+            if let Some(obj) = params.as_object_mut() {
+                obj.insert("chat_mode".to_string(), serde_json::json!(cm));
+            }
+        }
+        if let Some(ws) = workspace_root {
+            if let Some(obj) = params.as_object_mut() {
+                obj.insert("workspace_root".to_string(), serde_json::json!(ws));
             }
         }
         let rpc_req = serde_json::json!({

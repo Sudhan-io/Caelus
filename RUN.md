@@ -1,53 +1,54 @@
-# How to Run CAELUS on This Laptop
+# How to Run CAELUS
 
-This guide is written for a complete beginner. Copy and paste the exact commands into **PowerShell** (press the Windows key, type `PowerShell`, and press Enter).
+This guide is written for a complete beginner. Copy and paste the commands into **PowerShell** (press the Windows key, type `PowerShell`, and press Enter).
 
 ---
 
 ## 1. Go to the Project Folder
 
-Every command below assumes you are in the project folder. Start by typing:
+Every command below assumes you are in the repository folder (`<repo-root>`). Start by typing:
 
 ```powershell
-cd D:\PROJECTS\CAELUS
+cd <repo-root>
 ```
-
-You should see `PS D:\PROJECTS\CAELUS>` at the start of the line.
 
 ---
 
-## 2. Start Ollama (Required for Local-Only Mode)
+## 2. Start Ollama (Required for Local Mode)
 
-Your current config (`C:\Users\SUDHAN D\.caelus\config.json`) is set to:
-- **Mode:** `local_only` (nothing is sent to Gemini or any cloud provider)
-- **Local model:** `qwen3.5:4b` (installed in `D:\Ollama\models`)
+Your configuration is stored at `%USERPROFILE%\.caelus\config.json`. The default `local_model` is `llama3.2:3b`, and CAELUS automatically picks another installed Ollama model if the default is not pulled.
 
-1. Open a separate PowerShell window and start Ollama (it can be run from any folder):
+1. Open a separate PowerShell window and start Ollama:
    ```powershell
-   D:\Ollama\ollama.exe serve
+   ollama serve
    ```
    Leave that window open while you use CAELUS.
 
-2. Check that your local model is available (in a second PowerShell window, any folder):
+2. In a second PowerShell window, check which models are installed:
    ```powershell
-   D:\Ollama\ollama.exe list
+   ollama list
    ```
-   You should see **`qwen3.5:4b`** in the list.
+   If no model is listed, pull one that fits your hardware (for example):
+   ```powershell
+   ollama pull qwen3.5:4b
+   # or:
+   ollama pull llama3.2:3b
+   ```
 
 ---
 
 ## 3. Start CAELUS (Desktop App + Background Service)
 
-In PowerShell, inside **`D:\PROJECTS\CAELUS`**, run:
+Inside `<repo-root>`, run:
 
 ```powershell
 .venv\Scripts\python.exe -m caelus
 ```
 
 ### What You Should See When It Works
-- The **CAELUS desktop window** opens on screen (and a **CAELUS icon** appears in your Windows system tray near the clock).
+- The **CAELUS Workspace** desktop window opens (and a **CAELUS icon** appears in your Windows system tray near the clock).
 - You may also see the floating companion orb on your desktop.
-- In a second PowerShell window (inside **`D:\PROJECTS\CAELUS`**), you can confirm the background service is healthy by running:
+- In a second PowerShell window (inside `<repo-root>`), verify the background service is healthy:
   ```powershell
   .venv\Scripts\python.exe -m caelus daemon status
   ```
@@ -56,11 +57,11 @@ In PowerShell, inside **`D:\PROJECTS\CAELUS`**, run:
   CAELUS Core daemon is running (SID: ..., Policy: local_only)
   ```
 
-> **Note about the desktop build:** `python -m caelus` launches the standalone release build at `desktop\src-tauri\target\release\caelus-desktop.exe`, which includes the bundled UI (no Vite dev server needed). After changing frontend/Rust code, rebuild it inside **`D:\PROJECTS\CAELUS`** with:
+> **Note about the desktop build:** `python -m caelus` launches the release build at `desktop\src-tauri\target\release\caelus-desktop.exe`, which bundles the UI (no Vite dev server required). After changing frontend or Rust code, rebuild it inside `<repo-root>` with:
 > ```powershell
 > npm run tauri build --prefix desktop -- --no-bundle
 > ```
-> *(Do not use plain `cargo build --release`, because that omits the bundled frontend and causes a "could not load" page.)*
+> *(Do not use plain `cargo build --release`, because it omits the bundled frontend.)*
 > For live development mode instead, run:
 > ```powershell
 > npm run tauri dev --prefix desktop
@@ -68,27 +69,31 @@ In PowerShell, inside **`D:\PROJECTS\CAELUS`**, run:
 
 ---
 
-## 4. Optional: Use CAELUS in the Terminal (CLI)
+## 4. General Chat vs. Project Mode
 
-With the background service already running, open PowerShell inside **`D:\PROJECTS\CAELUS`** and run:
-
-```powershell
-.\caelus.ps1 --repl
-```
-
-Type `/status` to see your active model and policy, `/clear` to clear the current chat history, and `/exit` to leave the terminal chat.
+- **+ New Chat:** Starts a **General Chat** with local filesystem and terminal tools disabled.
+- **+ Project:** Opens the Windows File Explorer folder picker so you can bind a chat to a specific local folder with file, search, edit, and build/test tools sandboxed inside it.
 
 ---
 
-## 5. Stop CAELUS
+## 5. Optional: Use CAELUS in the Terminal (CLI)
+
+With the background service running, open PowerShell inside `<repo-root>` and run:
+
+```powershell
+.\.venv\Scripts\python.exe -m caelus --repl
+```
+
+Type `/status` to see your active model and policy, `/clear` to clear the current session history, and `/exit` to leave the terminal chat.
+
+---
+
+## 6. Stop CAELUS
 
 1. **Close the Desktop app:** Right-click the **CAELUS icon** in your Windows system tray (near the clock) and click **Quit CAELUS**.
-2. **Make sure the background service stopped:** In PowerShell inside **`D:\PROJECTS\CAELUS`**, run:
+2. **Confirm the background service stopped:** Inside `<repo-root>`, run:
    ```powershell
    .venv\Scripts\python.exe -m caelus daemon stop
-   ```
-   Then check:
-   ```powershell
    .venv\Scripts\python.exe -m caelus daemon status
    ```
    It should print:
@@ -99,10 +104,10 @@ Type `/status` to see your active model and policy, `/clear` to clear the curren
 
 ---
 
-## 6. If Something Goes Wrong
+## 7. Troubleshooting
 
-- **Startup logs:** Open `C:\Users\SUDHAN D\.caelus\logs\caelus.log` or `C:\Users\SUDHAN D\.caelus\logs\daemon_boot.log` in Notepad.
-- **Check audit ledger integrity:** In PowerShell inside **`D:\PROJECTS\CAELUS`**, run:
+- **Startup logs:** Open `%USERPROFILE%\.caelus\logs\caelus.log` or `%USERPROFILE%\.caelus\logs\daemon_boot.log` in Notepad.
+- **Check audit ledger integrity:** Inside `<repo-root>`, run:
   ```powershell
   .venv\Scripts\python.exe -c "from caelus.security.audit_ledger import AuditLedger; l=AuditLedger(auto_verify=False); print(l.verify_integrity()); l.close()"
   ```

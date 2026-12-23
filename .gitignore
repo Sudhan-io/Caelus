@@ -23,6 +23,7 @@ dist/
 desktop/node_modules/
 desktop/dist/
 desktop/src-tauri/target/
+desktop/src-tauri/caelus-daemon/
 
 # Private local docs, references, and working notes
 doc/
@@ -37,6 +38,7 @@ data/
 *.env
 *.key
 *.token
+*.cbak
 
 # Models and Binary Caches
 models/
@@ -60,3 +62,5 @@ $RECYCLE.BIN/
 # Benchmark / eval outputs
 eval_runs/
 
+
+docs/

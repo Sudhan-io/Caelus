@@ -330,7 +330,14 @@ export const CompanionWindow: React.FC = () => {
           }
           return next;
         });
-      } else if (!e.altKey && !e.getModifierState("AltGraph") && ((e.ctrlKey && e.code === "Space") || (e.ctrlKey && e.key === "Enter") || (e.ctrlKey && e.shiftKey && (e.key === "c" || e.key === "C")))) {
+      } else if (
+        !e.altKey &&
+        !e.getModifierState("AltGraph") &&
+        ((e.ctrlKey && e.key === "Enter") ||
+          (!(typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) &&
+            ((e.ctrlKey && e.code === "Space") ||
+              (e.ctrlKey && e.shiftKey && (e.key === "c" || e.key === "C")))))
+      ) {
         e.preventDefault();
         setEntryKey((k) => k + 1);
         setPromptPillOpen((prev) => {

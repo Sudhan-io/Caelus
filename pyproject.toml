@@ -42,9 +42,13 @@ desktop = [
 ]
 memory = [
     "fastembed>=0.2.0",
+    "watchdog>=4.0.0",
+]
+browser = [
+    "playwright>=1.45.0",
 ]
 all = [
-    "caelus[speech,desktop,memory,dev]",
+    "caelus[speech,desktop,memory,browser,dev]",
 ]
 
 [project.scripts]

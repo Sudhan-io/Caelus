@@ -8,6 +8,7 @@ version = "1.0.0"
 description = "CAELUS Desktop Companion (Tauri v2 Native Host)"
 authors = ["CAELUS Architecture Team"]
 edition = "2021"
+license = "MIT"
 
 [lib]
 name = "caelus_desktop_lib"

@@ -34,6 +34,7 @@ pub struct AppState {
     pub daemon_boot: Arc<std::sync::Mutex<DaemonBootStatus>>,
     pub active_sessions: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     pub ptt_held: Arc<std::sync::atomic::AtomicBool>,
+    pub double_esc_abort: Arc<std::sync::atomic::AtomicBool>,
 }
 
 fn get_companion_pos_path() -> std::path::PathBuf {
@@ -195,6 +196,150 @@ fn signal_hardware_abort_event() {
             }
         }
     }
+}
+
+fn trigger_emergency_abort(app: &AppHandle) {
+    signal_hardware_abort_event();
+    if let Some(ov) = app.get_webview_window("overlay") {
+        let _ = ov.hide();
+    }
+    if let Some(st) = app.try_state::<AppState>() {
+        if let Ok(mut pending) = st.pending_approvals.lock() {
+            pending.clear();
+        }
+        let active_sids: Vec<String> = st
+            .active_sessions
+            .lock()
+            .map(|s| s.iter().cloned().collect())
+            .unwrap_or_default();
+        let c = Arc::clone(&st.client);
+        std::thread::spawn(move || {
+            for sid in active_sids {
+                let _ = c.cancel_turn(&sid);
+            }
+            let _ = c.cancel_turn("desktop-client");
+            let _ = c.cancel_turn("companion-pill");
+            if c.probe_pipe_exists() {
+                let _ = c.call_rpc("caelus.voice_stop", serde_json::json!({}));
+            }
+        });
+    }
+    let _ = app.emit("caelus://emergency-abort", ());
+}
+
+fn spawn_double_esc_monitor(app: AppHandle, enabled: Arc<std::sync::atomic::AtomicBool>) {
+    #[cfg(target_os = "windows")]
+    {
+        std::thread::Builder::new()
+            .name("caelus-double-esc-monitor".to_string())
+            .spawn(move || {
+                const VK_ESCAPE: i32 = 0x1B;
+                #[link(name = "user32")]
+                extern "system" {
+                    fn GetAsyncKeyState(v_key: i32) -> i16;
+                }
+                let mut was_down = false;
+                let mut last_press: Option<std::time::Instant> = None;
+                loop {
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                    let is_down = unsafe { (GetAsyncKeyState(VK_ESCAPE) as u16) & 0x8000 != 0 };
+                    if is_down && !was_down {
+                        if enabled.load(std::sync::atomic::Ordering::Relaxed) {
+                            let now = std::time::Instant::now();
+                            let is_double = last_press
+                                .map(|prev| {
+                                    let elapsed = now.duration_since(prev);
+                                    elapsed >= std::time::Duration::from_millis(40)
+                                        && elapsed <= std::time::Duration::from_millis(400)
+                                })
+                                .unwrap_or(false);
+                            if is_double {
+                                last_press = None;
+                                signal_hardware_abort_event();
+                                let overlay_vis = app
+                                    .get_webview_window("overlay")
+                                    .and_then(|ov| ov.is_visible().ok())
+                                    .unwrap_or(false);
+                                let has_active_work = overlay_vis
+                                    || app
+                                        .try_state::<AppState>()
+                                        .map(|st| {
+                                            let active_non_empty = st
+                                                .active_sessions
+                                                .lock()
+                                                .map(|s| !s.is_empty())
+                                                .unwrap_or(false);
+                                            let pending_non_empty = st
+                                                .pending_approvals
+                                                .lock()
+                                                .map(|p| !p.is_empty())
+                                                .unwrap_or(false);
+                                            active_non_empty || pending_non_empty
+                                        })
+                                        .unwrap_or(false);
+                                if has_active_work {
+                                    trigger_emergency_abort(&app);
+                                }
+                            } else {
+                                last_press = Some(now);
+                            }
+                        } else {
+                            last_press = None;
+                        }
+                    }
+                    was_down = is_down;
+                }
+            })
+            .ok();
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = app;
+        let _ = enabled;
+    }
+}
+
+fn load_double_esc_abort() -> bool {
+    let path = get_caelus_config_path();
+    if path.exists() {
+        if let Ok(content) = std::fs::read_to_string(&path) {
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&content) {
+                return val
+                    .get("desktop_control")
+                    .and_then(|d| d.get("double_esc_abort"))
+                    .and_then(|b| b.as_bool())
+                    .unwrap_or(true);
+            }
+        }
+    }
+    true
+}
+
+#[tauri::command]
+fn hide_overlay(app: AppHandle) -> Result<(), String> {
+    if let Some(ov) = app.get_webview_window("overlay") {
+        let _ = ov.hide();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn get_desktop_control(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    call_daemon_rpc(&state, "caelus.get_desktop_control", serde_json::json!({}), 10).await
+}
+
+#[tauri::command]
+async fn update_desktop_control(
+    state: State<'_, AppState>,
+    updates: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let res = call_daemon_rpc(&state, "caelus.update_desktop_control", updates.clone(), 10).await?;
+    if let Some(flag) = res.get("double_esc_abort").and_then(|v| v.as_bool()) {
+        state
+            .double_esc_abort
+            .store(flag, std::sync::atomic::Ordering::SeqCst);
+    }
+    Ok(res)
 }
 
 fn open_or_focus_main_dashboard(app: &AppHandle) -> Result<(), String> {
@@ -386,6 +531,8 @@ async fn send_prompt(
     session_id: Option<String>,
     ephemeral: Option<bool>,
     image_data_url: Option<String>,
+    chat_mode: Option<String>,
+    workspace_root: Option<String>,
 ) -> Result<String, String> {
     let client = Arc::clone(&state.client);
     let sid = session_id.unwrap_or_else(|| "desktop-client".to_string());
@@ -400,13 +547,15 @@ async fn send_prompt(
             sessions: sessions_arc,
             session_id: sid.clone(),
         };
-        client.dispatch_turn_with_events_full(
+        client.dispatch_turn_with_context(
             &prompt,
             companion_id.as_deref(),
             role_id.as_deref(),
             Some(&sid),
             is_ephemeral,
             image_data_url.as_deref(),
+            chat_mode.as_deref(),
+            workspace_root.as_deref(),
             move |ev_json| {
                 let ev_type = ev_json.get("event").and_then(|v| v.as_str()).unwrap_or("");
                 if ev_type == "token" {
@@ -436,9 +585,22 @@ async fn send_prompt(
 }
 
 #[tauri::command]
-async fn pick_folder(title: Option<String>) -> Result<Option<String>, String> {
+async fn pick_folder(app: AppHandle, title: Option<String>) -> Result<Option<String>, String> {
+    let owner_hwnd: Option<isize> = {
+        #[cfg(target_os = "windows")]
+        {
+            app.get_webview_window("main")
+                .and_then(|w| w.hwnd().ok())
+                .map(|h| h.0 as isize)
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = &app;
+            None
+        }
+    };
     tauri::async_runtime::spawn_blocking(move || {
-        Ok(caelus_win32::pick_folder_dialog(title.as_deref()))
+        Ok(caelus_win32::pick_folder_dialog_with_owner(title.as_deref(), owner_hwnd))
     })
     .await
     .map_err(|e| format!("pick_folder join error: {e}"))?
@@ -542,6 +704,34 @@ async fn set_active_role(
         "caelus.set_role",
         serde_json::json!({ "role_id": role_id, "session_id": session_id }),
         10,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn reset_session_tools(
+    state: State<'_, AppState>,
+    session_id: Option<String>,
+) -> Result<serde_json::Value, String> {
+    call_daemon_rpc(
+        &state,
+        "caelus.reset_session_tools",
+        serde_json::json!({ "session_id": session_id.unwrap_or_else(|| "default".to_string()) }),
+        10,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn clear_session(
+    state: State<'_, AppState>,
+    session_id: Option<String>,
+) -> Result<serde_json::Value, String> {
+    call_daemon_rpc(
+        &state,
+        "caelus.clear_session",
+        serde_json::json!({ "session_id": session_id.unwrap_or_else(|| "default".to_string()) }),
+        15,
     )
     .await
 }
@@ -1137,6 +1327,24 @@ async fn read_obsidian_note(vault_path: String, rel_path: String) -> Result<serd
 }
 
 #[tauri::command]
+async fn set_workspace_root(
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<serde_json::Value, String> {
+    let clean = path.trim().to_string();
+    if clean.is_empty() {
+        return Err("Workspace folder path cannot be empty".to_string());
+    }
+    call_daemon_rpc(
+        &state,
+        "caelus.set_workspace_root",
+        serde_json::json!({ "workspace_root": clean }),
+        10,
+    )
+    .await
+}
+
+#[tauri::command]
 async fn list_workspace_files(
     state: State<'_, AppState>,
     max_results: Option<u32>,
@@ -1365,7 +1573,6 @@ async fn start_ollama(url: Option<String>) -> Result<serde_json::Value, String> 
             if let Ok(pf) = std::env::var("ProgramFiles") {
                 candidates.push(format!(r"{}\Ollama\ollama.exe", pf));
             }
-            candidates.push(r"D:\Ollama\ollama.exe".to_string());
             candidates.push("ollama.exe".to_string());
             candidates.push("ollama".to_string());
 
@@ -1647,7 +1854,6 @@ async fn submit_security_approval(
     })
     .await
     .map_err(|e| format!("Approval task join error: {e}"))?;
-    send_res?;
 
     if let Ok(mut pending) = state.pending_approvals.lock() {
         pending.retain(|item| {
@@ -1655,6 +1861,7 @@ async fn submit_security_approval(
                 && item.get("id").and_then(|v| v.as_str()) != Some(id.as_str())
         });
     }
+    send_res?;
     if let Some(ov) = app.get_webview_window("overlay") {
         let _ = ov.hide();
     }
@@ -1785,7 +1992,7 @@ fn find_valid_daemon_candidates() -> Vec<(std::path::PathBuf, Vec<String>)> {
             if sidecar_dir.is_file() {
                 candidates.push((sidecar_dir, vec![]));
             }
-            let venv_walk = dir.ancestors().take(5).find_map(|p| {
+            let venv_walk = dir.ancestors().take(7).find_map(|p| {
                 let v = p.join(".venv").join("Scripts").join("python.exe");
                 if v.is_file() { Some(v) } else { None }
             });
@@ -1931,31 +2138,24 @@ fn spawn_daemon_if_absent(client: &Arc<CaelusIpcClient>, boot_state: &Arc<std::s
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 #[tauri::command]
 async fn list_task_plans(state: State<'_, AppState>, limit: Option<u32>) -> Result<serde_json::Value, String> {
-    let client = Arc::clone(&state.client);
-    let lim = limit.unwrap_or(50);
-    tauri::async_runtime::spawn_blocking(move || {
-        client.call_rpc_with_timeout(
-            "caelus.list_plans",
-            serde_json::json!({ "limit": lim }),
-            std::time::Duration::from_secs(10),
-        )
-    })
+    call_daemon_rpc(
+        &state,
+        "caelus.list_plans",
+        serde_json::json!({ "limit": limit.unwrap_or(50) }),
+        10,
+    )
     .await
-    .map_err(|e| format!("list_task_plans join error: {e}"))?
 }
 
 #[tauri::command]
 async fn create_task_plan(state: State<'_, AppState>, objective: String) -> Result<serde_json::Value, String> {
-    let client = Arc::clone(&state.client);
-    tauri::async_runtime::spawn_blocking(move || {
-        client.call_rpc_with_timeout(
-            "caelus.plan_task",
-            serde_json::json!({ "objective": objective }),
-            std::time::Duration::from_secs(120),
-        )
-    })
+    call_daemon_rpc(
+        &state,
+        "caelus.plan_task",
+        serde_json::json!({ "objective": objective }),
+        120,
+    )
     .await
-    .map_err(|e| format!("create_task_plan join error: {e}"))?
 }
 
 #[tauri::command]
@@ -1964,46 +2164,36 @@ async fn execute_task_plan(
     plan_id: String,
     session_id: Option<String>,
 ) -> Result<serde_json::Value, String> {
-    let client = Arc::clone(&state.client);
     let sid = session_id.unwrap_or_else(|| format!("task:{}", plan_id));
-    tauri::async_runtime::spawn_blocking(move || {
-        client.call_rpc_with_timeout(
-            "caelus.execute_plan",
-            serde_json::json!({ "plan_id": plan_id, "session_id": sid, "approve": true }),
-            std::time::Duration::from_secs(300),
-        )
-    })
+    call_daemon_rpc(
+        &state,
+        "caelus.execute_plan",
+        serde_json::json!({ "plan_id": plan_id, "session_id": sid, "approve": true }),
+        300,
+    )
     .await
-    .map_err(|e| format!("execute_task_plan join error: {e}"))?
 }
 
 #[tauri::command]
 async fn cancel_task_plan(state: State<'_, AppState>, plan_id: String) -> Result<serde_json::Value, String> {
-    let client = Arc::clone(&state.client);
-    tauri::async_runtime::spawn_blocking(move || {
-        client.call_rpc_with_timeout(
-            "caelus.cancel_plan",
-            serde_json::json!({ "plan_id": plan_id }),
-            std::time::Duration::from_secs(15),
-        )
-    })
+    call_daemon_rpc(
+        &state,
+        "caelus.cancel_plan",
+        serde_json::json!({ "plan_id": plan_id }),
+        15,
+    )
     .await
-    .map_err(|e| format!("cancel_task_plan join error: {e}"))?
 }
 
 #[tauri::command]
 async fn get_security_telemetry(state: State<'_, AppState>, limit: Option<u32>) -> Result<serde_json::Value, String> {
-    let client = Arc::clone(&state.client);
-    let lim = limit.unwrap_or(30);
-    tauri::async_runtime::spawn_blocking(move || {
-        client.call_rpc_with_timeout(
-            "caelus.get_security_telemetry",
-            serde_json::json!({ "limit": lim }),
-            std::time::Duration::from_secs(10),
-        )
-    })
+    call_daemon_rpc(
+        &state,
+        "caelus.get_security_telemetry",
+        serde_json::json!({ "limit": limit.unwrap_or(30) }),
+        10,
+    )
     .await
-    .map_err(|e| format!("get_security_telemetry join error: {e}"))?
 }
 
 #[tauri::command]
@@ -2013,60 +2203,40 @@ async fn query_memory(
     category: Option<String>,
     limit: Option<u32>,
 ) -> Result<serde_json::Value, String> {
-    let client = Arc::clone(&state.client);
-    let q = query.unwrap_or_default();
-    let lim = limit.unwrap_or(20);
-    tauri::async_runtime::spawn_blocking(move || {
-        client.call_rpc_with_timeout(
-            "caelus.query_memory",
-            serde_json::json!({ "query": q, "category": category, "limit": lim }),
-            std::time::Duration::from_secs(15),
-        )
-    })
+    call_daemon_rpc(
+        &state,
+        "caelus.query_memory",
+        serde_json::json!({ "query": query.unwrap_or_default(), "category": category, "limit": limit.unwrap_or(20) }),
+        15,
+    )
     .await
-    .map_err(|e| format!("query_memory join error: {e}"))?
 }
 
 #[tauri::command]
 async fn delete_memory(state: State<'_, AppState>, record_id: String) -> Result<serde_json::Value, String> {
-    let client = Arc::clone(&state.client);
-    tauri::async_runtime::spawn_blocking(move || {
-        client.call_rpc_with_timeout(
-            "caelus.delete_memory",
-            serde_json::json!({ "record_id": record_id }),
-            std::time::Duration::from_secs(15),
-        )
-    })
+    call_daemon_rpc(
+        &state,
+        "caelus.delete_memory",
+        serde_json::json!({ "record_id": record_id }),
+        15,
+    )
     .await
-    .map_err(|e| format!("delete_memory join error: {e}"))?
 }
 
 #[tauri::command]
 async fn export_diagnostics(state: State<'_, AppState>, output_path: Option<String>) -> Result<serde_json::Value, String> {
-    let client = Arc::clone(&state.client);
-    tauri::async_runtime::spawn_blocking(move || {
-        client.call_rpc_with_timeout(
-            "caelus.export_diagnostics",
-            serde_json::json!({ "output_path": output_path }),
-            std::time::Duration::from_secs(30),
-        )
-    })
+    call_daemon_rpc(
+        &state,
+        "caelus.export_diagnostics",
+        serde_json::json!({ "output_path": output_path }),
+        30,
+    )
     .await
-    .map_err(|e| format!("export_diagnostics join error: {e}"))?
 }
 
 #[tauri::command]
 async fn export_memories(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
-    let client = Arc::clone(&state.client);
-    tauri::async_runtime::spawn_blocking(move || {
-        client.call_rpc_with_timeout(
-            "caelus.export_memories",
-            serde_json::json!({}),
-            std::time::Duration::from_secs(30),
-        )
-    })
-    .await
-    .map_err(|e| format!("export_memories join error: {e}"))?
+    call_daemon_rpc(&state, "caelus.export_memories", serde_json::json!({}), 30).await
 }
 
 pub fn run() {
@@ -2077,7 +2247,16 @@ pub fn run() {
         pid: None,
         interpreter: None,
     }));
-    spawn_daemon_if_absent(&client, &daemon_boot);
+    {
+        let boot_client = Arc::clone(&client);
+        let boot_state = Arc::clone(&daemon_boot);
+        std::thread::Builder::new()
+            .name("caelus-daemon-bootstrap".to_string())
+            .spawn(move || {
+                spawn_daemon_if_absent(&boot_client, &boot_state);
+            })
+            .ok();
+    }
     let initial_hotkeys = load_saved_hotkeys();
     let app_state = AppState {
         client,
@@ -2086,6 +2265,7 @@ pub fn run() {
         daemon_boot,
         active_sessions: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
         ptt_held: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        double_esc_abort: Arc::new(std::sync::atomic::AtomicBool::new(load_double_esc_abort())),
     };
 
     tauri::Builder::default()
@@ -2116,32 +2296,7 @@ pub fn run() {
                             .and_then(|st| st.hotkeys.lock().ok().and_then(|g| g.cycle_hotkey.parse::<Shortcut>().ok()));
 
                         if Some(*shortcut) == abort_sc {
-                            signal_hardware_abort_event();
-                            if let Some(ov) = app.get_webview_window("overlay") {
-                                let _ = ov.hide();
-                            }
-                            if let Some(st) = app.try_state::<AppState>() {
-                                if let Ok(mut pending) = st.pending_approvals.lock() {
-                                    pending.clear();
-                                }
-                                let active_sids: Vec<String> = st
-                                    .active_sessions
-                                    .lock()
-                                    .map(|s| s.iter().cloned().collect())
-                                    .unwrap_or_default();
-                                let c = Arc::clone(&st.client);
-                                std::thread::spawn(move || {
-                                    for sid in active_sids {
-                                        let _ = c.cancel_turn(&sid);
-                                    }
-                                    let _ = c.cancel_turn("desktop-client");
-                                    let _ = c.cancel_turn("companion-pill");
-                                    if c.probe_pipe_exists() {
-                                        let _ = c.call_rpc("caelus.voice_stop", serde_json::json!({}));
-                                    }
-                                });
-                            }
-                            let _ = app.emit("caelus://emergency-abort", ());
+                            trigger_emergency_abort(app);
                         } else if Some(*shortcut) == ptt_sc {
                             // Debounce against OS auto-repeat while key is held down
                             let rising_edge = app
@@ -2274,6 +2429,10 @@ pub fn run() {
                 let _ = companion.center();
             }
 
+            if let Some(st) = app.try_state::<AppState>() {
+                spawn_double_esc_monitor(app.handle().clone(), Arc::clone(&st.double_esc_abort));
+            }
+
             // Forward unsolicited daemon push frames (ApprovalRequest, EventPush) to frontend
             let app_handle_push = app.handle().clone();
             if let Some(st) = app.try_state::<AppState>() {
@@ -2361,6 +2520,61 @@ pub fn run() {
                                         "PROACTIVE_NOTIFICATION" | "proactive_notification" => {
                                             let _ = app_handle_push.emit("caelus://proactive-notification", data.clone());
                                         }
+                                        "overlay_guide" => {
+                                            let app_ui = app_handle_push.clone();
+                                            let guide_val = data.clone();
+                                            let _ = app_handle_push.run_on_main_thread(move || {
+                                                let x = guide_val.get("x").and_then(|v| v.as_i64());
+                                                let y = guide_val.get("y").and_then(|v| v.as_i64());
+                                                let end_x = guide_val.get("end_x").and_then(|v| v.as_i64());
+                                                let end_y = guide_val.get("end_y").and_then(|v| v.as_i64());
+                                                let mut local_x = x;
+                                                let mut local_y = y;
+                                                let mut local_end_x = end_x;
+                                                let mut local_end_y = end_y;
+
+                                                if let Some(ov) = app_ui.get_webview_window("overlay") {
+                                                    if let (Some(px), Some(py)) = (x, y) {
+                                                        if let Ok(monitors) = ov.available_monitors() {
+                                                            for m in monitors {
+                                                                let mp = m.position();
+                                                                let ms = m.size();
+                                                                if px >= mp.x as i64
+                                                                    && px < (mp.x as i64 + ms.width as i64)
+                                                                    && py >= mp.y as i64
+                                                                    && py < (mp.y as i64 + ms.height as i64)
+                                                                {
+                                                                    let _ = ov.set_position(tauri::Position::Physical(*mp));
+                                                                    let _ = ov.set_size(tauri::Size::Physical(*ms));
+                                                                    local_x = Some(px - mp.x as i64);
+                                                                    local_y = Some(py - mp.y as i64);
+                                                                    if let (Some(ex), Some(ey)) = (end_x, end_y) {
+                                                                        local_end_x = Some(ex - mp.x as i64);
+                                                                        local_end_y = Some(ey - mp.y as i64);
+                                                                    }
+                                                                    break;
+                                                                }
+                                                            }
+                                                        }
+                                                    } else if let Ok(Some(m)) = ov.primary_monitor() {
+                                                        let _ = ov.set_position(tauri::Position::Physical(*m.position()));
+                                                        let _ = ov.set_size(tauri::Size::Physical(*m.size()));
+                                                    }
+                                                    let _ = ov.show();
+                                                }
+
+                                                let payload = serde_json::json!({
+                                                    "mode": guide_val.get("mode").and_then(|v| v.as_str()).unwrap_or("guide"),
+                                                    "tool": guide_val.get("tool").and_then(|v| v.as_str()).unwrap_or(""),
+                                                    "label": guide_val.get("label").and_then(|v| v.as_str()).unwrap_or(""),
+                                                    "x": local_x,
+                                                    "y": local_y,
+                                                    "end_x": local_end_x,
+                                                    "end_y": local_end_y,
+                                                });
+                                                let _ = app_ui.emit("caelus://overlay-guide", payload);
+                                            });
+                                        }
                                         _ => {}
                                     }
                                 }
@@ -2426,6 +2640,7 @@ pub fn run() {
             get_pending_approvals,
             submit_security_approval,
             cancel_turn,
+            set_workspace_root,
             list_workspace_files,
             list_backups,
             backup_create,
@@ -2448,6 +2663,8 @@ pub fn run() {
             list_specialist_roles,
             get_active_role,
             set_active_role,
+            reset_session_tools,
+            clear_session,
             list_subagent_runs,
             delegate_subtasks,
             get_usage_summary,
@@ -2497,6 +2714,9 @@ pub fn run() {
             get_voice_settings,
             update_voice_settings,
             speak_test,
+            hide_overlay,
+            get_desktop_control,
+            update_desktop_control,
             exit_application
         ])
         .run(tauri::generate_context!())

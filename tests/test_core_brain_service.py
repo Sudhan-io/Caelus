@@ -181,7 +181,7 @@ async def test_session_system_snapshot_freezes_envelope_until_reload(tmp_path) -
     svc = _make_minimal_service(tmp_path)
 
     # Turn 1 builds and caches snapshot with ENVELOPE_V1
-    async for _ in svc.dispatch_turn("hello there", session_id="s1"):
+    async for _ in svc.dispatch_turn("first message", session_id="s1"):
         pass
     h1 = svc._session_histories["s1"][0].content
     assert "ENVELOPE_V1" in h1
