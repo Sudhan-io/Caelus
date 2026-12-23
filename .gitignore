@@ -62,3 +62,5 @@ $RECYCLE.BIN/
 # Benchmark / eval outputs
 eval_runs/
 
+
+docs/
