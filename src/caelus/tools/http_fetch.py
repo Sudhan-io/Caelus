@@ -182,6 +182,7 @@ async def http_fetch(
     try:
         initial_host, initial_port = validate_http_url(current_url, allowed_domains=allowed_domains)
         initial_scheme = urlparse(current_url).scheme.lower()
+        seen_https = initial_scheme == "https"
         async with httpx.AsyncClient(
             transport=transport,
             trust_env=False,
@@ -191,8 +192,10 @@ async def http_fetch(
             for _hop in range(max_redirects + 1):
                 hop_host, hop_port = validate_http_url(current_url, allowed_domains=allowed_domains)
                 hop_scheme = urlparse(current_url).scheme.lower()
-                if initial_scheme == "https" and hop_scheme == "http":
+                if seen_https and hop_scheme == "http":
                     raise PermissionDeniedError("HTTPS-to-HTTP downgrade redirect is prohibited.")
+                if hop_scheme == "https":
+                    seen_https = True
                 if not allow_cross_host_redirects and (hop_host != initial_host or hop_port != initial_port):
                     raise PermissionDeniedError(
                         f"Cross-host redirect from '{initial_host}:{initial_port}' to '{hop_host}:{hop_port}' is blocked by per-host approval policy."
@@ -203,6 +206,7 @@ async def http_fetch(
                     headers={
                         "Accept": "text/plain,text/html,application/json",
                         "Accept-Encoding": "identity",
+                        "User-Agent": "CAELUS/1.0 (+https://github.com/sudhan-io/CAELUS)",
                     },
                     cookies={},
                 ) as resp:
@@ -216,6 +220,22 @@ async def http_fetch(
                         raise CaelusError(
                             f"http_fetch returned HTTP {resp.status_code} for {scrub_secrets_from_string(current_url)}"
                         )
+                    ctype = (resp.headers.get("content-type") or "").split(";")[0].strip().lower()
+                    if ctype and not (
+                        ctype.startswith("text/")
+                        or ctype in {
+                            "application/json",
+                            "application/xml",
+                            "application/xhtml+xml",
+                            "application/rss+xml",
+                            "application/atom+xml",
+                            "application/javascript",
+                            "application/x-javascript",
+                        }
+                        or ctype.endswith("+json")
+                        or ctype.endswith("+xml")
+                    ):
+                        raise CaelusError(f"http_fetch blocked unsupported binary Content-Type '{ctype}'.")
 
                     chunks: List[bytes] = []
                     total = 0

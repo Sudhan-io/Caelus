@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import base64
 import io
+import threading
+import time
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -35,6 +37,8 @@ def verify_visual_change(
     threshold: float = 0.005,
 ) -> Dict[str, Any]:
     """Compares two transient PNG frames and reports whether the visual state changed."""
+    if not before_png or not after_png:
+        raise ValueError("Both before_png and after_png must be non-empty PNG byte buffers.")
     from PIL import Image, ImageChops
 
     img_a = Image.open(io.BytesIO(before_png)).convert("RGB")
@@ -58,17 +62,31 @@ def verify_visual_change(
 class SomGroundingEngine:
     """Draws numbered Set-of-Mark overlays onto screenshots and caches ephemeral mark coordinates."""
 
-    def __init__(self) -> None:
+    def __init__(self, mark_ttl_sec: float = 60.0) -> None:
+        self._mark_ttl_sec = max(1.0, float(mark_ttl_sec))
+        self._marks_created_at: float = 0.0
+        self._lock = threading.Lock()
         self._latest_marks: Dict[int, Dict[str, Any]] = {}
 
     def clear_marks(self) -> None:
-        self._latest_marks.clear()
+        with self._lock:
+            self._latest_marks.clear()
+            self._marks_created_at = 0.0
 
     def resolve_mark(self, mark_id: int) -> Dict[str, Any]:
         mid = int(mark_id)
-        if mid not in self._latest_marks:
-            raise ValueError(f"Unknown or expired SoM mark_id={mid}. Run screen_som_annotate first.")
-        return dict(self._latest_marks[mid])
+        with self._lock:
+            if (
+                self._latest_marks
+                and self._marks_created_at > 0
+                and (time.monotonic() - self._marks_created_at) > self._mark_ttl_sec
+            ):
+                self._latest_marks.clear()
+                self._marks_created_at = 0.0
+                raise ValueError(f"Expired SoM mark_id={mid}. Run screen_som_annotate first.")
+            if mid not in self._latest_marks:
+                raise ValueError(f"Unknown or expired SoM mark_id={mid}. Run screen_som_annotate first.")
+            return dict(self._latest_marks[mid])
 
     def annotate(
         self,
@@ -89,6 +107,8 @@ class SomGroundingEngine:
 
         candidates: List[Tuple[int, int, int, int, str, str]] = []
         for el in uia_elements or []:
+            if bool(el.get("is_password")):
+                continue
             rect = el.get("rect") or el.get("bbox")
             if isinstance(rect, (list, tuple)) and len(rect) == 4:
                 l, t, r, b = [int(v) for v in rect]
@@ -146,7 +166,9 @@ class SomGroundingEngine:
             }
             mark_num += 1
 
-        self._latest_marks = dict(marks)
+        with self._lock:
+            self._latest_marks = dict(marks)
+            self._marks_created_at = time.monotonic()
         out_buf = io.BytesIO()
         img.convert("RGB").save(out_buf, format="PNG")
         b64 = base64.b64encode(out_buf.getvalue()).decode("ascii")

@@ -86,6 +86,10 @@ class BrowserSessionManager:
             validate_public_ip(info[4][0])
         return url.strip()
 
+    async def _validate_navigation_url_async(self, url: str) -> str:
+        """Runs SSRF DNS validation off the asyncio event loop."""
+        return await asyncio.to_thread(self.validate_navigation_url, url)
+
     async def _ensure_context(self) -> Any:
         if self._context is not None:
             self._last_used_at = time.monotonic()
@@ -94,27 +98,42 @@ class BrowserSessionManager:
         from playwright.async_api import async_playwright
 
         self.profile_dir.mkdir(parents=True, exist_ok=True)
-        self._playwright = await async_playwright().start()
-        self._context = await self._playwright.chromium.launch_persistent_context(
-            user_data_dir=str(self.profile_dir),
-            headless=self.headless,
-            accept_downloads=False,
-        )
-        if not self._allow_local_test:
-            async def _ssrf_route(route: Any) -> None:
-                req_url = route.request.url
-                if req_url.startswith(("http://", "https://")):
-                    try:
-                        self.validate_navigation_url(req_url)
-                    except PermissionDeniedError:
+        try:
+            self._playwright = await async_playwright().start()
+            self._context = await self._playwright.chromium.launch_persistent_context(
+                user_data_dir=str(self.profile_dir),
+                headless=self.headless,
+                accept_downloads=False,
+            )
+            if not self._allow_local_test:
+                async def _ssrf_route(route: Any) -> None:
+                    req_url = route.request.url
+                    if req_url.startswith(("http://", "https://")):
+                        try:
+                            await self._validate_navigation_url_async(req_url)
+                        except PermissionDeniedError:
+                            await route.abort("blockedbyclient")
+                            return
+                    elif not req_url.startswith(("about:", "data:", "blob:")):
                         await route.abort("blockedbyclient")
                         return
-                elif not req_url.startswith(("about:", "data:", "blob:")):
-                    await route.abort("blockedbyclient")
-                    return
-                await route.continue_()
+                    await route.continue_()
 
-            await self._context.route("**/*", _ssrf_route)
+                await self._context.route("**/*", _ssrf_route)
+        except Exception:
+            if self._context is not None:
+                try:
+                    await self._context.close()
+                except Exception:
+                    pass
+                self._context = None
+            if self._playwright is not None:
+                try:
+                    await self._playwright.stop()
+                except Exception:
+                    pass
+                self._playwright = None
+            raise
 
         self._last_used_at = time.monotonic()
         return self._context
@@ -179,13 +198,13 @@ class BrowserSessionManager:
 
     async def navigate(self, url: str, tab_id: str = "tab-1", timeout_ms: int = 20000) -> str:
         """Navigates tab_id to url after SSRF validation and returns wrapped page summary."""
-        safe_url = self.validate_navigation_url(url)
+        safe_url = await self._validate_navigation_url_async(url)
         async with self._lock:
             page = await self._get_or_open_page(tab_id)
             await page.goto(safe_url, wait_until="domcontentloaded", timeout=max(1000, int(timeout_ms)))
             final_url = page.url
             if final_url.startswith(("http://", "https://")):
-                self.validate_navigation_url(final_url)
+                await self._validate_navigation_url_async(final_url)
             title = await page.title()
             text = await page.evaluate("() => (document.body && document.body.innerText) ? document.body.innerText : ''")
             self._last_used_at = time.monotonic()
@@ -208,19 +227,44 @@ class BrowserSessionManager:
             url = page.url
             elements = await page.evaluate(
                 """(limit) => {
-                    const els = Array.from(document.querySelectorAll('a, button, input, textarea, select, [role]'));
-                    return els.slice(0, limit).map((el, idx) => {
+                    const esc = (s) => (window.CSS && CSS.escape)
+                        ? CSS.escape(String(s))
+                        : String(s).replace(/([^a-zA-Z0-9_-])/g, '\\\\$1');
+                    const nthOfType = (el) => {
+                        let idx = 1;
+                        let sib = el.previousElementSibling;
+                        while (sib) {
+                            if (sib.tagName === el.tagName) idx++;
+                            sib = sib.previousElementSibling;
+                        }
+                        return idx;
+                    };
+                    const els = Array.from(document.querySelectorAll('a, button, input, textarea, select, [role]'))
+                        .filter((el) => {
+                            const r = el.getBoundingClientRect();
+                            return r.width > 0 && r.height > 0;
+                        });
+                    return els.slice(0, limit).map((el) => {
                         const tag = el.tagName.toLowerCase();
                         const type = (el.getAttribute('type') || '').toLowerCase();
                         const isPwd = tag === 'input' && type === 'password';
-                        const id = el.id ? '#' + el.id : '';
-                        const nameAttr = el.getAttribute('name') ? `[name="${el.getAttribute('name')}"]` : '';
-                        const selector = id || (tag + nameAttr) || `${tag}:nth-of-type(${idx + 1})`;
+                        const nameVal = el.getAttribute('name');
+                        const aria = el.getAttribute('aria-label');
+                        let selector = '';
+                        if (el.id) {
+                            selector = '#' + esc(el.id);
+                        } else if (nameVal) {
+                            selector = `${tag}[name="${String(nameVal).replace(/"/g, '\\\\"')}"]`;
+                        } else if (aria) {
+                            selector = `${tag}[aria-label="${String(aria).replace(/"/g, '\\\\"')}"]`;
+                        } else {
+                            selector = `${tag}:nth-of-type(${nthOfType(el)})`;
+                        }
                         return {
                             tag,
                             role: el.getAttribute('role') || tag,
                             selector,
-                            text: (el.innerText || el.getAttribute('aria-label') || '').trim().slice(0, 80),
+                            text: (el.innerText || aria || '').trim().slice(0, 80),
                             type,
                             value: isPwd ? '[MASKED]' : (el.value !== undefined ? String(el.value).slice(0, 120) : ''),
                         };
@@ -250,7 +294,7 @@ class BrowserSessionManager:
                 pass
             final_url = page.url
             if final_url.startswith(("http://", "https://")):
-                self.validate_navigation_url(final_url)
+                await self._validate_navigation_url_async(final_url)
             title = await page.title()
             body_text = await page.evaluate("() => (document.body && document.body.innerText) ? document.body.innerText : ''")
             self._last_used_at = time.monotonic()
@@ -285,9 +329,20 @@ class BrowserSessionManager:
             if input_type == "password":
                 raise PermissionDeniedError("Blocked: browser_type refuses to type into password fields.")
 
-            await loc.fill(text, timeout=max(1000, int(timeout_ms)))
-            readback = await loc.input_value(timeout=3000)
-            verified = readback == text
+            is_contenteditable = await loc.evaluate("el => Boolean(el.isContentEditable)")
+            eff_timeout = max(1000, int(timeout_ms))
+            if is_contenteditable:
+                await loc.click(timeout=eff_timeout)
+                try:
+                    await loc.fill(text, timeout=eff_timeout)
+                except Exception:
+                    await page.keyboard.type(text)
+                readback = await loc.inner_text(timeout=3000)
+                verified = text.strip() in (readback or "")
+            else:
+                await loc.fill(text, timeout=eff_timeout)
+                readback = await loc.input_value(timeout=3000)
+                verified = readback == text
             if not verified:
                 raise RuntimeError(f"Browser input verification failed: expected '{text[:40]}', got '{readback[:40]}'.")
 
@@ -299,6 +354,8 @@ class BrowserSessionManager:
                     pass
 
             final_url = page.url
+            if submit and final_url.startswith(("http://", "https://")):
+                await self._validate_navigation_url_async(final_url)
             title = await page.title()
             body_text = await page.evaluate("() => (document.body && document.body.innerText) ? document.body.innerText : ''")
             self._last_used_at = time.monotonic()
