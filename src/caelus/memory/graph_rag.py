@@ -20,6 +20,17 @@ from caelus.types import MemoryRecord
 
 logger = logging.getLogger(__name__)
 
+_KG_SEED_STOPWORDS = frozenset({
+    "what", "when", "where", "which", "who", "whom", "whose", "why", "how",
+    "the", "and", "for", "with", "from", "that", "this", "these", "those",
+    "are", "was", "were", "been", "being", "have", "has", "had", "does", "did",
+    "can", "could", "would", "should", "about", "into", "between", "through",
+    "during", "before", "after", "above", "below", "notes", "note", "vault",
+    "memory", "memories", "tell", "show", "find", "search", "explain",
+    "summarize", "connect", "connected", "relationship", "related",
+    "your", "our", "their", "there", "here",
+})
+
 _CONVERSATIONAL_PREFIX_RE = re.compile(
     r"^(?:can\s+you\s+|could\s+you\s+|please\s+|tell\s+me\s+(?:about\s+)?|"
     r"what\s+do\s+(?:my\s+notes|you)\s+say\s+about\s+|remind\s+me\s+(?:about\s+)?|"
@@ -157,14 +168,16 @@ class GraphRAGEngine:
         # Check existing KG nodes for punctuation/hyphen/plural canonical equivalents
         if hasattr(self.store, "search_kg_nodes"):
             compact = re.sub(r"[^a-z0-9]+", "", norm)
-            candidates = await self.store.search_kg_nodes(norm.split()[0], limit=15)
-            for cand in candidates:
-                cid = str(cand.get("id") or "")
-                c_compact = re.sub(r"[^a-z0-9]+", "", cid)
-                if cid == norm or (compact and c_compact == compact):
-                    if register_if_matched and cid != norm and hasattr(self.store, "register_kg_alias"):
-                        await self.store.register_kg_alias(norm, cid, confidence=0.95)
-                    return cid
+            non_stop = [t for t in norm.split() if t not in _KG_SEED_STOPWORDS]
+            if non_stop:
+                candidates = await self.store.search_kg_nodes(non_stop[0], limit=15)
+                for cand in candidates:
+                    cid = str(cand.get("id") or "")
+                    c_compact = re.sub(r"[^a-z0-9]+", "", cid)
+                    if cid == norm or (compact and c_compact == compact):
+                        if register_if_matched and cid != norm and hasattr(self.store, "register_kg_alias"):
+                            await self.store.register_kg_alias(norm, cid, confidence=0.95)
+                        return cid
         return norm
 
     async def index_text_entities(
@@ -225,7 +238,20 @@ class GraphRAGEngine:
                     seed_node_ids.append(canonical_node_id(nb))
 
         if self.store is not None and hasattr(self.store, "search_kg_nodes"):
-            for tok in re.findall(r"[A-Za-z0-9_-]{3,}", rewritten or query)[:5]:
+            full_q = (rewritten or query).strip()
+            if full_q:
+                full_resolved = await self.resolve_entity(full_q)
+                for match in await self.store.search_kg_nodes(full_resolved, limit=3):
+                    mid = match.get("id")
+                    if isinstance(mid, str) and mid:
+                        seed_node_ids.append(mid)
+            tokens = [
+                tok for tok in re.findall(r"[A-Za-z0-9_-]{3,}", full_q)
+                if tok.lower() not in _KG_SEED_STOPWORDS
+            ]
+            if not tokens:
+                tokens = re.findall(r"[A-Za-z0-9_-]{3,}", full_q)
+            for tok in tokens[:5]:
                 resolved = await self.resolve_entity(tok)
                 for match in await self.store.search_kg_nodes(resolved, limit=3):
                     mid = match.get("id")
@@ -251,7 +277,10 @@ class GraphRAGEngine:
                     if nid and nid not in nodes_map:
                         nodes_map[nid] = node
                 for edge in sub.get("edges", []):
-                    ek = (str(edge.get("source")), str(edge.get("target")), str(edge.get("relation")))
+                    src_e = str(edge.get("source") or edge.get("source_id") or "")
+                    tgt_e = str(edge.get("target") or edge.get("target_id") or "")
+                    rel_e = str(edge.get("relation") or "relates_to")
+                    ek = (src_e, tgt_e, rel_e)
                     if ek not in seen_edge_keys:
                         seen_edge_keys.add(ek)
                         edges_list.append(edge)
@@ -298,10 +327,13 @@ class GraphRAGEngine:
         if edges:
             lines.append("### Knowledge Graph Relations:")
             for e in edges[:20]:
+                src_e = str(e.get("source") or e.get("source_id") or "")
+                tgt_e = str(e.get("target") or e.get("target_id") or "")
+                rel_e = str(e.get("relation") or "relates_to")
                 prov = f" [provenance: {sanitize_memory_content(str(e['provenance_id']))}]" if e.get("provenance_id") else ""
                 lines.append(
-                    f"- ({sanitize_memory_content(str(e['source']))}) -[{sanitize_memory_content(str(e['relation']))}]-> "
-                    f"({sanitize_memory_content(str(e['target']))}){prov}"
+                    f"- ({sanitize_memory_content(src_e)}) -[{sanitize_memory_content(rel_e)}]-> "
+                    f"({sanitize_memory_content(tgt_e)}){prov}"
                 )
         lines.append(UNTRUSTED_CONTEXT_CLOSE)
         return "\n".join(lines)

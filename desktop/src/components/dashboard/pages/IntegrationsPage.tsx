@@ -46,6 +46,16 @@ interface IntegrationsPageProps {
   initialTab?: "proactive" | "mcp";
 }
 
+function parseCommandArgs(raw: string): string[] {
+  const out: string[] = [];
+  const re = /"([^"]*)"|'([^']*)'|(\S+)/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(raw)) !== null) {
+    out.push(m[1] ?? m[2] ?? m[3] ?? "");
+  }
+  return out.filter((s) => s.length > 0);
+}
+
 const AUTONOMY_LABELS: Record<number, { short: string; desc: string }> = {
   1: { short: "Observe Silently", desc: "Log events without interrupting you" },
   2: { short: "Notify Me", desc: "Show a helpful suggestion notification" },
@@ -76,6 +86,7 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
   const [mcpName, setMcpName] = useState("");
   const [mcpCommand, setMcpCommand] = useState("");
   const [mcpArgs, setMcpArgs] = useState("");
+  const [busy, setBusy] = useState(false);
   const [statusMsg, setStatusMsg] = useState("");
   const [errorMsg, setErrorMsg] = useState("");
 
@@ -108,7 +119,8 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
     const finalName = (preset?.name ?? ruleName).trim();
     const finalTrigger = preset?.triggerType ?? triggerType;
     const finalLevel = preset?.level ?? autonomyLevel;
-    if (!isTauri || !daemonConnected || !finalName) return;
+    if (!isTauri || !daemonConnected || !finalName || busy) return;
+    setBusy(true);
     setErrorMsg("");
     try {
       const { invoke } = await import("@tauri-apps/api/core");
@@ -138,30 +150,45 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
       await refreshAll();
     } catch (e) {
       setErrorMsg(`Could not add rule: ${String(e)}`);
+    } finally {
+      setBusy(false);
     }
   };
 
   const handleToggleRule = async (rule: ProactiveRule) => {
-    if (!isTauri) return;
+    if (!isTauri || busy) return;
+    setBusy(true);
+    setErrorMsg("");
     try {
       const { invoke } = await import("@tauri-apps/api/core");
       await invoke("toggle_proactive_rule", { ruleId: rule.id, enabled: !rule.enabled });
       await refreshAll();
-    } catch {}
+    } catch (e) {
+      setErrorMsg(`Could not update rule: ${String(e)}`);
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleDeleteRule = async (ruleId: string) => {
-    if (!isTauri) return;
+    if (!isTauri || busy) return;
+    setBusy(true);
+    setErrorMsg("");
     try {
       const { invoke } = await import("@tauri-apps/api/core");
       await invoke("delete_proactive_rule", { ruleId });
       setStatusMsg("Removed automation rule.");
       await refreshAll();
-    } catch {}
+    } catch (e) {
+      setErrorMsg(`Could not remove rule: ${String(e)}`);
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleTick = async () => {
-    if (!isTauri) return;
+    if (!isTauri || busy) return;
+    setBusy(true);
     setErrorMsg("");
     try {
       const { invoke } = await import("@tauri-apps/api/core");
@@ -176,20 +203,29 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
       await refreshAll();
     } catch (e) {
       setErrorMsg(`Check failed: ${String(e)}`);
+    } finally {
+      setBusy(false);
     }
   };
 
   const handleAckNotif = async (id: string) => {
-    if (!isTauri) return;
+    if (!isTauri || busy) return;
+    setBusy(true);
+    setErrorMsg("");
     try {
       const { invoke } = await import("@tauri-apps/api/core");
       await invoke("ack_proactive_notification", { notificationId: id, status: "read" });
       await refreshAll();
-    } catch {}
+    } catch (e) {
+      setErrorMsg(`Could not mark notification as read: ${String(e)}`);
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleConnectMcp = async () => {
-    if (!isTauri || !daemonConnected || !mcpName.trim() || !mcpCommand.trim()) return;
+    if (!isTauri || !daemonConnected || !mcpName.trim() || !mcpCommand.trim() || busy) return;
+    setBusy(true);
     setErrorMsg("");
     try {
       const { invoke } = await import("@tauri-apps/api/core");
@@ -197,7 +233,7 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
         payload: {
           name: mcpName.trim(),
           command: mcpCommand.trim(),
-          args: mcpArgs.trim() ? mcpArgs.trim().split(/\s+/) : [],
+          args: mcpArgs.trim() ? parseCommandArgs(mcpArgs.trim()) : [],
           default_tier: 2,
           enabled: true,
         },
@@ -209,17 +245,25 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
       await refreshAll();
     } catch (e) {
       setErrorMsg(`Could not connect tool server: ${String(e)}`);
+    } finally {
+      setBusy(false);
     }
   };
 
   const handleDisconnectMcp = async (name: string) => {
-    if (!isTauri) return;
+    if (!isTauri || busy) return;
+    setBusy(true);
+    setErrorMsg("");
     try {
       const { invoke } = await import("@tauri-apps/api/core");
       await invoke("disconnect_mcp_server", { name });
       setStatusMsg(`Disconnected "${name}".`);
       await refreshAll();
-    } catch {}
+    } catch (e) {
+      setErrorMsg(`Could not disconnect "${name}": ${String(e)}`);
+    } finally {
+      setBusy(false);
+    }
   };
 
   const unreadCount = notifications.filter((n) => n.status !== "read").length;
@@ -240,7 +284,7 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
           <button className="noir-btn-secondary" onClick={() => void refreshAll()} disabled={!daemonConnected}>
             <IconRefresh size={14} /> Refresh
           </button>
-          <button className="noir-btn-primary" onClick={() => void handleTick()} disabled={!daemonConnected}>
+          <button className="noir-btn-primary" onClick={() => void handleTick()} disabled={!daemonConnected || busy}>
             <IconSpark size={14} /> Check Rules Now
           </button>
         </div>
@@ -317,7 +361,7 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
                   </option>
                 ))}
               </select>
-              <button className="noir-btn-primary" onClick={() => void handleCreateRule()} disabled={!daemonConnected || !ruleName.trim()}>
+              <button className="noir-btn-primary" onClick={() => void handleCreateRule()} disabled={!daemonConnected || busy || !ruleName.trim()}>
                 Add Rule
               </button>
             </div>
@@ -329,14 +373,14 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
               <button
                 className="caelus-chip"
                 onClick={() => void handleCreateRule({ name: "Watch Vault Notes", triggerType: "event", level: 2 })}
-                disabled={!daemonConnected}
+                disabled={!daemonConnected || busy}
               >
                 + Watch Vault Notes
               </button>
               <button
                 className="caelus-chip"
                 onClick={() => void handleCreateRule({ name: "Goal Deadline Check", triggerType: "goal_deadline", level: 2 })}
-                disabled={!daemonConnected}
+                disabled={!daemonConnected || busy}
               >
                 + Deadline Reminder
               </button>
@@ -356,10 +400,10 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
                       </div>
                     </div>
                     <div style={{ display: "flex", gap: "6px" }}>
-                      <button className="noir-btn-secondary" onClick={() => void handleToggleRule(r)}>
+                      <button className="noir-btn-secondary" disabled={busy} onClick={() => void handleToggleRule(r)}>
                         {r.enabled ? "Pause" : "Enable"}
                       </button>
-                      <button className="noir-btn-secondary" onClick={() => void handleDeleteRule(r.id)}>
+                      <button className="noir-btn-secondary" disabled={busy} onClick={() => void handleDeleteRule(r.id)}>
                         Remove
                       </button>
                     </div>
@@ -384,7 +428,7 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
                       <div style={{ fontSize: "12px", color: "var(--text-secondary)", marginTop: "3px" }}>{n.body}</div>
                     </div>
                     {n.status !== "read" ? (
-                      <button className="noir-btn-secondary" onClick={() => void handleAckNotif(n.id)}>
+                      <button className="noir-btn-secondary" disabled={busy} onClick={() => void handleAckNotif(n.id)}>
                         Mark Read
                       </button>
                     ) : (
@@ -427,7 +471,7 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
               <button
                 className="noir-btn-primary"
                 onClick={() => void handleConnectMcp()}
-                disabled={!daemonConnected || !mcpName.trim() || !mcpCommand.trim()}
+                disabled={!daemonConnected || busy || !mcpName.trim() || !mcpCommand.trim()}
               >
                 Connect in Sandbox
               </button>
@@ -448,7 +492,7 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
                         {s.tool_count} tool{s.tool_count === 1 ? "" : "s"} · Approval required before running
                       </div>
                     </div>
-                    <button className="noir-btn-secondary" onClick={() => void handleDisconnectMcp(s.name)}>
+                    <button className="noir-btn-secondary" disabled={busy} onClick={() => void handleDisconnectMcp(s.name)}>
                       Disconnect
                     </button>
                   </div>

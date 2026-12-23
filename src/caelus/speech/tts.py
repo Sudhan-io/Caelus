@@ -481,6 +481,10 @@ class TextToSpeech(TextToSpeechEngine):
                 self._kokoro_failed = True
                 self.active_engine = "sapi5"
                 return None
+            try:
+                logging.getLogger("phonemizer").setLevel(logging.ERROR)
+            except Exception:
+                pass
             self._kokoro_instance = kokoro_onnx.Kokoro(str(m_path), str(v_path))
             self.model_path = str(m_path)
             self.voices_path = str(v_path)
@@ -796,7 +800,20 @@ class TextToSpeech(TextToSpeechEngine):
             if kokoro is not None:
                 try:
                     chunks_yielded = 0
-                    stream = kokoro.create_stream(spoken_text, voice=self.voice, speed=self.speed)
+                    voice_meta = KOKORO_VOICES.get(self.voice)
+                    kokoro_lang = voice_meta.language_code.lower() if voice_meta else None
+                    if kokoro_lang and kokoro_lang != "en-us":
+                        try:
+                            stream = kokoro.create_stream(
+                                spoken_text,
+                                voice=self.voice,
+                                speed=self.speed,
+                                lang=kokoro_lang,
+                            )
+                        except TypeError:
+                            stream = kokoro.create_stream(spoken_text, voice=self.voice, speed=self.speed)
+                    else:
+                        stream = kokoro.create_stream(spoken_text, voice=self.voice, speed=self.speed)
                     async for samples, sr in stream:
                         if self._stopped:
                             return

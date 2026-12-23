@@ -71,6 +71,7 @@ export const MemoryPage: React.FC<MemoryPageProps> = ({ daemonConnected }) => {
   const [userMd, setUserMd] = useState("");
   const [memoryMd, setMemoryMd] = useState("");
   const [busy, setBusy] = useState(false);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState("");
   const [errorMsg, setErrorMsg] = useState("");
 
@@ -102,7 +103,9 @@ export const MemoryPage: React.FC<MemoryPageProps> = ({ daemonConnected }) => {
       });
       setKgNodes(res?.nodes || []);
       setKgEdges(res?.edges || []);
-    } catch {}
+    } catch (e) {
+      setErrorMsg(`Could not load Knowledge Graph: ${String(e)}`);
+    }
   };
 
   const loadSkills = async () => {
@@ -115,7 +118,9 @@ export const MemoryPage: React.FC<MemoryPageProps> = ({ daemonConnected }) => {
       ]);
       setSkills(skRes?.skills || []);
       setLearnings(lrRes?.learnings || []);
-    } catch {}
+    } catch (e) {
+      setErrorMsg(`Could not load saved workflows: ${String(e)}`);
+    }
   };
 
   const handleExportTrajectories = async () => {
@@ -138,7 +143,9 @@ export const MemoryPage: React.FC<MemoryPageProps> = ({ daemonConnected }) => {
       const res = await invoke<{ user_md?: string; memory_md?: string }>("get_core_scratchpad");
       setUserMd(res?.user_md || "");
       setMemoryMd(res?.memory_md || "");
-    } catch {}
+    } catch (e) {
+      setErrorMsg(`Could not load core scratchpad: ${String(e)}`);
+    }
   };
 
   const handleSaveScratchpad = async () => {
@@ -194,7 +201,8 @@ export const MemoryPage: React.FC<MemoryPageProps> = ({ daemonConnected }) => {
   };
 
   const handleDeleteMemory = async (id: string) => {
-    if (!isTauri || !daemonConnected) return;
+    if (!isTauri || !daemonConnected || deletingId === id) return;
+    setDeletingId(id);
     setErrorMsg("");
     try {
       const { invoke } = await import("@tauri-apps/api/core");
@@ -203,6 +211,8 @@ export const MemoryPage: React.FC<MemoryPageProps> = ({ daemonConnected }) => {
       setStatusMsg("Memory permanently forgotten and recorded in deletion ledger.");
     } catch (e) {
       setErrorMsg(`Could not delete memory: ${String(e)}`);
+    } finally {
+      setDeletingId((prev) => (prev === id ? null : prev));
     }
   };
 
@@ -244,7 +254,7 @@ export const MemoryPage: React.FC<MemoryPageProps> = ({ daemonConnected }) => {
       a.href = url;
       a.download = `caelus-memories-${new Date().toISOString().slice(0, 10)}.json`;
       a.click();
-      URL.revokeObjectURL(url);
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
       setStatusMsg("Downloaded your memories export file.");
     } catch (e) {
       setErrorMsg(`Export failed: ${String(e)}`);
@@ -390,9 +400,10 @@ export const MemoryPage: React.FC<MemoryPageProps> = ({ daemonConnected }) => {
                   <button
                     className="noir-btn-secondary"
                     title="Forget this memory permanently"
+                    disabled={deletingId === m.id}
                     onClick={() => void handleDeleteMemory(m.id)}
                   >
-                    Forget
+                    {deletingId === m.id ? "Forgetting..." : "Forget"}
                   </button>
                 </div>
               ))
@@ -444,6 +455,7 @@ export const MemoryPage: React.FC<MemoryPageProps> = ({ daemonConnected }) => {
                   onClick={() => {
                     const label = n.title || n.name || n.id;
                     setKgQuery(label);
+                    setStatusMsg("");
                   }}
                 >
                   {n.title || n.name || n.id}

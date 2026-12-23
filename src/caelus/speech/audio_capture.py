@@ -99,10 +99,15 @@ class PushToTalkCapture(AudioCapture):
             self._stream = None
             raise AudioDeviceError(f"Failed to start audio recording: {e}") from e
 
-    def _close_stream_locked(self) -> None:
-        """Stops and closes the underlying audio input stream while holding self._lock."""
+    def _detach_stream_locked(self) -> Optional[Any]:
+        """Detaches and returns the active stream handle while holding self._lock."""
         stream = self._stream
         self._stream = None
+        return stream
+
+    @staticmethod
+    def _close_stream_unlocked(stream: Optional[Any]) -> None:
+        """Stops and closes a detached PortAudio stream OUTSIDE self._lock to prevent C-callback deadlock."""
         if stream is not None:
             try:
                 stream.stop()
@@ -112,6 +117,10 @@ class PushToTalkCapture(AudioCapture):
                 stream.close()
             except Exception:
                 pass
+
+    def _close_stream_locked(self) -> None:
+        """Stops and closes the underlying audio input stream while holding self._lock."""
+        self._close_stream_unlocked(self._detach_stream_locked())
 
     def _audio_callback(self, indata, frames, time_info, status):
         """Low-level sounddevice C callback; buffers audio chunks and maintains pre-buffer."""
@@ -163,6 +172,7 @@ class PushToTalkCapture(AudioCapture):
                     self._start_stream()
                 except Exception:
                     self._recording = False
+                    self._chunks.clear()
                     raise
 
     def start(self) -> None:
@@ -180,7 +190,9 @@ class PushToTalkCapture(AudioCapture):
             result = b"".join(self._chunks)
             self._chunks.clear()
             self._ring_buffer.clear()
-            self._close_stream_locked()
+            stream = self._detach_stream_locked()
+
+        self._close_stream_unlocked(stream)
 
         if q is not None and loop is not None:
             try:
@@ -216,7 +228,9 @@ class PushToTalkCapture(AudioCapture):
             self._loop = None
             self._chunks.clear()
             self._ring_buffer.clear()
-            self._close_stream_locked()
+            stream = self._detach_stream_locked()
+
+        self._close_stream_unlocked(stream)
 
         if q is not None and loop is not None:
             try:
@@ -243,7 +257,9 @@ class PushToTalkCapture(AudioCapture):
             self._loop = None
             self._chunks.clear()
             self._ring_buffer.clear()
-            self._close_stream_locked()
+            stream = self._detach_stream_locked()
+
+        self._close_stream_unlocked(stream)
 
         if q is not None and loop is not None:
             try:

@@ -58,9 +58,14 @@ class VoicePipeline:
         on_playback_end: Optional[Callable[[], Any]] = None,
         speech_config: Optional[Any] = None,
     ):
+        self.output_device: Optional[int] = (
+            getattr(speech_config, "output_device", None) if speech_config is not None else None
+        )
         if speech_config is not None:
             if stt is None:
-                stt = FasterWhisperSTT(
+                from caelus.speech.stt import get_stt_engine
+                stt = get_stt_engine(
+                    engine=getattr(speech_config, "stt_engine", "faster_whisper"),
                     model_size=getattr(speech_config, "stt_model_size", "base.en"),
                     cpu_threads=getattr(speech_config, "stt_cpu_threads", 4),
                 )
@@ -81,7 +86,14 @@ class VoicePipeline:
         self.tts = tts or TextToSpeech()
         self.gateway = gateway or ModelGateway()
         self.vad = vad or VoiceActivityDetector()
-        self.capture = capture or PushToTalkCapture(vad=self.vad)
+        if capture is not None:
+            self.capture = capture
+        else:
+            in_dev = getattr(speech_config, "input_device", None) if speech_config is not None else None
+            if in_dev is not None:
+                self.capture = PushToTalkCapture(vad=self.vad, device=in_dev)
+            else:
+                self.capture = PushToTalkCapture(vad=self.vad)
         self.lexicon = lexicon
         self.on_audio_chunk = on_audio_chunk
         self.retriever = retriever
@@ -276,6 +288,7 @@ class VoicePipeline:
                 data = audio_data
                 if not data:
                     return
+                out_dev = getattr(self, "output_device", None)
                 # Hold _AUDIO_IO_LOCK only for PortAudio start/stop, never across blocking sd.wait()
                 # so stop_playback() on the event loop can interrupt immediately without deadlocking.
                 if data.startswith(b"RIFF") and len(data) > 44:
@@ -284,7 +297,10 @@ class VoicePipeline:
                         import soundfile as sf
                         arr, sr = sf.read(io.BytesIO(data), dtype="int16")
                         with _AUDIO_IO_LOCK:
-                            sd.play(arr, samplerate=sr)
+                            if out_dev is not None:
+                                sd.play(arr, samplerate=sr, device=out_dev)
+                            else:
+                                sd.play(arr, samplerate=sr)
                         sd.wait()
                         return
                     except Exception:
@@ -299,7 +315,10 @@ class VoicePipeline:
                 stream_lock = getattr(self, "_stream_lock", None)
                 if not hasattr(sd, "OutputStream") or stream_lock is None:
                     with _AUDIO_IO_LOCK:
-                        sd.play(arr, samplerate=sr)
+                        if out_dev is not None:
+                            sd.play(arr, samplerate=sr, device=out_dev)
+                        else:
+                            sd.play(arr, samplerate=sr)
                     sd.wait()
                     return
                 block_frames = 4096
@@ -314,7 +333,10 @@ class VoicePipeline:
                         if stream is None or getattr(self, "_output_stream_sr", None) != sr:
                             self._close_output_stream()
                             with _AUDIO_IO_LOCK:
-                                stream = sd.OutputStream(samplerate=sr, channels=1, dtype="int16")
+                                if out_dev is not None:
+                                    stream = sd.OutputStream(samplerate=sr, channels=1, dtype="int16", device=out_dev)
+                                else:
+                                    stream = sd.OutputStream(samplerate=sr, channels=1, dtype="int16")
                                 stream.start()
                             self._output_stream = stream
                             self._output_stream_sr = sr

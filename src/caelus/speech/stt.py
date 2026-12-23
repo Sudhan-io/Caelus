@@ -77,6 +77,7 @@ class FasterWhisperSTT(STTEngine):
         p_cores: Optional[List[int]] = None,
         beam_size: int = 1,
         default_language: str = "en",
+        local_files_only: bool = False,
     ):
         self.model_size = model_size
         self.device = device
@@ -85,6 +86,7 @@ class FasterWhisperSTT(STTEngine):
         self.p_cores = p_cores if p_cores is not None else [0, 1, 2, 3]
         self.beam_size = beam_size
         self.default_language = default_language
+        self.local_files_only = bool(local_files_only)
         self._model = None
 
     @property
@@ -110,12 +112,38 @@ class FasterWhisperSTT(STTEngine):
                 raise SpeechProcessingError(
                     "faster-whisper is not installed. Install via 'pip install faster-whisper'."
                 )
-            self._model = WhisperModel(
-                self.model_size,
-                device=self.device,
-                compute_type=self.compute_type,
-                cpu_threads=self.cpu_threads,
-            )
+            try:
+                self._model = WhisperModel(
+                    self.model_size,
+                    device=self.device,
+                    compute_type=self.compute_type,
+                    cpu_threads=self.cpu_threads,
+                    local_files_only=True,
+                )
+            except TypeError:
+                # Compatibility with lightweight mocks or older wrappers without local_files_only
+                self._model = WhisperModel(
+                    self.model_size,
+                    device=self.device,
+                    compute_type=self.compute_type,
+                    cpu_threads=self.cpu_threads,
+                )
+            except Exception as cache_err:
+                if self.local_files_only:
+                    raise SpeechProcessingError(
+                        f"Whisper model '{self.model_size}' is not cached locally and local_files_only=True: {cache_err}"
+                    ) from cache_err
+                logger.info(
+                    "Whisper model '%s' not found in local cache; downloading once from Hub.",
+                    self.model_size,
+                )
+                self._model = WhisperModel(
+                    self.model_size,
+                    device=self.device,
+                    compute_type=self.compute_type,
+                    cpu_threads=self.cpu_threads,
+                    local_files_only=False,
+                )
         return self._model
 
     def _sync_transcribe(
@@ -165,8 +193,14 @@ class FasterWhisperSTT(STTEngine):
         **kwargs,
     ) -> str:
         """Transcribes raw 16-bit PCM audio bytes to text asynchronously."""
-        if not audio_data or len(audio_data) < 1024:
+        if not audio_data:
             return ""
+        if len(audio_data) % 2 != 0:
+            audio_data = audio_data[:-1]
+        if len(audio_data) < 1024:
+            return ""
+        if np is None:
+            raise SpeechProcessingError("numpy is required for speech transcription.")
 
         # Convert 16-bit PCM bytes to float32 in [-1.0, 1.0]
         samples = np.frombuffer(audio_data, dtype=np.int16)
@@ -291,7 +325,11 @@ class SherpaParakeetEngine(STTEngine):
         **kwargs,
     ) -> str:
         """Transcribes audio using Parakeet TDT with automatic fallback to Whisper if unavailable."""
-        if not audio_data or len(audio_data) < 1024:
+        if not audio_data:
+            return ""
+        if len(audio_data) % 2 != 0:
+            audio_data = audio_data[:-1]
+        if len(audio_data) < 1024:
             return ""
 
         if not self.is_available:
@@ -312,6 +350,8 @@ class SherpaParakeetEngine(STTEngine):
                 "Sherpa-ONNX Parakeet TDT engine is unavailable and no fallback STT engine is configured."
             )
 
+        if np is None:
+            raise SpeechProcessingError("numpy is required for speech transcription.")
         samples = np.frombuffer(audio_data, dtype=np.int16)
         audio_float = samples.astype(np.float32) / 32768.0
 

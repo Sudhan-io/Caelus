@@ -4,6 +4,7 @@
 
 import React, { useEffect, useState } from "react";
 import { LunaCharacter } from "../../characters/CelestialCharacters";
+import { MarkdownText } from "../../common/MarkdownText";
 import { IconResearch, IconRefresh } from "../../ui/Icons";
 
 interface ResearchPageProps {
@@ -36,12 +37,23 @@ export const ResearchPage: React.FC<ResearchPageProps> = ({ daemonConnected, ses
 
   const loadVaultAudit = async () => {
     if (!isTauri || !daemonConnected) return;
+    setErrorMsg("");
     try {
       const { invoke } = await import("@tauri-apps/api/core");
       const res = await invoke<VaultAuditSummary>("vault_audit");
       setAuditReport(res || null);
     } catch (err) {
-      setErrorMsg(`Vault audit failed: ${String(err)}`);
+      const msg = String(err).toLowerCase();
+      if (
+        msg.includes("not configured") ||
+        msg.includes("disabled") ||
+        msg.includes("no vault") ||
+        msg.includes("vault path")
+      ) {
+        setAuditReport(null);
+      } else {
+        setErrorMsg(`Vault audit failed: ${String(err)}`);
+      }
     }
   };
 
@@ -60,7 +72,7 @@ export const ResearchPage: React.FC<ResearchPageProps> = ({ daemonConnected, ses
     setScholarOutput("");
     try {
       const { invoke } = await import("@tauri-apps/api/core");
-      const [kg, delRes] = await Promise.all([
+      const [kgResult, delResult] = await Promise.allSettled([
         invoke<{ evidence?: Array<string | { text?: string; content?: string }> }>("query_knowledge_graph", {
           query: cleanTopic,
           maxHops: 2,
@@ -81,14 +93,22 @@ export const ResearchPage: React.FC<ResearchPageProps> = ({ daemonConnected, ses
           parentRoleId: "advisor",
         }),
       ]);
-      const ev = (kg?.evidence || [])
-        .map((item) => (typeof item === "string" ? item : item.text || item.content || ""))
-        .filter(Boolean);
-      setGraphResults(ev);
-      const first = (delRes?.results || [])[0];
-      setScholarOutput(
-        first?.output || delRes?.aggregated_summary || first?.error || "Research complete."
-      );
+      if (kgResult.status === "fulfilled") {
+        const ev = (kgResult.value?.evidence || [])
+          .map((item) => (typeof item === "string" ? item : item.text || item.content || ""))
+          .filter(Boolean);
+        setGraphResults(ev);
+      } else {
+        setGraphResults([]);
+      }
+      if (delResult.status === "fulfilled") {
+        const first = (delResult.value?.results || [])[0];
+        setScholarOutput(
+          first?.output || delResult.value?.aggregated_summary || first?.error || "Research complete."
+        );
+      } else {
+        setErrorMsg(`Research could not complete: ${String(delResult.reason)}`);
+      }
     } catch (e) {
       setErrorMsg(`Research could not complete: ${String(e)}`);
     } finally {
@@ -159,8 +179,8 @@ export const ResearchPage: React.FC<ResearchPageProps> = ({ daemonConnected, ses
         <div className="card-cockpit" style={{ padding: "16px" }}>
           <div className="card-badge" style={{ marginBottom: "10px" }}>RESEARCH BRIEF</div>
           {scholarOutput ? (
-            <div style={{ whiteSpace: "pre-wrap", fontSize: "13.5px", lineHeight: 1.6, color: "var(--text-primary)" }}>
-              {scholarOutput}
+            <div style={{ fontSize: "13.5px", lineHeight: 1.6, color: "var(--text-primary)" }}>
+              <MarkdownText content={scholarOutput} />
             </div>
           ) : (
             <div className="caelus-empty-state">

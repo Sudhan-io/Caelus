@@ -79,6 +79,7 @@ export const VaultPage: React.FC<VaultPageProps> = ({ onAskAboutNote }) => {
   const edgesRef = useRef<GraphEdge[]>([]);
   const hoveredNodeIdRef = useRef<string | null>(null);
   const selectedNoteRef = useRef<VaultNoteMeta | null>(null);
+  const requestRedrawRef = useRef<(() => void) | null>(null);
   hoveredNodeIdRef.current = hoveredNodeId;
   selectedNoteRef.current = selectedNote;
   const zoomRef = useRef(1);
@@ -90,6 +91,21 @@ export const VaultPage: React.FC<VaultPageProps> = ({ onAskAboutNote }) => {
     origX: 0,
     origY: 0,
   });
+
+  const refreshObsidianStatus = async () => {
+    if (!isTauri) return;
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      const obs = await invoke<{
+        sync_mode?: "auto_watch" | "manual_only" | "paused";
+        watching?: boolean;
+        kg_stats?: { nodes?: number; edges?: number };
+      }>("get_obsidian_status");
+      if (obs?.sync_mode) setSyncMode(obs.sync_mode);
+      setWatcherActive(Boolean(obs?.watching));
+      if (obs?.kg_stats) setKgStats(obs.kg_stats);
+    } catch {}
+  };
 
   // Load saved vault path from backend onboarding state if present
   useEffect(() => {
@@ -105,16 +121,7 @@ export const VaultPage: React.FC<VaultPageProps> = ({ onAskAboutNote }) => {
           } catch {}
         }
       } catch {}
-      try {
-        const obs = await invoke<{
-          sync_mode?: "auto_watch" | "manual_only" | "paused";
-          watching?: boolean;
-          kg_stats?: { nodes?: number; edges?: number };
-        }>("get_obsidian_status");
-        if (obs?.sync_mode) setSyncMode(obs.sync_mode);
-        setWatcherActive(Boolean(obs?.watching));
-        if (obs?.kg_stats) setKgStats(obs.kg_stats);
-      } catch {}
+      void refreshObsidianStatus();
     });
   }, [isTauri]);
 
@@ -221,6 +228,7 @@ export const VaultPage: React.FC<VaultPageProps> = ({ onAskAboutNote }) => {
       setNoteContent("");
       return;
     }
+    let cancelled = false;
     setNoteLoading(true);
     import("@tauri-apps/api/core")
       .then(async ({ invoke }) => {
@@ -229,13 +237,22 @@ export const VaultPage: React.FC<VaultPageProps> = ({ onAskAboutNote }) => {
             vaultPath,
             relPath: selectedNote.rel_path,
           });
-          setNoteContent(res?.content || "");
+          if (!cancelled) {
+            setNoteContent(res?.content || "");
+          }
         } catch (err) {
-          setNoteContent(`Could not read note: ${String(err)}`);
+          if (!cancelled) {
+            setNoteContent(`Could not read note: ${String(err)}`);
+          }
         } finally {
-          setNoteLoading(false);
+          if (!cancelled) {
+            setNoteLoading(false);
+          }
         }
       });
+    return () => {
+      cancelled = true;
+    };
   }, [selectedNote, vaultPath, isTauri]);
 
   const handlePickVault = async () => {
@@ -256,6 +273,7 @@ export const VaultPage: React.FC<VaultPageProps> = ({ onAskAboutNote }) => {
         await invoke("complete_onboarding", {
           payload: { obsidian: { vault_path: clean, enabled: true }, terms_accepted: true },
         });
+        void refreshObsidianStatus();
       }
     } catch (err) {
       setErrorMsg(`Could not update Obsidian vault: ${String(err)}`);
@@ -343,75 +361,13 @@ export const VaultPage: React.FC<VaultPageProps> = ({ onAskAboutNote }) => {
 
     let animId = 0;
     let ticks = 0;
+    let disposed = false;
 
-    const resize = () => {
-      const parent = canvas.parentElement;
-      if (!parent) return;
-      const dpr = window.devicePixelRatio || 1;
-      canvas.width = parent.clientWidth * dpr;
-      canvas.height = parent.clientHeight * dpr;
-      canvas.style.width = `${parent.clientWidth}px`;
-      canvas.style.height = `${parent.clientHeight}px`;
-    };
-    resize();
-    window.addEventListener("resize", resize);
-
-    const stepSimulation = () => {
-      const nodes = nodesRef.current;
-      const edges = edgesRef.current;
-      const byId = new Map<string, GraphNode>();
-      nodes.forEach((n) => byId.set(n.id, n));
-
-      // Gentle repulsion + center gravity
-      for (let i = 0; i < nodes.length; i++) {
-        const a = nodes[i];
-        a.vx += -a.x * 0.004;
-        a.vy += -a.y * 0.004;
-        for (let j = i + 1; j < nodes.length; j++) {
-          const b = nodes[j];
-          const dx = a.x - b.x;
-          const dy = a.y - b.y;
-          const distSq = dx * dx + dy * dy + 12;
-          if (distSq < 26000) {
-            const force = 160 / distSq;
-            a.vx += dx * force;
-            a.vy += dy * force;
-            b.vx -= dx * force;
-            b.vy -= dy * force;
-          }
-        }
-      }
-
-      // Spring attraction along wikilinks
-      for (const e of edges) {
-        const s = byId.get(e.source);
-        const t = byId.get(e.target);
-        if (!s || !t) continue;
-        const dx = t.x - s.x;
-        const dy = t.y - s.y;
-        s.vx += dx * 0.014;
-        s.vy += dy * 0.014;
-        t.vx -= dx * 0.014;
-        t.vy -= dy * 0.014;
-      }
-
-      for (const n of nodes) {
-        n.vx *= 0.84;
-        n.vy *= 0.84;
-        n.x += n.vx;
-        n.y += n.vy;
-      }
-    };
-
-    const draw = () => {
+    const renderFrame = () => {
+      if (disposed) return;
       const dpr = window.devicePixelRatio || 1;
       const w = canvas.width;
       const h = canvas.height;
-      if (ticks < 160) {
-        stepSimulation();
-        ticks++;
-      }
-
       const isLight = document.documentElement.getAttribute("data-theme") === "light";
       ctx.clearRect(0, 0, w, h);
       ctx.fillStyle = isLight ? "#FAF8F4" : "#000000";
@@ -486,23 +442,107 @@ export const VaultPage: React.FC<VaultPageProps> = ({ onAskAboutNote }) => {
         }
       }
       ctx.globalAlpha = 1;
-      animId = requestAnimationFrame(draw);
+    };
+
+    const resize = () => {
+      const parent = canvas.parentElement;
+      if (!parent) return;
+      const dpr = window.devicePixelRatio || 1;
+      canvas.width = parent.clientWidth * dpr;
+      canvas.height = parent.clientHeight * dpr;
+      canvas.style.width = `${parent.clientWidth}px`;
+      canvas.style.height = `${parent.clientHeight}px`;
+      renderFrame();
+    };
+    resize();
+    window.addEventListener("resize", resize);
+
+    const stepSimulation = () => {
+      const nodes = nodesRef.current;
+      const edges = edgesRef.current;
+      const byId = new Map<string, GraphNode>();
+      nodes.forEach((n) => byId.set(n.id, n));
+
+      // Gentle repulsion + center gravity
+      for (let i = 0; i < nodes.length; i++) {
+        const a = nodes[i];
+        a.vx += -a.x * 0.004;
+        a.vy += -a.y * 0.004;
+        for (let j = i + 1; j < nodes.length; j++) {
+          const b = nodes[j];
+          const dx = a.x - b.x;
+          const dy = a.y - b.y;
+          const distSq = dx * dx + dy * dy + 12;
+          if (distSq < 26000) {
+            const force = 160 / distSq;
+            a.vx += dx * force;
+            a.vy += dy * force;
+            b.vx -= dx * force;
+            b.vy -= dy * force;
+          }
+        }
+      }
+
+      // Spring attraction along wikilinks
+      for (const e of edges) {
+        const s = byId.get(e.source);
+        const t = byId.get(e.target);
+        if (!s || !t) continue;
+        const dx = t.x - s.x;
+        const dy = t.y - s.y;
+        s.vx += dx * 0.014;
+        s.vy += dy * 0.014;
+        t.vx -= dx * 0.014;
+        t.vy -= dy * 0.014;
+      }
+
+      for (const n of nodes) {
+        n.vx *= 0.84;
+        n.vy *= 0.84;
+        n.x += n.vx;
+        n.y += n.vy;
+      }
+    };
+
+    const draw = () => {
+      if (disposed) return;
+      if (ticks < 160) {
+        stepSimulation();
+        ticks++;
+      }
+      renderFrame();
+      if (ticks < 160) {
+        animId = requestAnimationFrame(draw);
+      } else {
+        animId = 0;
+      }
+    };
+
+    requestRedrawRef.current = () => {
+      if (!disposed) renderFrame();
     };
 
     const handleWheel = (e: WheelEvent) => {
       e.preventDefault();
       const factor = e.deltaY < 0 ? 1.1 : 0.9;
       zoomRef.current = Math.max(0.35, Math.min(3.0, zoomRef.current * factor));
+      requestRedrawRef.current?.();
     };
     canvas.addEventListener("wheel", handleWheel, { passive: false });
 
     animId = requestAnimationFrame(draw);
     return () => {
-      cancelAnimationFrame(animId);
+      disposed = true;
+      requestRedrawRef.current = null;
+      if (animId) cancelAnimationFrame(animId);
       window.removeEventListener("resize", resize);
       canvas.removeEventListener("wheel", handleWheel);
     };
   }, [viewTab, graphNodes]);
+
+  useEffect(() => {
+    requestRedrawRef.current?.();
+  }, [hoveredNodeId, selectedNote]);
 
   const hitTestNode = (clientX: number, clientY: number): GraphNode | null => {
     const canvas = canvasRef.current;
@@ -700,6 +740,7 @@ export const VaultPage: React.FC<VaultPageProps> = ({ onAskAboutNote }) => {
                         x: dragRef.current.origX + (e.clientX - dragRef.current.startX),
                         y: dragRef.current.origY + (e.clientY - dragRef.current.startY),
                       };
+                      requestRedrawRef.current?.();
                       return;
                     }
                     const hit = hitTestNode(e.clientX, e.clientY);

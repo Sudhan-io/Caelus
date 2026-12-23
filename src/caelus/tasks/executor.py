@@ -52,6 +52,22 @@ def verify_postcondition(
     if workspace_root is not None and not p.is_absolute():
         p = Path(workspace_root) / p
 
+    if workspace_root is not None and verification.type in (
+        VerificationType.FILE_EXISTS,
+        VerificationType.FILE_CONTAINS,
+        VerificationType.FILE_NOT_EXISTS,
+    ):
+        ws_resolved = Path(workspace_root).resolve()
+        target_resolved = p.resolve()
+        try:
+            target_resolved.relative_to(ws_resolved)
+        except ValueError:
+            verification.passed = False
+            verification.message = (
+                f"Verification blocked: target path '{p}' escapes workspace root '{ws_resolved}'."
+            )
+            return False
+
     try:
         if verification.type == VerificationType.FILE_EXISTS:
             exists = p.exists()
@@ -276,7 +292,7 @@ class TaskExecutor:
             getattr(firewall, "quarantine_mode", False)
             or (callable(getattr(firewall, "quarantine_check", None)) and firewall.quarantine_check())
         )
-        self.workspace_root = workspace_root or getattr(firewall, "workspace_root", None)
+        self._workspace_root_override: Optional[Path] = workspace_root
         self.memory_store = memory_store if (memory_store is not None or fw_quarantined) else getattr(firewall, "memory_store", None)
         self.embedding_engine = embedding_engine
         if self.embedding_engine is None and not fw_quarantined and hasattr(firewall, "retriever") and getattr(firewall, "retriever", None):
@@ -284,6 +300,16 @@ class TaskExecutor:
 
         self.custom_verifiers: Dict[str, Callable[..., bool]] = {}
         self._completion_callbacks: List[Callable[[TaskExecutionReport, TaskPlan], Any]] = []
+
+    @property
+    def workspace_root(self) -> Optional[Path]:
+        if self._workspace_root_override is not None:
+            return self._workspace_root_override
+        return getattr(self.firewall, "workspace_root", None)
+
+    @workspace_root.setter
+    def workspace_root(self, value: Optional[Path]) -> None:
+        self._workspace_root_override = value
 
     def register_completion_callback(self, callback: Callable[[TaskExecutionReport, TaskPlan], Any]) -> None:
         """Registers a callback invoked upon plan completion or failure."""
@@ -633,6 +659,27 @@ class TaskExecutor:
 
         while pending_queue:
             step = pending_queue.pop(0)
+            if plan.status == TaskStatus.CANCELLED:
+                for cancel_step in [step] + list(pending_queue):
+                    if cancel_step.status == TaskStatus.COMPLETED:
+                        step_status_map[cancel_step.id] = TaskStatus.COMPLETED
+                        continue
+                    cancel_step.status = TaskStatus.CANCELLED
+                    cancel_step.error = "Plan cancelled by operator"
+                    cancel_step.completed_at = time.time()
+                    step_status_map[cancel_step.id] = TaskStatus.CANCELLED
+                    plan.execution_log.append(f"[{cancel_step.id}] CANCELLED: {cancel_step.error}")
+                    evt_cancelled = StepFailedEvent(
+                        plan_id=plan.id,
+                        step_id=cancel_step.id,
+                        step_title=cancel_step.title,
+                        error=cancel_step.error,
+                    )
+                    await self._emit(evt_cancelled, on_event)
+                    yield evt_cancelled
+                pending_queue.clear()
+                break
+
             # If step was already completed in a prior execution (e.g. after crash recovery), skip re-execution
             if step.status == TaskStatus.COMPLETED:
                 step_status_map[step.id] = TaskStatus.COMPLETED
@@ -685,7 +732,8 @@ class TaskExecutor:
                 plan.execution_log.append(f"[{step.id}] COMPLETED: {step.result}")
             else:
                 orig_err = step.error or "Step failed"
-                if self.planner is not None and replan_attempts < self.max_replan_attempts:
+                is_permission_denied = "permission denied" in str(orig_err).lower()
+                if not is_permission_denied and self.planner is not None and replan_attempts < self.max_replan_attempts:
                     replan_attempts += 1
                     plan.replan_count = replan_attempts
                     recovery_steps = await self.planner.replan_failed_step(
@@ -697,7 +745,17 @@ class TaskExecutor:
                     if recovery_steps:
                         step.status = TaskStatus.SKIPPED
                         step.error = f"Recovered via replan #{replan_attempts}: {orig_err}"
-                        step_status_map[step.id] = TaskStatus.COMPLETED
+                        step_status_map[step.id] = TaskStatus.SKIPPED
+                        recovery_ids = [r.id for r in recovery_steps]
+                        for queued_step in pending_queue:
+                            if step.id in queued_step.dependencies:
+                                new_deps: List[str] = []
+                                for dep in queued_step.dependencies:
+                                    repl = recovery_ids if dep == step.id else [dep]
+                                    for d in repl:
+                                        if d not in new_deps:
+                                            new_deps.append(d)
+                                queued_step.dependencies = new_deps
                         for rstep in recovery_steps:
                             plan.steps.append(rstep)
                         pending_queue = list(recovery_steps) + pending_queue
@@ -730,19 +788,23 @@ class TaskExecutor:
                         pass
 
         # Final plan status
-        all_completed = len(plan.steps) > 0 and all(
-            s.status == TaskStatus.COMPLETED
-            or (s.status == TaskStatus.SKIPPED and str(s.error or "").startswith("Recovered via replan #"))
-            for s in plan.steps
-        )
-        plan.status = TaskStatus.COMPLETED if all_completed else TaskStatus.FAILED
-        plan.updated_at = time.time()
         completed_count = sum(1 for s in plan.steps if s.status == TaskStatus.COMPLETED)
-
-        summary = (
-            f"Plan execution {'succeeded' if all_completed else 'failed'}: "
-            f"{completed_count}/{len(plan.steps)} steps completed."
-        )
+        if plan.status == TaskStatus.CANCELLED:
+            all_completed = False
+            plan.status = TaskStatus.CANCELLED
+            summary = f"Plan execution cancelled: {completed_count}/{len(plan.steps)} steps completed."
+        else:
+            all_completed = len(plan.steps) > 0 and all(
+                s.status == TaskStatus.COMPLETED
+                or (s.status == TaskStatus.SKIPPED and str(s.error or "").startswith("Recovered via replan #"))
+                for s in plan.steps
+            )
+            plan.status = TaskStatus.COMPLETED if all_completed else TaskStatus.FAILED
+            summary = (
+                f"Plan execution {'succeeded' if all_completed else 'failed'}: "
+                f"{completed_count}/{len(plan.steps)} steps completed."
+            )
+        plan.updated_at = time.time()
         plan.final_summary = summary
 
         if all_completed and self.procedural_store is not None:

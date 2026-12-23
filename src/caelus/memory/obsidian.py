@@ -117,7 +117,8 @@ def parse_markdown_note(raw_text: str, fallback_title: str) -> ParsedNote:
     seen_links: Set[str] = set()
     wikilinks: List[str] = []
     for m in _WIKILINK_RE.finditer(prose):
-        target = canonical_node_id(m.group(1))
+        raw_target = re.sub(r"\.md$", "", m.group(1).strip(), flags=re.IGNORECASE)
+        target = canonical_node_id(raw_target)
         if target and target not in seen_links:
             seen_links.add(target)
             wikilinks.append(target)
@@ -304,6 +305,8 @@ class ObsidianVault:
             )
             tomb_ledger = getattr(store, "tombstone_ledger", None)
             if tomb_ledger is not None and tomb_ledger.is_tombstoned(mem_id, record.content):
+                active_node_ids.discard(node_id)
+                active_mem_ids.discard(mem_id)
                 skipped += 1
                 continue
             await store.store(record)
@@ -331,6 +334,20 @@ class ObsidianVault:
                     frontmatter=parsed.frontmatter,
                     content_hash=digest,
                 )
+
+            if hasattr(store, "register_kg_alias"):
+                raw_aliases = parsed.frontmatter.get("aliases")
+                if raw_aliases is None:
+                    raw_aliases = parsed.frontmatter.get("alias")
+                alias_items: List[str] = []
+                if isinstance(raw_aliases, list):
+                    alias_items = [str(a) for a in raw_aliases]
+                elif isinstance(raw_aliases, str) and raw_aliases.strip():
+                    alias_items = [a.strip() for a in raw_aliases.split(",")]
+                for alias_str in alias_items:
+                    alias_id = canonical_node_id(alias_str)
+                    if alias_id and alias_id != node_id:
+                        await store.register_kg_alias(alias_id, node_id, confidence=1.0)
 
             updated += 1
 
