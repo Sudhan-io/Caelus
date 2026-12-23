@@ -22,27 +22,49 @@ Set-Location $RepoRoot
 Write-Host "[1/4] Building desktop frontend (tsc && vite build)..." -ForegroundColor Cyan
 if (-not $DryRun) {
     Push-Location (Join-Path $RepoRoot "desktop")
-    npm run build
-    if ($LASTEXITCODE -ne 0) { throw "Frontend build failed." }
-    Pop-Location
+    try {
+        npm run build
+        if ($LASTEXITCODE -ne 0) { throw "Frontend build failed." }
+    } finally {
+        Pop-Location
+    }
 }
 
 Write-Host "[2/4] Building PyInstaller daemon sidecar (caelus.spec)..." -ForegroundColor Cyan
 if (-not $DryRun -and -not $SkipPyInstaller) {
-    py -3.12 -m PyInstaller --noconfirm caelus.spec
+    $SpecPath = Join-Path $RepoRoot "caelus.spec"
+    if (-not (Test-Path $SpecPath)) {
+        throw "PyInstaller spec file not found at '$SpecPath'."
+    }
+    $VenvPy = Join-Path $RepoRoot ".venv\Scripts\python.exe"
+    if (Test-Path $VenvPy) {
+        & $VenvPy -m PyInstaller --noconfirm $SpecPath
+    } elseif (Get-Command py -ErrorAction SilentlyContinue) {
+        py -3 -m PyInstaller --noconfirm $SpecPath
+    } elseif (Get-Command python -ErrorAction SilentlyContinue) {
+        python -m PyInstaller --noconfirm $SpecPath
+    } else {
+        throw "No Python interpreter found (.venv\Scripts\python.exe, py, or python)."
+    }
     if ($LASTEXITCODE -ne 0) { throw "PyInstaller build failed." }
     $DaemonDist = Join-Path $RepoRoot "dist\caelus-daemon"
+    if (-not (Test-Path $DaemonDist)) {
+        throw "Expected PyInstaller output not found at '$DaemonDist'."
+    }
     $DaemonStage = Join-Path $RepoRoot "desktop\src-tauri\caelus-daemon"
     if (Test-Path $DaemonStage) { Remove-Item -Recurse -Force $DaemonStage }
-    if (Test-Path $DaemonDist) { Copy-Item -Recurse -Force $DaemonDist $DaemonStage }
+    Copy-Item -Recurse -Force $DaemonDist $DaemonStage
 }
 
 Write-Host "[3/4] Building Tauri NSIS installer..." -ForegroundColor Cyan
 if (-not $DryRun -and -not $SkipTauri) {
     Push-Location (Join-Path $RepoRoot "desktop")
-    npx tauri build --bundles nsis
-    if ($LASTEXITCODE -ne 0) { throw "Tauri NSIS build failed." }
-    Pop-Location
+    try {
+        npx tauri build --bundles nsis
+        if ($LASTEXITCODE -ne 0) { throw "Tauri NSIS build failed." }
+    } finally {
+        Pop-Location
+    }
 }
 
 Write-Host "[4/4] Authenticode signing check..." -ForegroundColor Cyan

@@ -23,8 +23,13 @@ def load_telegram_bot_token() -> Optional[str]:
     """Loads Telegram bot token exclusively from OS credential store (Windows DPAPI keyring)."""
     try:
         import keyring
-        tok = keyring.get_password("caelus", "telegram_bot")
-        return tok.strip() if tok and tok.strip() else None
+        from caelus.config import SERVICE_NAME
+
+        for service_name in (SERVICE_NAME, "caelus"):
+            tok = keyring.get_password(service_name, "telegram_bot")
+            if tok and tok.strip():
+                return tok.strip()
+        return None
     except Exception:
         return None
 
@@ -178,7 +183,7 @@ class TelegramBridge:
                         double_confirmed=False,
                         reason="Telegram bot token unavailable.",
                     )
-                async with httpx.AsyncClient(timeout=15.0) as client:
+                async with httpx.AsyncClient(timeout=15.0, trust_env=False) as client:
                     await client.post(f"https://api.telegram.org/bot{token}/sendMessage", json=payload)
 
             expires_at = float(getattr(req, "expires_at", 0.0) or 0.0)
@@ -208,7 +213,19 @@ class TelegramBridge:
     async def handle_update(self, update: Dict[str, Any], *, client: Optional[httpx.AsyncClient] = None, base_url: str = "") -> Optional[str]:
         """Processes a single Telegram update (message or callback_query) with fail-closed checks."""
         if "callback_query" in update:
-            self.resolve_callback_query(update["callback_query"])
+            cb = update["callback_query"]
+            resolved = self.resolve_callback_query(cb)
+            if client and base_url and isinstance(cb, dict) and cb.get("id"):
+                try:
+                    await client.post(
+                        f"{base_url}/answerCallbackQuery",
+                        json={
+                            "callback_query_id": cb["id"],
+                            "text": "Recorded." if resolved else "Expired or unauthorized.",
+                        },
+                    )
+                except Exception:
+                    pass
             return None
 
         msg = update.get("message") or {}
@@ -236,6 +253,9 @@ class TelegramBridge:
             role_id="companion",
         ):
             evt_type = type(evt).__name__
+            if evt_type == "TurnReset":
+                reply_parts.clear()
+                continue
             chunk = getattr(evt, "text", None) or getattr(evt, "delta", None) or ""
             if chunk:
                 reply_parts.append(str(chunk))
@@ -263,7 +283,7 @@ class TelegramBridge:
 
     async def _poll_loop(self, token: str) -> None:
         base_url = f"https://api.telegram.org/bot{token}"
-        async with httpx.AsyncClient(timeout=35.0) as client:
+        async with httpx.AsyncClient(timeout=35.0, trust_env=False) as client:
             self._client = client
             self._base_url = base_url
             try:
@@ -273,7 +293,14 @@ class TelegramBridge:
                             f"{base_url}/getUpdates",
                             params={"offset": self._offset, "timeout": 25},
                         )
-                        data = resp.json() if resp.status_code == 200 else {}
+                        if resp.status_code != 200:
+                            logger.warning(
+                                "TelegramBridge getUpdates returned HTTP %s; backing off.",
+                                resp.status_code,
+                            )
+                            await asyncio.sleep(5.0)
+                            continue
+                        data = resp.json()
                         for upd in data.get("result") or []:
                             upd_id = int(upd.get("update_id", 0))
                             self._offset = max(self._offset, upd_id + 1)
