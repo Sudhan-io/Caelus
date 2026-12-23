@@ -29,6 +29,15 @@ from caelus.security.tool_registry import (
 
 RegistryPermissionTier = PermissionTier
 
+_UIA_INPUT_TOOLS: FrozenSet[str] = frozenset({
+    "uia_click_element",
+    "uia_click_mark",
+    "uia_type_field",
+    "uia_scroll",
+    "uia_drag",
+    "uia_hotkey",
+})
+
 
 class ProcessProtectionError(PermissionDeniedError, ToolExecutionError):
     """Raised when an attempt is made to kill a protected system or current process."""
@@ -998,6 +1007,11 @@ class PolicyAuthorizer:
             arguments = {**arguments, "x": mark["x"], "y": mark["y"]}
 
         # 4. Tiered Approval Engine
+        desktop_mode = (
+            self._firewall.get_desktop_control_mode()
+            if self._firewall is not None and hasattr(self._firewall, "get_desktop_control_mode")
+            else "drive"
+        )
         custom_approval_reason: Optional[str] = None
         force_prompt_approval = False
         if tool_name == "open_application":
@@ -1024,7 +1038,9 @@ class PolicyAuthorizer:
                 c_tier = PermissionTier.TIER_1_READ_ONLY
         approval_id: Optional[str] = None
         decision = "ALLOW"
-        if c_tier in (PermissionTier.TIER_2_MUTATION, PermissionTier.TIER_3_HIGH_IMPACT):
+        if tool_name in _UIA_INPUT_TOOLS and desktop_mode in ("dry_run", "guide"):
+            decision = "ALLOW_DRY_RUN" if desktop_mode == "dry_run" else "ALLOW_GUIDE"
+        elif c_tier in (PermissionTier.TIER_2_MUTATION, PermissionTier.TIER_3_HIGH_IMPACT):
             allowed_for_session = self.session_allowed_tools.get(session_id, set())
             scope_key = self.session_scope_key(tool_name, arguments, require_per_host=per_host_approval)
             is_session_allowed = (
@@ -1234,6 +1250,32 @@ class ToolExecutor:
     def register_custom_executor(self, tool_name: str, fn: Callable[[Dict[str, Any]], Any]) -> None:
         self.custom_executors[tool_name] = fn
 
+    def _get_desktop_mode(self) -> str:
+        if self._firewall is not None and hasattr(self._firewall, "get_desktop_control_mode"):
+            return self._firewall.get_desktop_control_mode()
+        return "drive"
+
+    def _get_excluded_apps(self) -> list[str]:
+        if self._firewall is not None and hasattr(self._firewall, "get_excluded_apps"):
+            return self._firewall.get_excluded_apps()
+        return []
+
+    @staticmethod
+    def _call_with_optional_excluded_apps(
+        fn: Callable[..., Any],
+        *args: Any,
+        excluded_apps: Optional[list[str]] = None,
+        **kwargs: Any,
+    ) -> Any:
+        if excluded_apps:
+            try:
+                return fn(*args, excluded_apps=excluded_apps, **kwargs)
+            except TypeError as exc:
+                if "excluded_apps" in str(exc):
+                    return fn(*args, **kwargs)
+                raise
+        return fn(*args, **kwargs)
+
     async def execute(
         self,
         tool_name: str,
@@ -1246,6 +1288,61 @@ class ToolExecutor:
             if hasattr(res, "__await__"):
                 return await res
             return res
+
+        desktop_mode = self._get_desktop_mode()
+        excluded_apps = self._get_excluded_apps()
+        if tool_name in _UIA_INPUT_TOOLS and desktop_mode in ("dry_run", "guide"):
+            import json
+            from caelus.security.log_scrubber import scrub_secrets_from_string
+
+            px: Optional[int] = None
+            py: Optional[int] = None
+            end_x: Optional[int] = None
+            end_y: Optional[int] = None
+            label = f"Execute {tool_name}"
+
+            if tool_name == "uia_click_element":
+                px, py = int(arguments["x"]), int(arguments["y"])
+                btn = str(arguments.get("button", "left"))
+                label = "Double-click here" if btn == "double" else ("Right-click here" if btn == "right" else "Click here")
+            elif tool_name == "uia_click_mark":
+                if "x" in arguments and "y" in arguments:
+                    px, py = int(arguments["x"]), int(arguments["y"])
+                else:
+                    mark = self.get_som_engine().resolve_mark(int(arguments["mark_id"]))
+                    px, py = int(mark["x"]), int(mark["y"])
+                btn = str(arguments.get("button", "left"))
+                label = "Double-click here" if btn == "double" else ("Right-click here" if btn == "right" else "Click here")
+            elif tool_name == "uia_type_field":
+                px, py = int(arguments["x"]), int(arguments["y"])
+                safe_preview = scrub_secrets_from_string(str(arguments.get("text", "")))[:40]
+                label = f"Type into this field ({safe_preview})" if safe_preview else "Type into this field"
+            elif tool_name == "uia_scroll":
+                px, py = int(arguments["x"]), int(arguments["y"])
+                direction = str(arguments.get("direction", "down"))
+                label = f"Scroll {direction} here"
+            elif tool_name == "uia_drag":
+                px, py = int(arguments["start_x"]), int(arguments["start_y"])
+                end_x, end_y = int(arguments["end_x"]), int(arguments["end_y"])
+                label = "Drag from here"
+            elif tool_name == "uia_hotkey":
+                keys = [str(k) for k in (arguments.get("keys") or [])]
+                label = f"Press {'+'.join(keys)}" if keys else "Press shortcut"
+
+            preview: Dict[str, Any] = {
+                "mode": desktop_mode,
+                "tool": tool_name,
+                "x": px,
+                "y": py,
+                "end_x": end_x,
+                "end_y": end_y,
+                "label": label,
+            }
+            if desktop_mode == "guide" and self._firewall is not None and self._firewall.on_guide_annotation is not None:
+                cb_res = self._firewall.on_guide_annotation(preview)
+                if hasattr(cb_res, "__await__"):
+                    await cb_res
+            return json.dumps({"mode": desktop_mode, "executed": False, "preview": preview}, ensure_ascii=False)
 
         if tool_name == "read_file":
             p = self.path_guard.authorize_path(arguments["path"], mode="read")
@@ -1629,12 +1726,22 @@ class ToolExecutor:
         if tool_name == "uia_inspect_window":
             from caelus.tools.uia import uia_inspect_window
             max_el = int(arguments.get("max_elements", 40))
-            return await asyncio.to_thread(uia_inspect_window, max_el)
+            return await asyncio.to_thread(
+                self._call_with_optional_excluded_apps,
+                uia_inspect_window,
+                max_el,
+                excluded_apps=excluded_apps,
+            )
 
         if tool_name == "screen_capture":
             from caelus.tools.vision_capture import capture_screen
             mon_idx = int(arguments.get("monitor_index", 0))
-            return await asyncio.to_thread(capture_screen, mon_idx)
+            return await asyncio.to_thread(
+                self._call_with_optional_excluded_apps,
+                capture_screen,
+                mon_idx,
+                excluded_apps=excluded_apps,
+            )
 
         if tool_name == "http_fetch":
             if _is_quarantined():
@@ -1659,11 +1766,13 @@ class ToolExecutor:
             from caelus.tools.uia import uia_click_element
             sid = getattr(self._firewall, "user_sid", None) if self._firewall is not None else None
             return await asyncio.to_thread(
+                self._call_with_optional_excluded_apps,
                 uia_click_element,
                 int(arguments["x"]),
                 int(arguments["y"]),
                 str(arguments.get("button", "left")),
                 sid,
+                excluded_apps=excluded_apps,
             )
 
         if tool_name in ("browser_navigate", "browser_inspect", "browser_extract", "browser_click", "browser_type", "browser_close"):
@@ -1724,6 +1833,7 @@ class ToolExecutor:
             sid = getattr(self._firewall, "user_sid", None) if self._firewall is not None else None
             ocr = self.get_ocr_engine()
             return await asyncio.to_thread(
+                self._call_with_optional_excluded_apps,
                 uia_type_field,
                 int(arguments["x"]),
                 int(arguments["y"]),
@@ -1733,24 +1843,28 @@ class ToolExecutor:
                 None,
                 True,
                 ocr,
+                excluded_apps=excluded_apps,
             )
 
         if tool_name == "uia_scroll":
             from caelus.tools.uia import uia_scroll
             sid = getattr(self._firewall, "user_sid", None) if self._firewall is not None else None
             return await asyncio.to_thread(
+                self._call_with_optional_excluded_apps,
                 uia_scroll,
                 int(arguments["x"]),
                 int(arguments["y"]),
                 str(arguments.get("direction", "down")),
                 int(arguments.get("clicks", 3)),
                 sid,
+                excluded_apps=excluded_apps,
             )
 
         if tool_name == "uia_drag":
             from caelus.tools.uia import uia_drag
             sid = getattr(self._firewall, "user_sid", None) if self._firewall is not None else None
             return await asyncio.to_thread(
+                self._call_with_optional_excluded_apps,
                 uia_drag,
                 int(arguments["start_x"]),
                 int(arguments["start_y"]),
@@ -1759,15 +1873,18 @@ class ToolExecutor:
                 str(arguments.get("button", "left")),
                 8,
                 sid,
+                excluded_apps=excluded_apps,
             )
 
         if tool_name == "uia_hotkey":
             from caelus.tools.uia import uia_hotkey
             sid = getattr(self._firewall, "user_sid", None) if self._firewall is not None else None
             return await asyncio.to_thread(
+                self._call_with_optional_excluded_apps,
                 uia_hotkey,
                 list(arguments["keys"]),
                 sid,
+                excluded_apps=excluded_apps,
             )
 
         if tool_name == "clipboard_read":
@@ -1789,10 +1906,20 @@ class ToolExecutor:
             max_marks = int(arguments.get("max_marks", 40))
 
             def _run_som() -> Dict[str, Any]:
-                cap = capture_screen(mon_idx)
+                cap = self._call_with_optional_excluded_apps(
+                    capture_screen, mon_idx, excluded_apps=excluded_apps
+                )
                 b64 = cap.get("image_base64") or ""
+                if not b64:
+                    data_url = str(cap.get("_multimodal_image_url") or "")
+                    if "," in data_url:
+                        b64 = data_url.split(",", 1)[1]
+                if not b64:
+                    raise ToolExecutionError("screen_som_annotate", "Screen capture returned empty image data.")
                 png_bytes = base64.b64decode(b64)
-                uia_res = uia_inspect_window(max_elements=max_marks)
+                uia_res = self._call_with_optional_excluded_apps(
+                    uia_inspect_window, max_elements=max_marks, excluded_apps=excluded_apps
+                )
                 if isinstance(uia_res, str):
                     try:
                         uia_res = json.loads(uia_res)
@@ -1812,13 +1939,15 @@ class ToolExecutor:
                     except OSError:
                         pass
                 transform = cap.get("transform") or {}
+                orig_x = int(transform.get("origin_x", cap.get("origin_x", 0)))
+                orig_y = int(transform.get("origin_y", cap.get("origin_y", 0)))
                 som = self.get_som_engine().annotate(
                     png_bytes,
                     uia_elements=uia_els,
                     ocr_boxes=ocr_boxes,
                     max_marks=max_marks,
-                    origin_x=int(transform.get("origin_x", 0)),
-                    origin_y=int(transform.get("origin_y", 0)),
+                    origin_x=orig_x,
+                    origin_y=orig_y,
                 )
                 return som.to_tool_payload()
 
@@ -1833,11 +1962,13 @@ class ToolExecutor:
                 mark = self.get_som_engine().resolve_mark(int(arguments["mark_id"]))
                 tx, ty = int(mark["x"]), int(mark["y"])
             return await asyncio.to_thread(
+                self._call_with_optional_excluded_apps,
                 uia_click_element,
                 tx,
                 ty,
                 str(arguments.get("button", "left")),
                 sid,
+                excluded_apps=excluded_apps,
             )
 
         if tool_name == "find_symbols":
@@ -1909,6 +2040,8 @@ class ExecutionFirewall:
         self.workspace_root = (workspace_root or Path.cwd()).resolve()
         self.user_sid = user_sid
         self.config = config
+        self.on_guide_annotation: Optional[Callable[[Dict[str, Any]], Any]] = None
+        self._desktop_control_mode_override: Optional[str] = None
         self.registry = registry or ToolRegistry.create_default()
         self.path_guard = path_guard or WindowsPathGuard(workspace_root=self.workspace_root)
         self.process_guard = process_guard or WindowsProcessGuard(workspace_root=self.workspace_root)
@@ -1951,6 +2084,34 @@ class ExecutionFirewall:
             workspace_root=self.workspace_root,
             path_guard=self.path_guard,
         )
+
+    def get_desktop_control_mode(self) -> str:
+        """Returns active desktop control mode: drive, guide, or dry_run."""
+        if self._desktop_control_mode_override in ("drive", "guide", "dry_run"):
+            return self._desktop_control_mode_override
+        mode = getattr(getattr(self.config, "desktop_control", None), "mode", "drive")
+        return mode if mode in ("drive", "guide", "dry_run") else "drive"
+
+    def set_desktop_control_mode(self, mode: str) -> str:
+        """Validates and updates desktop control mode."""
+        norm = str(mode or "").strip().lower()
+        if norm not in ("drive", "guide", "dry_run"):
+            raise ValueError(f"Unsupported desktop control mode '{mode}'. Expected 'drive', 'guide', or 'dry_run'.")
+        if self.config is not None:
+            dc = getattr(self.config, "desktop_control", None)
+            if dc is None:
+                from caelus.config import DesktopControlConfig
+                self.config.desktop_control = DesktopControlConfig(mode=norm)
+            else:
+                dc.mode = norm
+            self._desktop_control_mode_override = None
+        else:
+            self._desktop_control_mode_override = norm
+        return norm
+
+    def get_excluded_apps(self) -> list[str]:
+        """Returns configured excluded process names for screen capture and UIA."""
+        return list(getattr(getattr(self.config, "desktop_control", None), "excluded_apps", []) or [])
 
     def grant_session_allow(
         self,

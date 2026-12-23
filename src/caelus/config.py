@@ -271,6 +271,39 @@ class ProactiveConfig(BaseModel):
     max_ram_percent: float = Field(default=85.0, ge=50.0, le=98.0, description="Yield proactive work above this RAM percentage")
 
 
+DEFAULT_EXCLUDED_APPS: list[str] = [
+    "1password.exe",
+    "bitwarden.exe",
+    "keepass.exe",
+    "keepassxc.exe",
+    "dashlane.exe",
+    "lastpass.exe",
+    "enpass.exe",
+    "protonpass.exe",
+]
+
+
+class DesktopControlConfig(BaseModel):
+    """Configuration for desktop automation mode and privacy exclusions."""
+
+    mode: Literal["drive", "guide", "dry_run"] = Field(
+        default="drive",
+        description="Desktop control mode: drive (execute input), guide (highlight target on overlay without clicking), dry_run (preview only)",
+    )
+    excluded_apps: list[str] = Field(
+        default_factory=lambda: list(DEFAULT_EXCLUDED_APPS),
+        description="Process names excluded from screen capture and UIA inspection/input",
+    )
+    instant_commands_enabled: bool = Field(
+        default=True,
+        description="Allow fast deterministic routing for simple desktop navigation commands",
+    )
+    double_esc_abort: bool = Field(
+        default=True,
+        description="Allow rapid double-Esc press to trigger emergency UIA abort",
+    )
+
+
 class MessagingBridgeConfig(BaseModel):
     """Optional fail-closed messaging gateway settings (Telegram)."""
 
@@ -327,6 +360,10 @@ class CaelusConfig(BaseModel):
     mcp_servers: list["McpServerConfig"] = Field(default_factory=list, description="Configured stdio MCP servers")
     proactive: "ProactiveConfig" = Field(default_factory=lambda: ProactiveConfig(), description="Proactive intelligence configuration")
     messaging: MessagingBridgeConfig = Field(default_factory=MessagingBridgeConfig, description="Optional messaging bridge settings")
+    desktop_control: DesktopControlConfig = Field(
+        default_factory=DesktopControlConfig,
+        description="Desktop automation mode and privacy exclusion settings",
+    )
 
     @classmethod
     def load_from_file(cls, path: Optional[Path] = None) -> "CaelusConfig":

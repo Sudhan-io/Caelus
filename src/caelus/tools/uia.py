@@ -247,10 +247,27 @@ def _is_self_or_webview_descendant(pid: int, self_pids: Set[int]) -> bool:
     return False
 
 
+def _normalize_excluded_apps(excluded_apps: Optional[Iterable[str]]) -> Set[str]:
+    out: Set[str] = set()
+    for raw in excluded_apps or ():
+        name = str(raw or "").strip().lower()
+        if not name:
+            continue
+        out.add(name)
+        if name.endswith(".exe"):
+            stem = name[:-4]
+            if stem:
+                out.add(stem)
+        else:
+            out.add(f"{name}.exe")
+    return out
+
+
 def verify_target_not_self_or_protected(
     hwnd: int,
     blocked_hwnds: Optional[Iterable[int]] = None,
     blocked_pids: Optional[Iterable[int]] = None,
+    excluded_apps: Optional[Iterable[str]] = None,
 ) -> Tuple[int, int]:
     """Fail-closed anti-clickjacking check blocking CAELUS self-PIDs, WebView2 children, and WDA_EXCLUDEFROMCAPTURE windows."""
     if not hwnd:
@@ -267,6 +284,21 @@ def verify_target_not_self_or_protected(
                 f"Blocked: UIA target PID {check_pid} belongs to CAELUS or a protected system process."
             )
 
+    if excluded_apps:
+        excl_set = _normalize_excluded_apps(excluded_apps)
+        if excl_set:
+            for check_pid in {root_pid, child_pid}:
+                if check_pid <= 0:
+                    continue
+                try:
+                    pname = (psutil.Process(check_pid).name() or "").strip().lower()
+                except (psutil.NoSuchProcess, psutil.AccessDenied):
+                    continue
+                if pname in excl_set or (pname.endswith(".exe") and pname[:-4] in excl_set):
+                    raise PermissionDeniedError(
+                        f"Blocked: UIA target application '{pname}' is in desktop_control.excluded_apps."
+                    )
+
     if (
         _get_window_display_affinity(root_hwnd) == WDA_EXCLUDEFROMCAPTURE
         or _get_window_display_affinity(int(hwnd)) == WDA_EXCLUDEFROMCAPTURE
@@ -281,6 +313,7 @@ def check_point_target_safe(
     y: int,
     blocked_hwnds: Optional[Iterable[int]] = None,
     blocked_pids: Optional[Iterable[int]] = None,
+    excluded_apps: Optional[Iterable[str]] = None,
 ) -> Tuple[int, int, int]:
     """Resolves WindowFromPoint(x, y) and enforces self-PID/HWND anti-clickjacking."""
     user32, _ = _get_win32()
@@ -289,7 +322,10 @@ def check_point_target_safe(
     if not hwnd:
         raise PermissionDeniedError(f"No window found at screen coordinates ({x}, {y}).")
     root_hwnd, owner_pid = verify_target_not_self_or_protected(
-        int(hwnd), blocked_hwnds=blocked_hwnds, blocked_pids=blocked_pids
+        int(hwnd),
+        blocked_hwnds=blocked_hwnds,
+        blocked_pids=blocked_pids,
+        excluded_apps=excluded_apps,
     )
     return int(hwnd), root_hwnd, owner_pid
 
@@ -326,6 +362,7 @@ def uia_inspect_window(
     max_elements: int = 40,
     blocked_hwnds: Optional[Iterable[int]] = None,
     blocked_pids: Optional[Iterable[int]] = None,
+    excluded_apps: Optional[Iterable[str]] = None,
 ) -> str:
     """Inspects the active foreground window's controls (UIA-first, zero screenshot)."""
     if sys.platform != "win32":
@@ -333,7 +370,10 @@ def uia_inspect_window(
     user32, _ = _get_win32()
     fg_hwnd = user32.GetForegroundWindow()
     root_hwnd, owner_pid = verify_target_not_self_or_protected(
-        int(fg_hwnd), blocked_hwnds=blocked_hwnds, blocked_pids=blocked_pids
+        int(fg_hwnd),
+        blocked_hwnds=blocked_hwnds,
+        blocked_pids=blocked_pids,
+        excluded_apps=excluded_apps,
     )
 
     title_buf = ctypes.create_unicode_buffer(256)
@@ -402,6 +442,7 @@ def uia_click_element(
     user_sid: Optional[str] = None,
     blocked_hwnds: Optional[Iterable[int]] = None,
     blocked_pids: Optional[Iterable[int]] = None,
+    excluded_apps: Optional[Iterable[str]] = None,
 ) -> str:
     """Clicks physical screen coordinates (x, y) after anti-clickjacking & <10ms abort checks."""
     if sys.platform != "win32":
@@ -421,12 +462,12 @@ def uia_click_element(
             raise PermissionDeniedError("UIA action aborted via Ctrl+Alt+Esc.")
 
         _hwnd, root_hwnd, owner_pid = check_point_target_safe(
-            x, y, blocked_hwnds=blocked_hwnds, blocked_pids=blocked_pids
+            x, y, blocked_hwnds=blocked_hwnds, blocked_pids=blocked_pids, excluded_apps=excluded_apps
         )
         user32.SetCursorPos(int(x), int(y))
 
         _, root_now, _ = check_point_target_safe(
-            x, y, blocked_hwnds=blocked_hwnds, blocked_pids=blocked_pids
+            x, y, blocked_hwnds=blocked_hwnds, blocked_pids=blocked_pids, excluded_apps=excluded_apps
         )
         if root_now != root_hwnd:
             raise PermissionDeniedError("Target window changed under cursor before click (TOCTOU blocked).")
@@ -591,6 +632,7 @@ def uia_type_field(
     blocked_pids: Optional[Iterable[int]] = None,
     verify_readback: bool = True,
     ocr_engine: Optional[Any] = None,
+    excluded_apps: Optional[Iterable[str]] = None,
 ) -> str:
     """Focuses (x, y) and types text via SendInput with password-field block and per-key <10ms abort."""
     if sys.platform != "win32":
@@ -603,19 +645,28 @@ def uia_type_field(
             raise PermissionDeniedError("UIA typing aborted via Ctrl+Alt+Esc.")
 
         hwnd, root_hwnd, owner_pid = check_point_target_safe(
-            x, y, blocked_hwnds=blocked_hwnds, blocked_pids=blocked_pids
+            x, y, blocked_hwnds=blocked_hwnds, blocked_pids=blocked_pids, excluded_apps=excluded_apps
         )
         if _is_password_control(hwnd, x=x, y=y):
             raise PermissionDeniedError("Blocked: uia_type_field refuses to type into password fields.")
 
         uia_click_element(
-            x, y, button="left", user_sid=user_sid, blocked_hwnds=blocked_hwnds, blocked_pids=blocked_pids
+            x,
+            y,
+            button="left",
+            user_sid=user_sid,
+            blocked_hwnds=blocked_hwnds,
+            blocked_pids=blocked_pids,
+            excluded_apps=excluded_apps,
         )
 
         # Re-verify foreground window & focused control after clicking to defeat focus-steal
         fg_after = user32.GetForegroundWindow()
         verify_target_not_self_or_protected(
-            int(fg_after), blocked_hwnds=blocked_hwnds, blocked_pids=blocked_pids
+            int(fg_after),
+            blocked_hwnds=blocked_hwnds,
+            blocked_pids=blocked_pids,
+            excluded_apps=excluded_apps,
         )
         if _is_password_control(int(fg_after), x=x, y=y):
             raise PermissionDeniedError("Blocked: focused control is a password field.")
@@ -717,6 +768,7 @@ def uia_scroll(
     user_sid: Optional[str] = None,
     blocked_hwnds: Optional[Iterable[int]] = None,
     blocked_pids: Optional[Iterable[int]] = None,
+    excluded_apps: Optional[Iterable[str]] = None,
 ) -> str:
     """Scrolls at physical coordinates (x, y) via Win32 SendInput with anti-clickjacking & abort guard."""
     if sys.platform != "win32":
@@ -731,7 +783,7 @@ def uia_scroll(
         if is_abort_signaled(h_abort):
             raise PermissionDeniedError("UIA scroll aborted via Ctrl+Alt+Esc.")
         _hwnd, _root_hwnd, owner_pid = check_point_target_safe(
-            x, y, blocked_hwnds=blocked_hwnds, blocked_pids=blocked_pids
+            x, y, blocked_hwnds=blocked_hwnds, blocked_pids=blocked_pids, excluded_apps=excluded_apps
         )
         user32.SetCursorPos(int(x), int(y))
         MOUSEEVENTF_WHEEL = 0x0800
@@ -761,6 +813,7 @@ def uia_drag(
     user_sid: Optional[str] = None,
     blocked_hwnds: Optional[Iterable[int]] = None,
     blocked_pids: Optional[Iterable[int]] = None,
+    excluded_apps: Optional[Iterable[str]] = None,
 ) -> str:
     """Drags from (start_x, start_y) to (end_x, end_y) with start/end anti-clickjacking & abort guard."""
     if sys.platform != "win32":
@@ -776,10 +829,10 @@ def uia_drag(
         if is_abort_signaled(h_abort):
             raise PermissionDeniedError("UIA drag aborted via Ctrl+Alt+Esc.")
         _hwnd_s, _root_s, owner_pid = check_point_target_safe(
-            start_x, start_y, blocked_hwnds=blocked_hwnds, blocked_pids=blocked_pids
+            start_x, start_y, blocked_hwnds=blocked_hwnds, blocked_pids=blocked_pids, excluded_apps=excluded_apps
         )
         check_point_target_safe(
-            end_x, end_y, blocked_hwnds=blocked_hwnds, blocked_pids=blocked_pids
+            end_x, end_y, blocked_hwnds=blocked_hwnds, blocked_pids=blocked_pids, excluded_apps=excluded_apps
         )
         user32.SetCursorPos(int(start_x), int(start_y))
         inp_down = INPUT(type=0)
@@ -821,6 +874,7 @@ def uia_hotkey(
     user_sid: Optional[str] = None,
     blocked_hwnds: Optional[Iterable[int]] = None,
     blocked_pids: Optional[Iterable[int]] = None,
+    excluded_apps: Optional[Iterable[str]] = None,
 ) -> str:
     """Sends a bounded keyboard shortcut chord (e.g. ['ctrl', 'c']) to a verified foreground window."""
     if sys.platform != "win32":
@@ -837,7 +891,7 @@ def uia_hotkey(
             raise PermissionDeniedError("UIA hotkey aborted via Ctrl+Alt+Esc.")
         fg = int(user32.GetForegroundWindow())
         _, owner_pid = verify_target_not_self_or_protected(
-            fg, blocked_hwnds=blocked_hwnds, blocked_pids=blocked_pids
+            fg, blocked_hwnds=blocked_hwnds, blocked_pids=blocked_pids, excluded_apps=excluded_apps
         )
         if _is_password_control(fg):
             raise PermissionDeniedError("Blocked: focused control is a password field.")
