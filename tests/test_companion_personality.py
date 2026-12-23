@@ -57,7 +57,9 @@ def test_each_companion_has_unique_personality_and_prompt():
 
 def test_extract_interaction_trait_signals():
     assert extract_interaction_trait("Please keep it short and concise") is not None
-    assert extract_interaction_trait("Let's debug this Python architecture") is not None
+    assert extract_interaction_trait("Explain this step by step please") is not None
+    # Topic keywords alone should not pollute learned companion traits
+    assert extract_interaction_trait("Let's debug this Python architecture") is None
     assert extract_interaction_trait("ok") is None
 
 

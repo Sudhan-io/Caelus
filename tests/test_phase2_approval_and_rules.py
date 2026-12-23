@@ -132,6 +132,7 @@ def test_permission_explainer_redacts_secrets_and_preserves_risk():
 @pytest.mark.asyncio
 async def test_firewall_blocks_dangerous_command_and_trips_breaker(tmp_path):
     fw = ExecutionFirewall(workspace_root=tmp_path)
+    # 1. Dangerous commands are blocked immediately, without counting as explicit user denials
     for _ in range(3):
         with pytest.raises(PermissionDeniedError):
             await fw.authorize_tool_call(
@@ -139,8 +140,22 @@ async def test_firewall_blocks_dangerous_command_and_trips_breaker(tmp_path):
                 {"command": "python -c 'print(1)'"},
                 session_id="sess-cb",
             )
+    assert fw.denial_tracker.is_tripped("sess-cb") is False
+
+    # 2. Three consecutive explicit user denials DO trip the session circuit breaker
+    async def _deny(req: ApprovalRequest) -> ApprovalResponse:
+        return ApprovalResponse(request_id=req.request_id, approved=False, reason="denied by user")
+
+    fw.approval_manager.register_handler(_deny)
+    for _ in range(3):
+        with pytest.raises(PermissionDeniedError):
+            await fw.authorize_tool_call(
+                "write_file",
+                {"path": str(tmp_path / "blocked.txt"), "content": "x"},
+                session_id="sess-cb",
+            )
     assert fw.denial_tracker.is_tripped("sess-cb") is True
-    with pytest.raises(PermissionDeniedError, match="circuit breaker"):
+    with pytest.raises(PermissionDeniedError, match="repeated explicit denials"):
         await fw.authorize_tool_call(
             "get_system_metrics",
             {},

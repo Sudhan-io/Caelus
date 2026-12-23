@@ -179,8 +179,13 @@ async def test_orchestrator_preserves_full_raw_history_and_micro_compacts_mid_lo
     # Full raw history is preserved intact (non-destructive)
     assert any("Very old message turn 1" in (m.content or "") for m in history)
     assert any(m.role == Role.TOOL and len(m.content or "") == 20_000 for m in history)
-    # Outbound model projection on second call had micro-compacted tool output
-    assert any(m.role == Role.TOOL and "micro-compacted" in (m.content or "") for m in seen_histories[1])
+    # Outbound model projection on second call truncated the oversized tool output (before micro_compact)
+    assert any(
+        m.role == Role.TOOL
+        and len(m.content or "") < 20_000
+        and ("truncated newest tool output" in (m.content or "") or "micro-compacted" in (m.content or ""))
+        for m in seen_histories[1]
+    )
     store.close()
 
 
@@ -286,14 +291,14 @@ async def test_core_service_dispatch_turn_injects_context_and_respects_quarantin
         events_ok = [e async for e in svc.dispatch_turn("local API port", session_id="s1")]
         assert any(isinstance(e, TokenChunk) and e.text == "ok" for e in events_ok)
         assert len(captured_prompts) == 1
-        assert "<retrieved_context>" in captured_prompts[0]
+        assert '<retrieved_context integrity="untrusted">' in captured_prompts[0]
         assert "9443" in captured_prompts[0]
 
         # Quarantine blocks both dispatch_turn retrieval and search_local_history tool
         svc.set_quarantine_mode(True)
         events_q = [e async for e in svc.dispatch_turn("local API port", session_id="s1")]
         assert any(isinstance(e, TokenChunk) and e.text == "ok" for e in events_q)
-        assert "<retrieved_context>" not in captured_prompts[1]
+        assert "<retrieved_context" not in captured_prompts[1]
 
         from caelus.protocols import PermissionDeniedError
         with pytest.raises(PermissionDeniedError, match="(?i)quarantine"):

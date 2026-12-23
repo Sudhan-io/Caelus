@@ -207,10 +207,13 @@ async def test_tier_3_powershell_prohibited_command_rejected_by_firewall(tmp_pat
             turn_id="turn-ps-path",
         )
 
-    # Audit ledger records both execution attempts (each has intent + failure = 4 records)
+    # Pre-execution AST rejections fail closed in authorize_tool_call (1 DENY audit record each = 2 total)
     verify_res = firewall.audit_ledger.verify_integrity()
     assert verify_res.is_valid is True
-    assert verify_res.verified_records == 4
+    assert verify_res.verified_records == 2
+    audit_lines = firewall.audit_ledger.log_path.read_text(encoding="utf-8").splitlines()
+    assert len(audit_lines) == 2
+    assert all('"decision": "DENY"' in line and '"outcome": "DENIED"' in line for line in audit_lines)
 
 
 @pytest.mark.asyncio
@@ -300,10 +303,13 @@ async def test_powershell_foreach_object_rejected_by_firewall(tmp_path: Path):
             turn_id="turn-foreach-2",
         )
 
-    # Audit ledger records both execution attempts (each has intent + failure = 4 records)
+    # Pre-execution AST rejections fail closed in authorize_tool_call (1 DENY audit record each = 2 total)
     verify_res = firewall.audit_ledger.verify_integrity()
     assert verify_res.is_valid is True
-    assert verify_res.verified_records == 4
+    assert verify_res.verified_records == 2
+    audit_lines = firewall.audit_ledger.log_path.read_text(encoding="utf-8").splitlines()
+    assert len(audit_lines) == 2
+    assert all('"decision": "DENY"' in line and '"outcome": "DENIED"' in line for line in audit_lines)
 
 
 @pytest.mark.asyncio

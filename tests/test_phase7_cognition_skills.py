@@ -85,7 +85,13 @@ async def test_self_critique_gate_rejects_ungrounded_citation_and_triggers_corre
 
     events = []
     async for evt in orch.run_turn(
-        [ChatMessage(role=Role.USER, content="Summarize real notes")],
+        [
+            ChatMessage(
+                role=Role.SYSTEM,
+                content='<retrieved_context integrity="untrusted">real_notes.md: Verified content</retrieved_context>',
+            ),
+            ChatMessage(role=Role.USER, content="Summarize real notes"),
+        ],
         session_id="s-crit",
     ):
         events.append(evt)

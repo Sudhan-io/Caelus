@@ -266,7 +266,15 @@ class HybridRetriever:
 
         # If vector search produced no candidates or is unavailable, use pure lexical
         if not vector_candidates:
-            q_terms = {t for t in re.findall(r"[a-z0-9]{2,}", (query or "").lower())}
+            _STOPWORDS = {
+                "a", "an", "the", "is", "are", "was", "were", "be", "been", "being",
+                "what", "which", "who", "whom", "whose", "where", "when", "why", "how",
+                "this", "that", "these", "those", "my", "your", "our", "their", "its",
+                "on", "in", "at", "to", "for", "of", "with", "by", "from", "about",
+                "do", "does", "did", "can", "could", "will", "would", "should", "me",
+            }
+            raw_q_terms = {t for t in re.findall(r"[a-z0-9]{2,}", (query or "").lower())}
+            q_terms = (raw_q_terms - _STOPWORDS) or raw_q_terms
             filtered: List[MemoryRecord] = []
             for m in lexical_candidates:
                 if self._is_already_surfaced(seen_map, m):

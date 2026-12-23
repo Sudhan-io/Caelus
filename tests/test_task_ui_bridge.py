@@ -294,7 +294,9 @@ async def test_cli_plan_command_user_approved_execution(tmp_path):
     mock_gateway.openrouter = MagicMock(model="fallback-model")
     mock_gateway.policy = RoutingPolicy.AUTO_FALLBACK
 
-    repl = CaelusREPL(gateway=mock_gateway, console=console)
+    from caelus.security.firewall import ExecutionFirewall
+    fw = ExecutionFirewall(workspace_root=tmp_path)
+    repl = CaelusREPL(gateway=mock_gateway, console=console, firewall=fw)
     repl._auto_approve_plan = True
     if repl.firewall and repl.firewall.approval_manager:
         repl.firewall.approval_manager.register_handler(

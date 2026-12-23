@@ -44,8 +44,8 @@ class _FakeCmdResult:
 
 
 def test_is_unfinished_turn_tightened():
-    # No active tools -> never unfinished
-    assert _is_unfinished_turn("", has_active_tools=False) is False
+    # Empty reply is always unfinished (even without active tools); prose announcements are not
+    assert _is_unfinished_turn("", has_active_tools=False) is True
     assert _is_unfinished_turn("Let me check:", has_active_tools=False) is False
 
     # Empty with active tools -> unfinished
