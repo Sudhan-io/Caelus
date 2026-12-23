@@ -979,6 +979,25 @@ class NamedPipeServer:
                 payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": str(exc)}}
             self._write_frame(stream, Frame(frame_type=FrameType.RESPONSE, request_id=req_id, payload=payload))
 
+        elif method == "caelus.get_desktop_control":
+            try:
+                res = self.core_service.get_desktop_control_settings()
+                payload = {"jsonrpc": "2.0", "id": req_id, "result": res}
+            except Exception as exc:
+                payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": str(exc)}}
+            self._write_frame(stream, Frame(frame_type=FrameType.RESPONSE, request_id=req_id, payload=payload))
+
+        elif method == "caelus.update_desktop_control":
+            try:
+                p = params if isinstance(params, dict) else {}
+                res = self.core_service.update_desktop_control_settings(p)
+                payload = {"jsonrpc": "2.0", "id": req_id, "result": res}
+            except ValueError as ve:
+                payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32602, "message": str(ve)}}
+            except Exception as exc:
+                payload = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": str(exc)}}
+            self._write_frame(stream, Frame(frame_type=FrameType.RESPONSE, request_id=req_id, payload=payload))
+
         elif method == "caelus.list_workspace_files":
             def _run_list_workspace_files():
                 from pathlib import Path

@@ -95,6 +95,74 @@ def _extract_explicit_remember_statement(text: str) -> Optional[str]:
     return body or None
 
 
+_INSTANT_HOTKEY_COMMANDS: Dict[str, Tuple[List[str], str]] = {
+    "next tab": (["ctrl", "tab"], "Switched to next tab"),
+    "previous tab": (["ctrl", "shift", "tab"], "Switched to previous tab"),
+    "prev tab": (["ctrl", "shift", "tab"], "Switched to previous tab"),
+    "new tab": (["ctrl", "t"], "Opened a new tab"),
+    "reopen tab": (["ctrl", "shift", "t"], "Reopened closed tab"),
+    "reopen closed tab": (["ctrl", "shift", "t"], "Reopened closed tab"),
+    "go back": (["alt", "left"], "Navigated back"),
+    "navigate back": (["alt", "left"], "Navigated back"),
+    "go forward": (["alt", "right"], "Navigated forward"),
+    "navigate forward": (["alt", "right"], "Navigated forward"),
+    "refresh page": (["f5"], "Refreshed page"),
+    "reload page": (["f5"], "Refreshed page"),
+    "undo": (["ctrl", "z"], "Undid last action"),
+    "redo": (["ctrl", "y"], "Redid last action"),
+    "save file": (["ctrl", "s"], "Saved active file"),
+    "find on page": (["ctrl", "f"], "Opened find bar"),
+}
+_INSTANT_SCROLL_RE = re.compile(r"scroll\s+(up|down|left|right)(?:\s+(\d{1,2}))?")
+
+
+def _get_cursor_position_or_center() -> Tuple[int, int]:
+    """Returns current physical cursor coordinates on Windows, or (960, 540) fallback."""
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            class _POINT(ctypes.Structure):
+                _fields_ = [("x", wintypes.LONG), ("y", wintypes.LONG)]
+
+            user32 = ctypes.WinDLL("user32", use_last_error=True)
+            user32.GetCursorPos.argtypes = [ctypes.POINTER(_POINT)]
+            user32.GetCursorPos.restype = wintypes.BOOL
+            pt = _POINT()
+            if user32.GetCursorPos(ctypes.byref(pt)):
+                return int(pt.x), int(pt.y)
+        except Exception:
+            pass
+    return (960, 540)
+
+
+def _match_instant_desktop_command(text: str) -> Optional[Tuple[str, Dict[str, Any], str]]:
+    """Matches short, unambiguous imperative desktop commands (never questions)."""
+    raw = (text or "").strip()
+    if not raw or raw.endswith("?"):
+        return None
+    clean = re.sub(r"\s+", " ", raw.lower()).rstrip(".! ")
+    clean = re.sub(r"^please\s+", "", clean)
+    if not clean:
+        return None
+    hk = _INSTANT_HOTKEY_COMMANDS.get(clean)
+    if hk is not None:
+        keys, label = hk
+        return ("uia_hotkey", {"keys": list(keys)}, label)
+    m_scroll = _INSTANT_SCROLL_RE.fullmatch(clean)
+    if m_scroll:
+        direction = m_scroll.group(1)
+        clicks = max(1, min(10, int(m_scroll.group(2)))) if m_scroll.group(2) else 3
+        cx, cy = _get_cursor_position_or_center()
+        return (
+            "uia_scroll",
+            {"x": cx, "y": cy, "direction": direction, "clicks": clicks},
+            f"Scrolled {direction}",
+        )
+    return None
+
+
 def _build_user_message_content(text_content: str, image_data_url: Optional[str]) -> Any:
     """Builds either plain text or a multimodal content block list when a valid image data URL is provided."""
     if (
@@ -364,6 +432,11 @@ class CaelusCoreService:
         )
         if getattr(self.firewall, "config", None) is None:
             self.firewall.config = self.cfg
+        if self.firewall is not None and hasattr(self.firewall, "on_guide_annotation"):
+            self.firewall.on_guide_annotation = lambda preview: self._emit_event(
+                "overlay_guide",
+                dict(preview) if isinstance(preview, dict) else {"preview": str(preview)},
+            )
 
         self.memory_store = memory_store
         self.embedding_engine: Optional[EmbeddingEngine] = None
@@ -690,6 +763,67 @@ class CaelusCoreService:
         logger.info("Workspace root updated: %s", ws_path)
         return {"workspace_root": str(ws_path)}
 
+    def get_desktop_control_settings(self) -> Dict[str, Any]:
+        """Returns current desktop control mode, privacy exclusions, and instant-command flags."""
+        dc = getattr(self.cfg, "desktop_control", None)
+        mode = (
+            self.firewall.get_desktop_control_mode()
+            if (self.firewall is not None and hasattr(self.firewall, "get_desktop_control_mode"))
+            else getattr(dc, "mode", "drive")
+        )
+        return {
+            "mode": mode,
+            "excluded_apps": list(getattr(dc, "excluded_apps", []) or []),
+            "instant_commands_enabled": bool(getattr(dc, "instant_commands_enabled", True)),
+            "double_esc_abort": bool(getattr(dc, "double_esc_abort", True)),
+        }
+
+    def update_desktop_control_settings(self, updates: Dict[str, Any]) -> Dict[str, Any]:
+        """Updates and persists desktop control settings, syncing ExecutionFirewall mode live."""
+        from caelus.config import DesktopControlConfig
+
+        if getattr(self.cfg, "desktop_control", None) is None:
+            self.cfg.desktop_control = DesktopControlConfig()
+        dc = self.cfg.desktop_control
+
+        if "mode" in updates and updates["mode"] is not None:
+            clean_mode = str(updates["mode"]).strip().lower()
+            if clean_mode not in ("drive", "guide", "dry_run"):
+                raise ValueError(
+                    f"Unsupported desktop control mode '{updates['mode']}'. Expected 'drive', 'guide', or 'dry_run'."
+                )
+            dc.mode = clean_mode
+            if self.firewall is not None and hasattr(self.firewall, "set_desktop_control_mode"):
+                self.firewall.set_desktop_control_mode(clean_mode)
+
+        if "excluded_apps" in updates and updates["excluded_apps"] is not None:
+            raw_excl = updates["excluded_apps"]
+            if isinstance(raw_excl, str):
+                items = [part.strip() for part in raw_excl.split(",")]
+            elif isinstance(raw_excl, list):
+                items = [str(part).strip() for part in raw_excl]
+            else:
+                raise ValueError("excluded_apps must be a list of strings or a comma-separated string.")
+            seen_lower: set[str] = set()
+            deduped: List[str] = []
+            for item in items:
+                if not item:
+                    continue
+                low = item.lower()
+                if low not in seen_lower:
+                    seen_lower.add(low)
+                    deduped.append(item)
+            dc.excluded_apps = deduped
+
+        if "instant_commands_enabled" in updates and updates["instant_commands_enabled"] is not None:
+            dc.instant_commands_enabled = bool(updates["instant_commands_enabled"])
+
+        if "double_esc_abort" in updates and updates["double_esc_abort"] is not None:
+            dc.double_esc_abort = bool(updates["double_esc_abort"])
+
+        self._save_config()
+        return self.get_desktop_control_settings()
+
     def set_policy(self, policy_str: str) -> str:
         """Updates the persistent ModelGateway routing policy."""
         clean = (policy_str or "").strip().lower()
@@ -908,6 +1042,7 @@ class CaelusCoreService:
                 "kokoro_ready": kokoro_ready,
                 "tts_model_path": str(speech_cfg.resolved_tts_model_path) if (speech_cfg and speech_cfg.resolved_tts_model_path) else None,
             },
+            "desktop_control": self.get_desktop_control_settings(),
         }
 
     async def complete_onboarding(self, payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -1207,6 +1342,11 @@ class CaelusCoreService:
                     self.firewall.audit_ledger = self.audit_ledger
                 if getattr(self.firewall, "obsidian_vault", None) is None and self.obsidian_vault:
                     self.firewall.obsidian_vault = self.obsidian_vault
+                if hasattr(self.firewall, "on_guide_annotation"):
+                    self.firewall.on_guide_annotation = lambda preview: self._emit_event(
+                        "overlay_guide",
+                        dict(preview) if isinstance(preview, dict) else {"preview": str(preview)},
+                    )
         except Exception:
             pass
 
@@ -2130,6 +2270,73 @@ class CaelusCoreService:
                     tool_calls_executed=0,
                     turn_counter=1,
                     model="local_memory",
+                )
+                return
+
+            instant_enabled = bool(
+                getattr(getattr(self.cfg, "desktop_control", None), "instant_commands_enabled", True)
+            )
+            instant_cmd = (
+                _match_instant_desktop_command(query)
+                if (
+                    not image_data_url
+                    and not self.quarantine_mode
+                    and instant_enabled
+                    and bool(getattr(self.cfg, "enable_tools_in_chat", True))
+                    and self.firewall is not None
+                )
+                else None
+            )
+            if instant_cmd is not None:
+                tool_name, tool_args, friendly_label = instant_cmd
+                tool_count = 0
+                try:
+                    inst_res = await self.firewall.execute_tool(
+                        tool_name,
+                        dict(tool_args),
+                        session_id=session_id,
+                        turn_id="instant",
+                        role_id=role_policy.id.value,
+                    )
+                    tool_count = 1
+                    reply_text = f"{friendly_label}."
+                    if isinstance(inst_res, str):
+                        try:
+                            parsed = json.loads(inst_res)
+                            if isinstance(parsed, dict) and parsed.get("executed") is False and "preview" in parsed:
+                                preview_mode = str(parsed.get("mode") or "dry_run")
+                                preview_label = (
+                                    (parsed.get("preview") or {}).get("label") or friendly_label
+                                )
+                                if preview_mode == "guide":
+                                    reply_text = (
+                                        f"[Guide Mode] {preview_label} (highlighted on screen, no input sent)."
+                                    )
+                                else:
+                                    reply_text = (
+                                        f"[Dry-Run] {preview_label} (preview only, no input sent)."
+                                    )
+                        except (json.JSONDecodeError, TypeError):
+                            pass
+                except PermissionDeniedError as exc:
+                    tool_count = 0
+                    reply_text = f"Action blocked: {exc}"
+
+                history.append(ChatMessage(role=Role.USER, content=query))
+                history.append(ChatMessage(role=Role.ASSISTANT, content=reply_text))
+                if self.memory_store and not self.quarantine_mode:
+                    try:
+                        await self.memory_store.save_session(session_id, history, role_id=role_policy.id.value)
+                    except TypeError:
+                        await self.memory_store.save_session(session_id, history)
+                    except Exception as s_err:
+                        logger.warning("Failed saving session history: %s", s_err)
+                yield TokenChunk(text=reply_text)
+                yield TurnCompleted(
+                    final_text=reply_text,
+                    tool_calls_executed=tool_count,
+                    turn_counter=1,
+                    model="instant_router",
                 )
                 return
 
@@ -3310,10 +3517,25 @@ class CaelusCoreService:
         from caelus.tools.vision_capture import capture_screen
 
         def _capture() -> Dict[str, Any]:
-            cap = capture_screen(int(monitor_index))
+            excluded = (
+                self.firewall.get_excluded_apps()
+                if (self.firewall is not None and hasattr(self.firewall, "get_excluded_apps"))
+                else []
+            )
+            try:
+                cap = capture_screen(int(monitor_index), excluded_apps=excluded)
+            except TypeError:
+                cap = capture_screen(int(monitor_index))
             b64 = cap.get("image_base64") or ""
+            if not b64:
+                data_url = str(cap.get("_multimodal_image_url") or "")
+                if "," in data_url:
+                    b64 = data_url.split(",", 1)[1]
             png_bytes = base64.b64decode(b64)
-            raw_uia = uia_inspect_window(max_elements=25)
+            try:
+                raw_uia = uia_inspect_window(max_elements=25, excluded_apps=excluded)
+            except TypeError:
+                raw_uia = uia_inspect_window(max_elements=25)
             if isinstance(raw_uia, str):
                 try:
                     uia_res = json.loads(raw_uia)
@@ -3348,8 +3570,8 @@ class CaelusCoreService:
                 uia_elements=uia_els,
                 ocr_boxes=ocr_boxes,
                 max_marks=30,
-                origin_x=int(transform.get("origin_x", 0)),
-                origin_y=int(transform.get("origin_y", 0)),
+                origin_x=int(transform.get("origin_x", cap.get("origin_x", 0))),
+                origin_y=int(transform.get("origin_y", cap.get("origin_y", 0))),
             )
             win_title = str(uia_res.get("window_title") or "Active Screen")
             summary = f"Window: {win_title} ({len(som.marks)} SoM marks, {len(ocr_boxes)} OCR lines)"

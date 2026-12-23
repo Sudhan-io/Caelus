@@ -34,6 +34,7 @@ pub struct AppState {
     pub daemon_boot: Arc<std::sync::Mutex<DaemonBootStatus>>,
     pub active_sessions: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     pub ptt_held: Arc<std::sync::atomic::AtomicBool>,
+    pub double_esc_abort: Arc<std::sync::atomic::AtomicBool>,
 }
 
 fn get_companion_pos_path() -> std::path::PathBuf {
@@ -195,6 +196,150 @@ fn signal_hardware_abort_event() {
             }
         }
     }
+}
+
+fn trigger_emergency_abort(app: &AppHandle) {
+    signal_hardware_abort_event();
+    if let Some(ov) = app.get_webview_window("overlay") {
+        let _ = ov.hide();
+    }
+    if let Some(st) = app.try_state::<AppState>() {
+        if let Ok(mut pending) = st.pending_approvals.lock() {
+            pending.clear();
+        }
+        let active_sids: Vec<String> = st
+            .active_sessions
+            .lock()
+            .map(|s| s.iter().cloned().collect())
+            .unwrap_or_default();
+        let c = Arc::clone(&st.client);
+        std::thread::spawn(move || {
+            for sid in active_sids {
+                let _ = c.cancel_turn(&sid);
+            }
+            let _ = c.cancel_turn("desktop-client");
+            let _ = c.cancel_turn("companion-pill");
+            if c.probe_pipe_exists() {
+                let _ = c.call_rpc("caelus.voice_stop", serde_json::json!({}));
+            }
+        });
+    }
+    let _ = app.emit("caelus://emergency-abort", ());
+}
+
+fn spawn_double_esc_monitor(app: AppHandle, enabled: Arc<std::sync::atomic::AtomicBool>) {
+    #[cfg(target_os = "windows")]
+    {
+        std::thread::Builder::new()
+            .name("caelus-double-esc-monitor".to_string())
+            .spawn(move || {
+                const VK_ESCAPE: i32 = 0x1B;
+                #[link(name = "user32")]
+                extern "system" {
+                    fn GetAsyncKeyState(v_key: i32) -> i16;
+                }
+                let mut was_down = false;
+                let mut last_press: Option<std::time::Instant> = None;
+                loop {
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                    let is_down = unsafe { (GetAsyncKeyState(VK_ESCAPE) as u16) & 0x8000 != 0 };
+                    if is_down && !was_down {
+                        if enabled.load(std::sync::atomic::Ordering::Relaxed) {
+                            let now = std::time::Instant::now();
+                            let is_double = last_press
+                                .map(|prev| {
+                                    let elapsed = now.duration_since(prev);
+                                    elapsed >= std::time::Duration::from_millis(40)
+                                        && elapsed <= std::time::Duration::from_millis(400)
+                                })
+                                .unwrap_or(false);
+                            if is_double {
+                                last_press = None;
+                                signal_hardware_abort_event();
+                                let overlay_vis = app
+                                    .get_webview_window("overlay")
+                                    .and_then(|ov| ov.is_visible().ok())
+                                    .unwrap_or(false);
+                                let has_active_work = overlay_vis
+                                    || app
+                                        .try_state::<AppState>()
+                                        .map(|st| {
+                                            let active_non_empty = st
+                                                .active_sessions
+                                                .lock()
+                                                .map(|s| !s.is_empty())
+                                                .unwrap_or(false);
+                                            let pending_non_empty = st
+                                                .pending_approvals
+                                                .lock()
+                                                .map(|p| !p.is_empty())
+                                                .unwrap_or(false);
+                                            active_non_empty || pending_non_empty
+                                        })
+                                        .unwrap_or(false);
+                                if has_active_work {
+                                    trigger_emergency_abort(&app);
+                                }
+                            } else {
+                                last_press = Some(now);
+                            }
+                        } else {
+                            last_press = None;
+                        }
+                    }
+                    was_down = is_down;
+                }
+            })
+            .ok();
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = app;
+        let _ = enabled;
+    }
+}
+
+fn load_double_esc_abort() -> bool {
+    let path = get_caelus_config_path();
+    if path.exists() {
+        if let Ok(content) = std::fs::read_to_string(&path) {
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&content) {
+                return val
+                    .get("desktop_control")
+                    .and_then(|d| d.get("double_esc_abort"))
+                    .and_then(|b| b.as_bool())
+                    .unwrap_or(true);
+            }
+        }
+    }
+    true
+}
+
+#[tauri::command]
+fn hide_overlay(app: AppHandle) -> Result<(), String> {
+    if let Some(ov) = app.get_webview_window("overlay") {
+        let _ = ov.hide();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn get_desktop_control(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    call_daemon_rpc(&state, "caelus.get_desktop_control", serde_json::json!({}), 10).await
+}
+
+#[tauri::command]
+async fn update_desktop_control(
+    state: State<'_, AppState>,
+    updates: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let res = call_daemon_rpc(&state, "caelus.update_desktop_control", updates.clone(), 10).await?;
+    if let Some(flag) = res.get("double_esc_abort").and_then(|v| v.as_bool()) {
+        state
+            .double_esc_abort
+            .store(flag, std::sync::atomic::Ordering::SeqCst);
+    }
+    Ok(res)
 }
 
 fn open_or_focus_main_dashboard(app: &AppHandle) -> Result<(), String> {
@@ -1428,7 +1573,6 @@ async fn start_ollama(url: Option<String>) -> Result<serde_json::Value, String> 
             if let Ok(pf) = std::env::var("ProgramFiles") {
                 candidates.push(format!(r"{}\Ollama\ollama.exe", pf));
             }
-            candidates.push(r"D:\Ollama\ollama.exe".to_string());
             candidates.push("ollama.exe".to_string());
             candidates.push("ollama".to_string());
 
@@ -2121,6 +2265,7 @@ pub fn run() {
         daemon_boot,
         active_sessions: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
         ptt_held: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        double_esc_abort: Arc::new(std::sync::atomic::AtomicBool::new(load_double_esc_abort())),
     };
 
     tauri::Builder::default()
@@ -2151,32 +2296,7 @@ pub fn run() {
                             .and_then(|st| st.hotkeys.lock().ok().and_then(|g| g.cycle_hotkey.parse::<Shortcut>().ok()));
 
                         if Some(*shortcut) == abort_sc {
-                            signal_hardware_abort_event();
-                            if let Some(ov) = app.get_webview_window("overlay") {
-                                let _ = ov.hide();
-                            }
-                            if let Some(st) = app.try_state::<AppState>() {
-                                if let Ok(mut pending) = st.pending_approvals.lock() {
-                                    pending.clear();
-                                }
-                                let active_sids: Vec<String> = st
-                                    .active_sessions
-                                    .lock()
-                                    .map(|s| s.iter().cloned().collect())
-                                    .unwrap_or_default();
-                                let c = Arc::clone(&st.client);
-                                std::thread::spawn(move || {
-                                    for sid in active_sids {
-                                        let _ = c.cancel_turn(&sid);
-                                    }
-                                    let _ = c.cancel_turn("desktop-client");
-                                    let _ = c.cancel_turn("companion-pill");
-                                    if c.probe_pipe_exists() {
-                                        let _ = c.call_rpc("caelus.voice_stop", serde_json::json!({}));
-                                    }
-                                });
-                            }
-                            let _ = app.emit("caelus://emergency-abort", ());
+                            trigger_emergency_abort(app);
                         } else if Some(*shortcut) == ptt_sc {
                             // Debounce against OS auto-repeat while key is held down
                             let rising_edge = app
@@ -2309,6 +2429,10 @@ pub fn run() {
                 let _ = companion.center();
             }
 
+            if let Some(st) = app.try_state::<AppState>() {
+                spawn_double_esc_monitor(app.handle().clone(), Arc::clone(&st.double_esc_abort));
+            }
+
             // Forward unsolicited daemon push frames (ApprovalRequest, EventPush) to frontend
             let app_handle_push = app.handle().clone();
             if let Some(st) = app.try_state::<AppState>() {
@@ -2395,6 +2519,61 @@ pub fn run() {
                                         }
                                         "PROACTIVE_NOTIFICATION" | "proactive_notification" => {
                                             let _ = app_handle_push.emit("caelus://proactive-notification", data.clone());
+                                        }
+                                        "overlay_guide" => {
+                                            let app_ui = app_handle_push.clone();
+                                            let guide_val = data.clone();
+                                            let _ = app_handle_push.run_on_main_thread(move || {
+                                                let x = guide_val.get("x").and_then(|v| v.as_i64());
+                                                let y = guide_val.get("y").and_then(|v| v.as_i64());
+                                                let end_x = guide_val.get("end_x").and_then(|v| v.as_i64());
+                                                let end_y = guide_val.get("end_y").and_then(|v| v.as_i64());
+                                                let mut local_x = x;
+                                                let mut local_y = y;
+                                                let mut local_end_x = end_x;
+                                                let mut local_end_y = end_y;
+
+                                                if let Some(ov) = app_ui.get_webview_window("overlay") {
+                                                    if let (Some(px), Some(py)) = (x, y) {
+                                                        if let Ok(monitors) = ov.available_monitors() {
+                                                            for m in monitors {
+                                                                let mp = m.position();
+                                                                let ms = m.size();
+                                                                if px >= mp.x as i64
+                                                                    && px < (mp.x as i64 + ms.width as i64)
+                                                                    && py >= mp.y as i64
+                                                                    && py < (mp.y as i64 + ms.height as i64)
+                                                                {
+                                                                    let _ = ov.set_position(tauri::Position::Physical(*mp));
+                                                                    let _ = ov.set_size(tauri::Size::Physical(*ms));
+                                                                    local_x = Some(px - mp.x as i64);
+                                                                    local_y = Some(py - mp.y as i64);
+                                                                    if let (Some(ex), Some(ey)) = (end_x, end_y) {
+                                                                        local_end_x = Some(ex - mp.x as i64);
+                                                                        local_end_y = Some(ey - mp.y as i64);
+                                                                    }
+                                                                    break;
+                                                                }
+                                                            }
+                                                        }
+                                                    } else if let Ok(Some(m)) = ov.primary_monitor() {
+                                                        let _ = ov.set_position(tauri::Position::Physical(*m.position()));
+                                                        let _ = ov.set_size(tauri::Size::Physical(*m.size()));
+                                                    }
+                                                    let _ = ov.show();
+                                                }
+
+                                                let payload = serde_json::json!({
+                                                    "mode": guide_val.get("mode").and_then(|v| v.as_str()).unwrap_or("guide"),
+                                                    "tool": guide_val.get("tool").and_then(|v| v.as_str()).unwrap_or(""),
+                                                    "label": guide_val.get("label").and_then(|v| v.as_str()).unwrap_or(""),
+                                                    "x": local_x,
+                                                    "y": local_y,
+                                                    "end_x": local_end_x,
+                                                    "end_y": local_end_y,
+                                                });
+                                                let _ = app_ui.emit("caelus://overlay-guide", payload);
+                                            });
                                         }
                                         _ => {}
                                     }
@@ -2535,6 +2714,9 @@ pub fn run() {
             get_voice_settings,
             update_voice_settings,
             speak_test,
+            hide_overlay,
+            get_desktop_control,
+            update_desktop_control,
             exit_application
         ])
         .run(tauri::generate_context!())

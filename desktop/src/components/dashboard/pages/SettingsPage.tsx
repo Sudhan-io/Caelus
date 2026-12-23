@@ -122,10 +122,38 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   });
   const [voiceStatus, setVoiceStatus] = useState<string>("");
   const [voiceTestBusy, setVoiceTestBusy] = useState<boolean>(false);
+  const [desktopMode, setDesktopMode] = useState<"drive" | "guide" | "dry_run">("drive");
+  const [excludedAppsText, setExcludedAppsText] = useState<string>(
+    "1password.exe, bitwarden.exe, keepass.exe, keepassxc.exe"
+  );
+  const [instantCommandsEnabled, setInstantCommandsEnabled] = useState<boolean>(true);
+  const [doubleEscAbort, setDoubleEscAbort] = useState<boolean>(true);
+  const [desktopControlStatus, setDesktopControlStatus] = useState<string>("");
+  const [savingDesktopControl, setSavingDesktopControl] = useState<boolean>(false);
 
   useEffect(() => {
     if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window) || !daemonConnected) return;
     import("@tauri-apps/api/core").then(async ({ invoke }) => {
+      try {
+        const dc = await invoke<{
+          mode?: "drive" | "guide" | "dry_run";
+          excluded_apps?: string[];
+          instant_commands_enabled?: boolean;
+          double_esc_abort?: boolean;
+        }>("get_desktop_control");
+        if (dc?.mode === "drive" || dc?.mode === "guide" || dc?.mode === "dry_run") {
+          setDesktopMode(dc.mode);
+        }
+        if (Array.isArray(dc?.excluded_apps)) {
+          setExcludedAppsText(dc.excluded_apps.join(", "));
+        }
+        if (typeof dc?.instant_commands_enabled === "boolean") {
+          setInstantCommandsEnabled(dc.instant_commands_enabled);
+        }
+        if (typeof dc?.double_esc_abort === "boolean") {
+          setDoubleEscAbort(dc.double_esc_abort);
+        }
+      } catch {}
       try {
         const res = await invoke<{
           telegram_enabled?: boolean;
@@ -166,6 +194,62 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       setVoiceStatus("Voice settings saved.");
     } catch (err) {
       setVoiceStatus(`Failed to save voice settings: ${String(err)}`);
+    }
+  };
+
+  const handleSaveDesktopControl = async (
+    patch?: Partial<{
+      mode: "drive" | "guide" | "dry_run";
+      excluded_apps: string[];
+      instant_commands_enabled: boolean;
+      double_esc_abort: boolean;
+    }>
+  ) => {
+    const parsedExcluded = excludedAppsText
+      .split(/[,\n]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const updates = {
+      mode: patch?.mode ?? desktopMode,
+      excluded_apps: patch?.excluded_apps ?? parsedExcluded,
+      instant_commands_enabled: patch?.instant_commands_enabled ?? instantCommandsEnabled,
+      double_esc_abort: patch?.double_esc_abort ?? doubleEscAbort,
+    };
+    if (patch?.mode) setDesktopMode(patch.mode);
+    if (typeof patch?.instant_commands_enabled === "boolean") {
+      setInstantCommandsEnabled(patch.instant_commands_enabled);
+    }
+    if (typeof patch?.double_esc_abort === "boolean") {
+      setDoubleEscAbort(patch.double_esc_abort);
+    }
+    if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) return;
+    setSavingDesktopControl(true);
+    setDesktopControlStatus("");
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      const res = await invoke<{
+        mode?: "drive" | "guide" | "dry_run";
+        excluded_apps?: string[];
+        instant_commands_enabled?: boolean;
+        double_esc_abort?: boolean;
+      }>("update_desktop_control", { updates });
+      if (res?.mode === "drive" || res?.mode === "guide" || res?.mode === "dry_run") {
+        setDesktopMode(res.mode);
+      }
+      if (Array.isArray(res?.excluded_apps)) {
+        setExcludedAppsText(res.excluded_apps.join(", "));
+      }
+      if (typeof res?.instant_commands_enabled === "boolean") {
+        setInstantCommandsEnabled(res.instant_commands_enabled);
+      }
+      if (typeof res?.double_esc_abort === "boolean") {
+        setDoubleEscAbort(res.double_esc_abort);
+      }
+      setDesktopControlStatus("Desktop control settings saved.");
+    } catch (err) {
+      setDesktopControlStatus(`Failed to save: ${String(err)}`);
+    } finally {
+      setSavingDesktopControl(false);
     }
   };
 
@@ -679,6 +763,115 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   </div>
                 </div>
               )}
+
+              <div className="card-cockpit setting-group-card">
+                <div className="card-header">
+                  <span className="card-badge">Desktop Control &amp; Privacy</span>
+                </div>
+                <div className="setting-control-row">
+                  <div className="control-label-box">
+                    <span className="control-name">Control Mode</span>
+                    <span className="control-sub">
+                      {desktopMode === "drive"
+                        ? "Executes desktop actions with safety approvals"
+                        : desktopMode === "guide"
+                        ? "Highlights where to click/type on screen without taking control"
+                        : "Previews planned desktop actions in chat only"}
+                    </span>
+                  </div>
+                  <div className="segmented-selector">
+                    {(
+                      [
+                        { id: "drive", label: "Drive" },
+                        { id: "guide", label: "Guide" },
+                        { id: "dry_run", label: "Dry-Run" },
+                      ] as const
+                    ).map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        disabled={savingDesktopControl}
+                        className={`seg-btn ${desktopMode === m.id ? "active" : ""}`}
+                        onClick={() => void handleSaveDesktopControl({ mode: m.id })}
+                      >
+                        {m.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="setting-control-row">
+                  <div className="control-label-box">
+                    <span className="control-name">Zero-latency instant commands</span>
+                    <span className="control-sub">
+                      Route next tab, scroll down, undo, refresh page directly without waiting for the LLM
+                    </span>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={instantCommandsEnabled}
+                    disabled={savingDesktopControl}
+                    onChange={(e) =>
+                      void handleSaveDesktopControl({ instant_commands_enabled: e.target.checked })
+                    }
+                  />
+                </div>
+
+                <div className="setting-control-row">
+                  <div className="control-label-box">
+                    <span className="control-name">Double-Esc panic stop</span>
+                    <span className="control-sub">
+                      Tap Esc twice rapidly to abort active desktop automation alongside Ctrl+Alt+Esc
+                    </span>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={doubleEscAbort}
+                    disabled={savingDesktopControl}
+                    onChange={(e) =>
+                      void handleSaveDesktopControl({ double_esc_abort: e.target.checked })
+                    }
+                  />
+                </div>
+
+                <div className="setting-control-row" style={{ alignItems: "flex-start" }}>
+                  <div className="control-label-box">
+                    <span className="control-name">Excluded Apps (Capture &amp; UIA Blocklist)</span>
+                    <span className="control-sub">Comma-separated process names blocked from screen capture and UIA</span>
+                  </div>
+                  <div style={{ display: "flex", gap: "8px", alignItems: "center", flex: 1, maxWidth: "420px" }}>
+                    <input
+                      type="text"
+                      className="onboarding-input font-mono"
+                      value={excludedAppsText}
+                      onChange={(e) => setExcludedAppsText(e.target.value)}
+                      placeholder="1password.exe, bitwarden.exe, keepassxc.exe"
+                      style={{ flex: 1, fontSize: "12px" }}
+                    />
+                    <button
+                      type="button"
+                      className="noir-btn-secondary"
+                      disabled={savingDesktopControl}
+                      onClick={() => void handleSaveDesktopControl()}
+                    >
+                      Save Blocklist
+                    </button>
+                  </div>
+                </div>
+                {desktopControlStatus && (
+                  <div
+                    style={{
+                      fontSize: "12px",
+                      paddingTop: "4px",
+                      color: desktopControlStatus.toLowerCase().includes("failed")
+                        ? "#fda4af"
+                        : "var(--status-emerald)",
+                    }}
+                  >
+                    {desktopControlStatus}
+                  </div>
+                )}
+              </div>
 
               <div className="card-cockpit setting-group-card">
                 <div className="setting-control-row" style={{ marginBottom: "10px" }}>
