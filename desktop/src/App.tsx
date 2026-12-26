@@ -1084,6 +1084,7 @@ export default function App() {
 
     const myTurnSeq = ++activeTurnSeqRef.current;
     const collectedTraces: ToolTraceEntry[] = [];
+    const collectedNotices: string[] = [];
     const collectedCitations: Array<{ id?: string; category?: string; trust_tier: string; source_url?: string | null }> = [];
     let failoverProviderUsed: string | null = null;
     let unlistenTurnEvent: (() => void) | undefined;
@@ -1112,6 +1113,7 @@ export default function App() {
           tool?: string;
           call_id?: string;
           status?: string;
+          notice?: boolean;
           summary?: string;
           duration_ms?: number | null;
           is_cached?: boolean;
@@ -1138,6 +1140,9 @@ export default function App() {
             }
           } else if (p.event === "status" && p.status) {
             setStreamingStatus(p.status);
+            if (p.notice && !collectedNotices.includes(p.status)) {
+              collectedNotices.push(p.status);
+            }
           } else if (p.event === "model_loading") {
             setStreamingStatus((p as { message?: string }).message || "Waking up the local model...");
             setLoadingModel((p as { model?: string }).model || "");
@@ -1199,6 +1204,7 @@ export default function App() {
           isInterrupted: wasCancelled,
           failoverProvider: failoverProviderUsed,
           traces: collectedTraces.length > 0 ? [...collectedTraces] : undefined,
+          notices: collectedNotices.length > 0 ? [...collectedNotices] : undefined,
           citations:
             !wasCancelled && !allToolsFailed && collectedCitations.length > 0
               ? [...collectedCitations]

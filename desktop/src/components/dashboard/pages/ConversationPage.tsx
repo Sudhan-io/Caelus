@@ -39,6 +39,7 @@ export interface ChatMessage {
   failoverProvider?: string | null;
   traces?: ToolTraceEntry[];
   citations?: CitationEntry[];
+  notices?: string[];
 }
 
 export interface ChatThread {
@@ -1048,6 +1049,27 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
                         >
                           CLOUD ({msg.failoverProvider})
                         </span>
+                      </div>
+                    )}
+                    {msg.notices && msg.notices.length > 0 && (
+                      <div style={{ marginTop: "6px", display: "flex", flexDirection: "column", gap: "4px" }}>
+                        {msg.notices.map((note) => (
+                          <div
+                            key={note}
+                            role="note"
+                            style={{
+                              fontSize: "11px",
+                              lineHeight: 1.4,
+                              padding: "4px 8px",
+                              borderRadius: "4px",
+                              background: "var(--status-amber-glow)",
+                              borderLeft: "2px solid var(--status-amber)",
+                              color: "var(--status-amber)",
+                            }}
+                          >
+                            {note}
+                          </div>
+                        ))}
                       </div>
                     )}
                     {msg.isInterrupted && (

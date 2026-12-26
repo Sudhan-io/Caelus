@@ -388,6 +388,8 @@ class ToolExecuted(TurnEvent):
 class StatusUpdate(TurnEvent):
     """Status lifecycle event (e.g. 'Thinking...', 'Executing <tool>...', 'Finalizing response...')."""
     status: str
+    # True for user-facing recovery notes that should stay visible after the turn completes.
+    notice: bool = False
 
 
 @dataclass
@@ -431,6 +433,8 @@ class TurnCompleted(TurnEvent):
     usage: Dict[str, Any] = field(default_factory=dict)
     model: Optional[str] = None
     gen_duration_ms: Optional[float] = None
+    # Recovery notes surfaced during the turn; kept out of final_text so history/memory stay clean.
+    notices: List[str] = field(default_factory=list)
 
 
 class AgentOrchestrator:
@@ -699,6 +703,7 @@ class AgentOrchestrator:
         truthfulness_retried = False
         unfinished_nudge_sent = False
         repair_note_sent = False
+        turn_notices: List[str] = []
         self.last_provider_request_perf: Optional[float] = None
 
         turn_tools: Optional[List[Any]] = list(tools) if tools is not None else None
@@ -905,7 +910,8 @@ class AgentOrchestrator:
                     and _has_unrepaired_tool_call(reply_text)
                 ):
                     repair_note_sent = True
-                    repair_note_evt = StatusUpdate(status=TOOL_CALL_REPAIR_FALLBACK_NOTE)
+                    turn_notices.append(TOOL_CALL_REPAIR_FALLBACK_NOTE)
+                    repair_note_evt = StatusUpdate(status=TOOL_CALL_REPAIR_FALLBACK_NOTE, notice=True)
                     await _emit_and_yield(repair_note_evt)
                     yield repair_note_evt
 
@@ -1085,6 +1091,7 @@ class AgentOrchestrator:
                         usage=dict(usage_totals) if has_usage_data else {},
                         model=last_model,
                         gen_duration_ms=round(total_gen_ms, 2),
+                        notices=list(turn_notices),
                     )
                     self.last_phase_timings["model_call_ms"] = round(total_gen_ms, 2)
                     await _emit_and_yield(evt_done)
@@ -1410,7 +1417,8 @@ class AgentOrchestrator:
                     finalizing_evt = StatusUpdate(status="Finalizing response...")
                     await _emit_and_yield(finalizing_evt)
                     yield finalizing_evt
-                    limit_note_evt = StatusUpdate(status=TOOL_TURN_LIMIT_NOTE)
+                    turn_notices.append(TOOL_TURN_LIMIT_NOTE)
+                    limit_note_evt = StatusUpdate(status=TOOL_TURN_LIMIT_NOTE, notice=True)
                     await _emit_and_yield(limit_note_evt)
                     yield limit_note_evt
 
@@ -1474,6 +1482,7 @@ class AgentOrchestrator:
                             usage=dict(usage_totals) if has_usage_data else {},
                             model=last_model,
                             gen_duration_ms=round(total_gen_ms, 2),
+                            notices=list(turn_notices),
                         )
                         await _emit_and_yield(comp_evt)
                         yield comp_evt

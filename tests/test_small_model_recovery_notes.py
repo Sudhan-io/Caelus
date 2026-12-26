@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, AsyncIterator, Dict, List
+from typing import Any, AsyncIterator, Dict, List, Tuple
 
 import pytest
 
@@ -11,6 +11,7 @@ from caelus.agent.orchestrator import (
     TOOL_TURN_LIMIT_NOTE,
     AgentOrchestrator,
     StatusUpdate,
+    TurnCompleted,
     _has_unrepaired_tool_call,
 )
 from caelus.types import ChatChunk, ChatMessage, Role, ToolCall, ToolDefinition
@@ -56,12 +57,25 @@ class _InfiniteToolModel:
         yield ChatChunk(is_finished=True, finish_reason="stop")
 
 
-async def _statuses(orch: AgentOrchestrator) -> List[str]:
-    out: List[str] = []
-    async for evt in orch.run_turn([ChatMessage(role=Role.USER, content="Inspect workspace")]):
+async def _run(orch: AgentOrchestrator) -> Tuple[List[StatusUpdate], TurnCompleted, List[ChatMessage]]:
+    history = [ChatMessage(role=Role.USER, content="Inspect workspace")]
+    statuses: List[StatusUpdate] = []
+    done: List[TurnCompleted] = []
+    async for evt in orch.run_turn(history):
         if isinstance(evt, StatusUpdate):
-            out.append(evt.status)
-    return out
+            statuses.append(evt)
+        elif isinstance(evt, TurnCompleted):
+            done.append(evt)
+    assert len(done) == 1
+    return statuses, done[0], history
+
+
+def _assert_persisted_not_in_memory(note: str, done: TurnCompleted, history: List[ChatMessage]) -> None:
+    # The note survives TurnCompleted so the UI can keep it after the live status clears...
+    assert done.notices == [note]
+    # ...but stays out of the reply text and the history sent back to the model.
+    assert note not in done.final_text
+    assert all(note not in (m.content or "") for m in history)
 
 
 def test_has_unrepaired_tool_call() -> None:
@@ -73,17 +87,37 @@ def test_has_unrepaired_tool_call() -> None:
 @pytest.mark.asyncio
 async def test_repair_fallback_emits_recovery_note_once() -> None:
     orch = AgentOrchestrator(gateway=_MalformedToolCallModel(), firewall=_StubFirewall(), max_tool_turns=3)
-    statuses = await _statuses(orch)
+    events, done, history = await _run(orch)
+    statuses = [e.status for e in events]
     assert statuses.count(TOOL_CALL_REPAIR_FALLBACK_NOTE) == 1
+    assert all(e.notice for e in events if e.status == TOOL_CALL_REPAIR_FALLBACK_NOTE)
     assert "larger/cloud model" in TOOL_CALL_REPAIR_FALLBACK_NOTE
     assert TOOL_TURN_LIMIT_NOTE not in statuses
+    _assert_persisted_not_in_memory(TOOL_CALL_REPAIR_FALLBACK_NOTE, done, history)
 
 
 @pytest.mark.asyncio
 async def test_max_tool_turns_emits_recovery_note() -> None:
     orch = AgentOrchestrator(gateway=_InfiniteToolModel(), firewall=_StubFirewall(), max_tool_turns=2)
-    statuses = await _statuses(orch)
+    events, done, history = await _run(orch)
+    statuses = [e.status for e in events]
     assert statuses.count(TOOL_TURN_LIMIT_NOTE) == 1
+    assert all(e.notice for e in events if e.status == TOOL_TURN_LIMIT_NOTE)
+    assert not any(e.notice for e in events if e.status == "Finalizing response...")
     assert statuses.index("Finalizing response...") < statuses.index(TOOL_TURN_LIMIT_NOTE)
     assert "narrower prompt" in TOOL_TURN_LIMIT_NOTE
     assert TOOL_CALL_REPAIR_FALLBACK_NOTE not in statuses
+    _assert_persisted_not_in_memory(TOOL_TURN_LIMIT_NOTE, done, history)
+
+
+@pytest.mark.asyncio
+async def test_clean_turn_has_no_notices() -> None:
+    class _PlainModel:
+        async def stream_chat(self, history, tools=None, **kwargs):
+            yield ChatChunk(text_delta="All good.")
+            yield ChatChunk(is_finished=True, finish_reason="stop")
+
+    orch = AgentOrchestrator(gateway=_PlainModel(), firewall=_StubFirewall(), max_tool_turns=3)
+    events, done, _ = await _run(orch)
+    assert done.notices == []
+    assert not any(e.notice for e in events)
