@@ -3,10 +3,13 @@
  */
 
 import React from "react";
+import { handleTabKeyDown } from "../../../utils/tabKeyboard";
 import { TasksPage } from "./TasksPage";
 import { ProjectsPage } from "./ProjectsPage";
 
 export type TasksTab = "planner" | "files";
+
+const TASKS_TABS: readonly TasksTab[] = ["planner", "files"];
 
 interface TasksProjectsPageProps {
   activeTab: TasksTab;
@@ -28,9 +31,18 @@ export const TasksProjectsPage: React.FC<TasksProjectsPageProps> = ({
   return (
     <div style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
       <div style={{ padding: "10px 24px 0" }}>
-        <div className="caelus-tab-strip" role="tablist">
+        <div
+          className="caelus-tab-strip"
+          role="tablist"
+          onKeyDown={(e) => handleTabKeyDown(e, TASKS_TABS, activeTab, onSelectTab, "tasks-tab")}
+        >
           <button
             type="button"
+            role="tab"
+            id="tasks-tab-planner"
+            aria-selected={activeTab === "planner"}
+            aria-controls="tasks-tabpanel"
+            tabIndex={activeTab === "planner" ? 0 : -1}
             className={`caelus-tab-btn ${activeTab === "planner" ? "active" : ""}`}
             onClick={() => onSelectTab("planner")}
           >
@@ -38,6 +50,11 @@ export const TasksProjectsPage: React.FC<TasksProjectsPageProps> = ({
           </button>
           <button
             type="button"
+            role="tab"
+            id="tasks-tab-files"
+            aria-selected={activeTab === "files"}
+            aria-controls="tasks-tabpanel"
+            tabIndex={activeTab === "files" ? 0 : -1}
             className={`caelus-tab-btn ${activeTab === "files" ? "active" : ""}`}
             onClick={() => onSelectTab("files")}
           >
@@ -46,7 +63,12 @@ export const TasksProjectsPage: React.FC<TasksProjectsPageProps> = ({
         </div>
       </div>
 
-      <div style={{ flex: 1, overflowY: "auto" }}>
+      <div
+        role="tabpanel"
+        id="tasks-tabpanel"
+        aria-labelledby={`tasks-tab-${activeTab}`}
+        style={{ flex: 1, overflowY: "auto" }}
+      >
         {activeTab === "planner" ? (
           <TasksPage />
         ) : (
