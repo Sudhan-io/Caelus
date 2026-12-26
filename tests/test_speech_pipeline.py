@@ -333,7 +333,7 @@ async def test_pipeline_listen_and_transcribe_short_speech_vad(monkeypatch):
     capture = PushToTalkCapture(sample_rate=16000, block_size=512, vad=vad)
 
     stt = MockSTT()
-    pipeline = VoicePipeline(stt=stt, capture=capture, vad=vad)
+    pipeline = VoicePipeline(stt=stt, gateway=MockGateway(), capture=capture, vad=vad)
 
     stop_feeder = asyncio.Event()
 
@@ -395,7 +395,7 @@ async def test_pipeline_listen_and_transcribe_silence_only(monkeypatch):
     capture = PushToTalkCapture(sample_rate=16000, block_size=512, vad=vad)
 
     stt = MockSTT()
-    pipeline = VoicePipeline(stt=stt, capture=capture, vad=vad)
+    pipeline = VoicePipeline(stt=stt, gateway=MockGateway(), capture=capture, vad=vad)
 
     stop_feeder = asyncio.Event()
 
@@ -447,7 +447,7 @@ async def test_pipeline_listen_and_transcribe_long_speech(monkeypatch):
     capture = PushToTalkCapture(sample_rate=16000, block_size=512, vad=vad)
 
     stt = MockSTT()
-    pipeline = VoicePipeline(stt=stt, capture=capture, vad=vad)
+    pipeline = VoicePipeline(stt=stt, gateway=MockGateway(), capture=capture, vad=vad)
 
     stop_feeder = asyncio.Event()
 
@@ -496,9 +496,10 @@ async def test_pipeline_listen_and_transcribe_cancellation(monkeypatch):
 
     capture = PushToTalkCapture(sample_rate=16000, block_size=512)
 
-    pipeline = VoicePipeline(stt=MockSTT(), capture=capture)
+    pipeline = VoicePipeline(stt=MockSTT(), gateway=MockGateway(), capture=capture)
 
     stop_feeder = asyncio.Event()
+    chunk_emitted = asyncio.Event()
 
     async def feeder():
         while not capture.is_recording() and not stop_feeder.is_set():
@@ -508,13 +509,16 @@ async def test_pipeline_listen_and_transcribe_cancellation(monkeypatch):
         stream = created_streams[-1]
         while not stop_feeder.is_set():
             stream.emit_chunk(val=0)
+            chunk_emitted.set()
             await asyncio.sleep(0.01)
 
     feeder_task = asyncio.create_task(feeder())
 
     try:
-        task = asyncio.create_task(pipeline.listen_and_transcribe(timeout_sec=10.0))
-        await asyncio.sleep(0.05)
+        task = asyncio.create_task(
+            pipeline.listen_and_transcribe(timeout_sec=30.0, max_initial_silence_sec=None)
+        )
+        await asyncio.wait_for(chunk_emitted.wait(), timeout=5.0)
         assert capture.is_recording()
 
         task.cancel()

@@ -98,7 +98,7 @@ async def test_multimodal_compactor_hybrid_and_sqlite_safety(tmp_path):
         ],
     )
     toks = estimate_message_tokens(mm_msg)
-    assert 700 < toks < 900  # image cost ~768 + small text, NOT raw base64 length
+    assert 1500 < toks < 1600  # image cost ~1536 + small text, NOT raw base64 length
 
     assert extract_user_query(mm_msg.content).startswith("Inspect this")
     assert sanitize_memory_content(mm_msg.content).startswith("Inspect this")
