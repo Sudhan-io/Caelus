@@ -16,7 +16,9 @@ async def reap_transports():
 
 @pytest.fixture
 def process_guard(tmp_path: Path):
-    return WindowsProcessGuard(workspace_root=tmp_path)
+    guard = WindowsProcessGuard(workspace_root=tmp_path)
+    yield guard
+    guard.close()
 
 
 @pytest.mark.asyncio
@@ -745,8 +747,9 @@ def test_create_process_suspended_uses_creation_flag(monkeypatch, process_guard)
     monkeypatch.setattr(ctypes, "WinDLL", lambda name, use_last_error=True: mock_kernel32)
     monkeypatch.setattr(sys, "platform", "win32")
 
-    handles = process_guard.create_process_suspended("fake.exe")
+    handles = None
     try:
+        handles = process_guard.create_process_suspended("fake.exe")
         assert len(creation_flags_passed) == 1
         assert bool(creation_flags_passed[0] & CREATE_SUSPENDED)
         assert handles.h_process == 5001
@@ -754,7 +757,9 @@ def test_create_process_suspended_uses_creation_flag(monkeypatch, process_guard)
         assert handles.pid == 9001
         assert handles.tid == 9002
     finally:
-        handles.close()
+        if handles is not None:
+            handles.close()
+        process_guard.close()
 
 
 def test_create_process_suspended_assignment_before_resume(monkeypatch, process_guard):
@@ -795,10 +800,14 @@ def test_create_process_suspended_assignment_before_resume(monkeypatch, process_
     monkeypatch.setattr(ctypes, "WinDLL", lambda name, use_last_error=True: mock_kernel32)
     monkeypatch.setattr(sys, "platform", "win32")
 
-    handles = process_guard.create_process_suspended("fake.exe")
-    handles.close()
-
-    assert call_order == ["CreateProcessW", "AssignProcessToJobObject", "ResumeThread"]
+    handles = None
+    try:
+        handles = process_guard.create_process_suspended("fake.exe")
+        assert call_order == ["CreateProcessW", "AssignProcessToJobObject", "ResumeThread"]
+    finally:
+        if handles is not None:
+            handles.close()
+        process_guard.close()
 
 
 def test_create_process_suspended_assignment_failure_terminates_and_closes_handles(monkeypatch, process_guard):
@@ -850,16 +859,19 @@ def test_create_process_suspended_assignment_failure_terminates_and_closes_handl
     monkeypatch.setattr(ctypes, "WinDLL", lambda name, use_last_error=True: mock_kernel32)
     monkeypatch.setattr(sys, "platform", "win32")
 
-    with pytest.raises(CaelusError, match="Failed to assign suspended child process"):
-        process_guard.create_process_suspended("fake.exe")
+    try:
+        with pytest.raises(CaelusError, match="Failed to assign suspended child process"):
+            process_guard.create_process_suspended("fake.exe")
 
-    # ResumeThread must NOT have been called
-    assert not mock_kernel32.ResumeThread.called
-    assert "TerminateProcess_5005_1" in actions
-    assert "WaitForSingleObject_5005_5000" in actions
-    # Both handles must be closed
-    assert 5006 in closed_handles  # hThread
-    assert 5005 in closed_handles  # hProcess
+        # ResumeThread must NOT have been called
+        assert not mock_kernel32.ResumeThread.called
+        assert "TerminateProcess_5005_1" in actions
+        assert "WaitForSingleObject_5005_5000" in actions
+        # Both handles must be closed
+        assert 5006 in closed_handles  # hThread
+        assert 5005 in closed_handles  # hProcess
+    finally:
+        process_guard.close()
 
 
 def test_create_process_suspended_resume_failure_terminates_and_closes_handles(monkeypatch, process_guard):
@@ -911,14 +923,17 @@ def test_create_process_suspended_resume_failure_terminates_and_closes_handles(m
     monkeypatch.setattr(ctypes, "WinDLL", lambda name, use_last_error=True: mock_kernel32)
     monkeypatch.setattr(sys, "platform", "win32")
 
-    with pytest.raises(CaelusError, match="Failed to resume thread"):
-        process_guard.create_process_suspended("fake.exe")
+    try:
+        with pytest.raises(CaelusError, match="Failed to resume thread"):
+            process_guard.create_process_suspended("fake.exe")
 
-    assert "ResumeThread_5008" in actions
-    assert "TerminateProcess_5007_1" in actions
-    assert "WaitForSingleObject_5007_5000" in actions
-    assert 5008 in closed_handles
-    assert 5007 in closed_handles
+        assert "ResumeThread_5008" in actions
+        assert "TerminateProcess_5007_1" in actions
+        assert "WaitForSingleObject_5007_5000" in actions
+        assert 5008 in closed_handles
+        assert 5007 in closed_handles
+    finally:
+        process_guard.close()
 
 
 def test_create_process_suspended_closed_guard_raises(process_guard):
@@ -1157,16 +1172,19 @@ def test_profile_a_child_assignment_failure_terminates_and_does_not_resume(monke
     monkeypatch.setattr(sys, "platform", "win32")
 
     guard = WindowsProcessGuard(profile=JobProfile.PROFILE_A_TOOL)
-    with pytest.raises(CaelusError, match="Failed to assign suspended child process"):
-        guard.create_process_suspended("fake.exe")
+    try:
+        with pytest.raises(CaelusError, match="Failed to assign suspended child process"):
+            guard.create_process_suspended("fake.exe")
 
-    assert "CreateProcessW" in actions
-    assert "AssignProcessToJobObject_FAIL" in actions
-    assert "TerminateProcess_7701" in actions
-    assert "WaitForSingleObject_7701" in actions
-    assert not mock_kernel32.ResumeThread.called
-    assert 7702 in closed_handles
-    assert 7701 in closed_handles
+        assert "CreateProcessW" in actions
+        assert "AssignProcessToJobObject_FAIL" in actions
+        assert "TerminateProcess_7701" in actions
+        assert "WaitForSingleObject_7701" in actions
+        assert not mock_kernel32.ResumeThread.called
+        assert 7702 in closed_handles
+        assert 7701 in closed_handles
+    finally:
+        guard.close()
 
 
 def test_profile_b_permits_child_process_creation(monkeypatch, process_guard):
@@ -1199,12 +1217,15 @@ def test_profile_b_permits_child_process_creation(monkeypatch, process_guard):
     monkeypatch.setattr(sys, "platform", "win32")
 
     guard = WindowsProcessGuard(profile=JobProfile.PROFILE_B_BUILD)
-    handles = guard.create_process_suspended("compiler.exe")
+    handles = None
     try:
+        handles = guard.create_process_suspended("compiler.exe")
         assert guard.profile == JobProfile.PROFILE_B_BUILD
         assert call_order == ["Create", "Assign", "Resume"]
     finally:
-        handles.close()
+        if handles is not None:
+            handles.close()
+        guard.close()
 
 
 def test_profile_a_restricted_token_fail_closed(monkeypatch, process_guard):
@@ -1224,11 +1245,14 @@ def test_profile_a_restricted_token_fail_closed(monkeypatch, process_guard):
     monkeypatch.setattr(sys, "platform", "win32")
 
     guard = WindowsProcessGuard(profile=JobProfile.PROFILE_A_TOOL)
-    with pytest.raises(CaelusError, match="OpenProcessToken failed for Profile A restricted token"):
-        guard.create_process_suspended("fake.exe")
+    try:
+        with pytest.raises(CaelusError, match="OpenProcessToken failed for Profile A restricted token"):
+            guard.create_process_suspended("fake.exe")
 
-    # Never fell back to CreateProcessW
-    assert not mock_kernel32.CreateProcessW.called
+        # Never fell back to CreateProcessW
+        assert not mock_kernel32.CreateProcessW.called
+    finally:
+        guard.close()
 
 
 
