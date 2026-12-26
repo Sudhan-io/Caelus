@@ -50,7 +50,7 @@ class ToolCapableTestWorker(AgentWorker):
     """
 
     def _get_turn_tools(self, user_text: str):
-        return self.firewall.get_tool_definitions() if self.firewall else []
+        return self.firewall.get_tool_definitions(include_deferred=True) if self.firewall else []
 
 
 @pytest.mark.asyncio
@@ -1054,6 +1054,54 @@ async def test_agent_worker_memory_context_injection(tmp_path):
     assert not any(m.role == Role.SYSTEM for m in worker.history)
     assert worker.history[0].role == Role.USER
     assert "User name is Alice" in worker.history[0].content
+
+
+@pytest.mark.asyncio
+async def test_mode_gated_tool_rejected_and_audited(tmp_path: Path):
+    """Registered non-prohibited tools excluded from the active allowlist fail closed and write an audit DENY entry."""
+    target = tmp_path / "blocked.txt"
+    turn1_chunks = [
+        ChatChunk(
+            tool_call_delta=ToolCall(
+                id="call_mode_gated",
+                name="write_file",
+                arguments=json.dumps({"path": str(target), "content": "nope"}),
+            ),
+            is_tool_call=True,
+        ),
+        ChatChunk(finish_reason="tool_calls"),
+    ]
+    turn2_chunks = [
+        ChatChunk(text_delta="write_file is not enabled in this mode.", finish_reason="stop"),
+    ]
+    gateway = MockStreamingGateway([turn1_chunks, turn2_chunks])
+    firewall = ExecutionFirewall(workspace_root=tmp_path)
+    orchestrator = AgentOrchestrator(gateway=gateway, firewall=firewall)
+
+    read_only_tools = [t for t in firewall.get_tool_definitions(include_deferred=True) if t.name == "read_file"]
+    assert len(read_only_tools) == 1
+
+    history = [ChatMessage(role=Role.USER, content="Write blocked.txt")]
+    events = [e async for e in orchestrator.run_turn(history, session_id="test_mode_gated", tools=read_only_tools)]
+
+    assert not target.exists()
+    tool_exec_events = [e for e in events if isinstance(e, ToolExecuted)]
+    assert len(tool_exec_events) == 1
+    assert tool_exec_events[0].is_error is True
+    assert "not enabled in the current mode or tool set" in tool_exec_events[0].result
+
+    verify_res = firewall.audit_ledger.verify_integrity()
+    assert verify_res.is_valid is True
+    assert verify_res.verified_records == 1
+    entries = [
+        json.loads(line)
+        for line in firewall.audit_ledger.log_path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    assert len(entries) == 1
+    assert entries[0]["decision"] == "DENY"
+    assert entries[0]["tool_name"] == "write_file"
+    assert entries[0]["action_type"] == "MODE_GATED_TOOL_CALL"
 
 
 
