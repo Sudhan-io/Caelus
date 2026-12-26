@@ -6,6 +6,7 @@ import asyncio
 import os
 from pathlib import Path
 import time
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -161,21 +162,26 @@ async def test_core_service_wires_watcher_auditor_and_quarantine(tmp_path: Path)
         obsidian=ObsidianConfig(enabled=True, vault_path=vault_dir, sync_mode="auto_watch", debounce_ms=60),
     )
     svc = CaelusCoreService(cfg=cfg, user_sid="S-1-5-21-test-p3-001", enforce_mutex=False)
-    await svc.start()
-    await svc.wait_for_warmup(timeout=10.0)
-    try:
-        audit = await svc.audit_obsidian_vault()
-        assert audit["total_notes"] == 1
-        assert len(audit["broken_links"]) == 1
+    with (
+        patch("caelus.gateway.router.get_installed_ollama_models", return_value=[]),
+        patch("caelus.gateway.ollama_provider.OllamaProvider.warmup_model", new=AsyncMock(return_value=True)),
+        patch("caelus.gateway.resource_governor.get_ollama_running_models", return_value=[]),
+    ):
+        await svc.start()
+        try:
+            await svc.wait_for_warmup(timeout=10.0)
+            audit = await svc.audit_obsidian_vault()
+            assert audit["total_notes"] == 1
+            assert len(audit["broken_links"]) == 1
 
-        sub = await svc.get_kg_subgraph("alpha", depth=1)
-        assert any(e["target"] == "missingtarget" for e in sub["edges"])
+            sub = await svc.get_kg_subgraph("alpha", depth=1)
+            assert any(e["target"] == "missingtarget" for e in sub["edges"])
 
-        # Quarantine blocks both vault audit and subgraph query fail-closed
-        svc.set_quarantine_mode(True)
-        with pytest.raises(RuntimeError, match="(?i)quarantine"):
-            await svc.audit_obsidian_vault()
-        with pytest.raises(RuntimeError, match="(?i)quarantine"):
-            await svc.get_kg_subgraph("alpha")
-    finally:
-        await svc.stop()
+            # Quarantine blocks both vault audit and subgraph query fail-closed
+            svc.set_quarantine_mode(True)
+            with pytest.raises(RuntimeError, match="(?i)quarantine"):
+                await svc.audit_obsidian_vault()
+            with pytest.raises(RuntimeError, match="(?i)quarantine"):
+                await svc.get_kg_subgraph("alpha")
+        finally:
+            await svc.stop()
