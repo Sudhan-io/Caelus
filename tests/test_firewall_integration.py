@@ -356,6 +356,84 @@ async def test_two_phase_write_ahead_audit_logging(tmp_path: Path):
     assert rec2["outcome"] == "SUCCESS"
 
 
+@pytest.mark.asyncio
+async def test_powershell_exec_flags_and_devnull_stdin(tmp_path: Path, monkeypatch):
+    """Ensure powershell_exec sets non-interactive no-profile flags and run_command defaults to DEVNULL stdin."""
+    import subprocess
+    import sys
+    from caelus.security.process_guard import ProcessResult
+
+    firewall = ExecutionFirewall(workspace_root=tmp_path)
+    captured_ps_call = {}
+
+    async def fake_run_command(**kwargs):
+        captured_ps_call.update(kwargs)
+        return ProcessResult(exit_code=0, stdout="ok", stderr="", duration_ms=1.0)
+
+    monkeypatch.setattr(firewall.process_guard, "run_command", fake_run_command)
+    await firewall.process_guard.run_powershell("Write-Output 'ok'")
+
+    ps_args = captured_ps_call["args"]
+    assert "-NoProfile" in ps_args
+    assert "-NonInteractive" in ps_args
+    fmt_idx = ps_args.index("-InputFormat")
+    cmd_idx = ps_args.index("-Command")
+    assert ps_args[fmt_idx + 1] == "None"
+    assert fmt_idx < cmd_idx
+    assert captured_ps_call["stdin_input"] == "Write-Output 'ok'"
+
+    # Verify direct run_command() uses DEVNULL stdin (never inherits parent stdin) when stdin_input is None
+    guard = firewall.process_guard
+    monkeypatch.undo()
+    import ctypes
+
+    closed_handles = []
+
+    class _FakeKernel32:
+        def CloseHandle(self, handle):
+            closed_handles.append(handle)
+            return 1
+
+        def TerminateJobObject(self, handle, exit_code):
+            return 1
+
+    fake_kernel32 = _FakeKernel32()
+    monkeypatch.setattr(ctypes, "WinDLL", lambda *args, **kwargs: fake_kernel32)
+    monkeypatch.setattr(guard, "_create_job_object", lambda profile=None: 123)
+    monkeypatch.setattr(guard, "_assign_process_to_job", lambda handle, pid: True)
+    monkeypatch.setattr(guard, "_resume_process_threads", lambda pid: True)
+
+    spawn_kwargs = {}
+
+    class _FakeProc:
+        pid = 9999
+        returncode = 0
+        _transport = None
+
+        async def communicate(self, input=None):
+            return b"ok", b""
+
+        async def wait(self):
+            return 0
+
+    async def fake_create_subprocess_exec(*args, **kwargs):
+        spawn_kwargs.update(kwargs)
+        return _FakeProc()
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_create_subprocess_exec)
+    res = await guard.run_command(
+        executable="powershell.exe",
+        args=["-NoProfile", "-NonInteractive", "-InputFormat", "None", "-Command", "Write-Output 'ok'"],
+        cwd=tmp_path,
+        stdin_input=None,
+    )
+    assert res.exit_code == 0
+    assert spawn_kwargs["stdin"] is asyncio.subprocess.DEVNULL
+    if sys.platform == "win32":
+        assert spawn_kwargs["creationflags"] & subprocess.CREATE_NO_WINDOW
+        assert closed_handles == [123]
+
+
 
 
 

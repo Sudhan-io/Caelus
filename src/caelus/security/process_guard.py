@@ -1077,7 +1077,11 @@ class WindowsProcessGuard:
         if sys.platform == "win32" and not job_handle:
             raise CaelusError("Failed to create or assign Windows Job Object: could not initialize job sandbox.")
 
-        creationflags = CREATE_SUSPENDED if (sys.platform == "win32" and job_handle) else 0
+        creationflags = (
+            ((CREATE_SUSPENDED if job_handle else 0) | getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            if sys.platform == "win32"
+            else 0
+        )
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True) if sys.platform == "win32" else None
 
         t0 = time.perf_counter()
@@ -1088,7 +1092,7 @@ class WindowsProcessGuard:
                 *args,
                 cwd=work_dir,
                 env=clean_env,
-                stdin=asyncio.subprocess.PIPE if stdin_input is not None else None,
+                stdin=asyncio.subprocess.PIPE if stdin_input is not None else asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 close_fds=True,
@@ -1363,6 +1367,7 @@ class WindowsProcessGuard:
         ps_args = [
             "-NoProfile",
             "-NonInteractive",
+            "-InputFormat", "None",
             "-ExecutionPolicy", "Restricted",
             "-Command", ast_wrapper,
         ]
