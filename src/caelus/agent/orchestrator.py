@@ -27,7 +27,7 @@ from caelus.memory.context_compactor import (
 from caelus.protocols import ContextWindowExceededError, PermissionDeniedError
 from caelus.security.firewall import ExecutionFirewall
 from caelus.security.log_scrubber import scrub_secrets_from_string
-from caelus.types import ChatChunk, ChatMessage, Role, ToolCall
+from caelus.types import ChatChunk, ChatMessage, PermissionTier, Role, ToolCall
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +45,28 @@ _PATH_PATTERNS = [
     re.compile(r"[\\/]\.env[^\s'\"]*", re.IGNORECASE),
     re.compile(r"[\\/]id_[a-zA-Z0-9_]+", re.IGNORECASE),
 ]
+
+
+_HARD_PROHIBITED_TOOLS = ("format_disk", "reg_delete", "disable_firewall", "elevate_uac")
+
+
+def _classify_out_of_allowlist_tool(firewall: Any, tool_name: str) -> Tuple[bool, Any]:
+    """Returns (delegate_to_firewall, audit_tier) for a tool absent from allowed_tool_names."""
+    if firewall is None:
+        return False, "UNKNOWN"
+    if tool_name.startswith("__") or tool_name in _HARD_PROHIBITED_TOOLS:
+        return True, PermissionTier.PROHIBITED
+    reg = getattr(firewall, "registry", None)
+    if reg is None or not callable(getattr(reg, "get", None)):
+        return False, "UNKNOWN"
+    cap = reg.get(tool_name)
+    if cap is None:
+        return True, "UNKNOWN"
+    tier = getattr(cap, "tier", None)
+    canon_tier = tier.canonical() if callable(getattr(tier, "canonical", None)) else tier
+    if getattr(cap, "is_prohibited", False) is True or canon_tier == PermissionTier.PROHIBITED:
+        return True, canon_tier
+    return False, canon_tier if isinstance(canon_tier, PermissionTier) else "UNKNOWN"
 
 
 def sanitize_error_message(err: Any) -> str:
@@ -1203,10 +1225,29 @@ class AgentOrchestrator:
                             raise PermissionDeniedError(denial_msg)
 
                         if turn_tools is not None and allowed_tool_names and tc.name not in allowed_tool_names:
-                            raise PermissionDeniedError(
-                                f"Tool '{tc.name}' is not enabled in the current mode or tool set. "
-                                "Do not retry this tool in the current mode; explain this limitation to the user."
-                            )
+                            delegate_to_fw, audit_tier = _classify_out_of_allowlist_tool(self.firewall, tc.name)
+                            if not delegate_to_fw:
+                                denial_msg = (
+                                    f"Tool '{tc.name}' is not enabled in the current mode or tool set. "
+                                    "Do not retry this tool in the current mode; explain this limitation to the user."
+                                )
+                                if self.firewall and getattr(self.firewall, "audit_ledger", None):
+                                    try:
+                                        self.firewall.audit_ledger.append_event(
+                                            session_id=session_id or "default",
+                                            turn_id=current_turn_id,
+                                            tool_name=tc.name,
+                                            arguments=args_dict if isinstance(args_dict, dict) else {},
+                                            tier=audit_tier,
+                                            decision="DENY",
+                                            outcome="DENIED",
+                                            error=f"Mode-gated tool call denied: '{tc.name}' not enabled in current mode or tool set",
+                                            action_type="MODE_GATED_TOOL_CALL",
+                                        )
+                                    except Exception as audit_err:
+                                        logger.critical("Audit logging failed during mode-gated tool call rejection: %s", audit_err)
+                                        denial_msg += f" [CRITICAL: Audit logging failed: {audit_err}]"
+                                raise PermissionDeniedError(denial_msg)
 
                         if not isinstance(args_dict, dict):
                             raise ValueError(f"Arguments for tool '{tc.name}' must be a JSON object.")

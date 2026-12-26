@@ -1,0 +1,88 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  desktop-frontend:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm --prefix desktop ci
+
+      - name: Build frontend
+        run: npm --prefix desktop run build
+
+      - name: Run frontend tests
+        run: npm --prefix desktop test
+
+  desktop-rust:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry and build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "desktop/src-tauri"
+
+      - name: Ensure frontendDist placeholder exists
+        # tauri::generate_context!() checks frontendDist ("../dist") at compile time.
+        run: New-Item -ItemType Directory -Force -Path desktop/dist | Out-Null
+
+      - name: Run Rust unit tests
+        run: cargo test --manifest-path desktop/src-tauri/Cargo.toml
+
+  python-tests:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: pyproject.toml
+
+      - name: Install minimal test dependencies
+        # Installs base runtime deps plus test-imported packages (numpy, pillow,
+        # sounddevice, watchdog) while skipping heavy PyInstaller, CUDA/ML, and
+        # Playwright browser bundles that are not needed for offline unit tests.
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e . "pytest>=8.0.0" "pytest-asyncio>=0.23.0" "numpy>=1.26.0" "pillow>=10.0.0" "sounddevice>=0.4.6" "watchdog>=4.0.0"
+
+      - name: Run offline Python test suite
+        # Live Ollama/Gemini/Kokoro/disk-log tests self-skip when unconfigured.
+        # Filter out tests requiring a prebuilt Rust test binary, heavy ML weights
+        # (faster-whisper/Kokoro), or Playwright Chromium on a clean headless runner.
+        run: pytest -q -k "not test_rust_named_pipe_client_roundtrip_with_core_service and not test_vad_real_onnx_model_if_available and not test_voice_pipeline_end_to_end_with_wav and not test_browser_playwright_local_form_e2e_tab_cap_and_password_block"

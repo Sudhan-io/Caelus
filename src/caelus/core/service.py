@@ -467,7 +467,11 @@ class CaelusCoreService:
             init_policy = RoutingPolicy(str(getattr(self.cfg, "gateway_policy", "local_only")).lower())
         except Exception:
             init_policy = RoutingPolicy.LOCAL_ONLY
-        self.gateway = gateway or ModelGateway(policy=init_policy, defer_model_discovery=True)
+        self.gateway = gateway or ModelGateway(
+            policy=init_policy,
+            defer_model_discovery=True,
+            cfg=self.cfg,
+        )
         self.cost_ledger: Optional[Any] = None
         if not self.safe_mode and getattr(self.gateway, "cost_ledger", None) is None:
             try:

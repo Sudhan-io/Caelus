@@ -29,7 +29,7 @@ from caelus.gateway.openai_compatible_provider import (
 )
 from caelus.gateway.openrouter_provider import OpenRouterProvider
 from caelus.gateway.resource_governor import ResourceGovernor
-from caelus.config import get_config
+from caelus.config import CaelusConfig, get_config
 from caelus.security.egress_dlp import CloudEgressDLP
 
 
@@ -167,12 +167,14 @@ class ModelGateway(ModelProvider):
         egress_dlp: Optional[CloudEgressDLP] = None,
         cost_ledger: Optional[CostLedger] = None,
         defer_model_discovery: bool = False,
+        cfg: Optional[CaelusConfig] = None,
     ):
-        cfg = get_config()
-        local_model = cfg.local_model
+        self._explicit_cfg = cfg
+        resolved_cfg = self._resolve_cfg()
+        local_model = resolved_cfg.local_model
         if ollama_provider is None:
             if not defer_model_discovery:
-                installed = get_installed_ollama_models(cfg.ollama_url)
+                installed = get_installed_ollama_models(resolved_cfg.ollama_url)
                 if installed:
                     if not _is_ollama_model_installed(local_model, installed):
                         logger.info(
@@ -183,15 +185,15 @@ class ModelGateway(ModelProvider):
                         local_model = installed[0]
 
             self.ollama = OllamaProvider(
-                base_url=cfg.ollama_url,
+                base_url=resolved_cfg.ollama_url,
                 model=local_model,
-                timeout=float(cfg.timeout_seconds),
-                inference_config=cfg.inference,
+                timeout=float(resolved_cfg.timeout_seconds),
+                inference_config=resolved_cfg.inference,
                 auto_start=True,
             )
         else:
             self.ollama = ollama_provider
-        self.openrouter = openrouter_provider or build_cloud_provider_from_config(cfg)
+        self.openrouter = openrouter_provider or build_cloud_provider_from_config(resolved_cfg)
         self.policy = policy
         self.on_fallback = on_fallback
         self.ui_bridge = ui_bridge
@@ -223,9 +225,12 @@ class ModelGateway(ModelProvider):
             "error": str(error) if error else None,
         })
 
+    def _resolve_cfg(self) -> CaelusConfig:
+        return self._explicit_cfg if self._explicit_cfg is not None else get_config()
+
     def reload_cloud_provider(self, cfg: Any = None) -> OpenAICompatibleProvider:
         """Rebuilds the active cloud provider from updated config/keyring."""
-        self.openrouter = build_cloud_provider_from_config(cfg)
+        self.openrouter = build_cloud_provider_from_config(cfg if cfg is not None else self._explicit_cfg)
         return self.openrouter
 
     async def refresh_installed_model(self) -> None:
@@ -233,7 +238,7 @@ class ModelGateway(ModelProvider):
         if not isinstance(self.ollama, OllamaProvider):
             return
         local_model = getattr(self.ollama, "model", "")
-        base_url = getattr(self.ollama, "base_url", None) or get_config().ollama_url
+        base_url = getattr(self.ollama, "base_url", None) or self._resolve_cfg().ollama_url
         installed = await asyncio.to_thread(get_installed_ollama_models, base_url)
         if installed:
             if not _is_ollama_model_installed(local_model, installed):
@@ -252,7 +257,7 @@ class ModelGateway(ModelProvider):
         max_tokens: Optional[int] = None,
     ) -> AsyncIterator[ChatChunk]:
         """Streams chat completions adhering to the configured RoutingPolicy."""
-        cfg = get_config()
+        cfg = self._resolve_cfg()
         async for chunk in self._stream_chat_with_policy(
             self.policy,
             messages,
@@ -268,7 +273,7 @@ class ModelGateway(ModelProvider):
         """Selects per-request vision model/timeout overrides without mutating shared provider state."""
         if not has_images or not isinstance(self.ollama, OllamaProvider):
             return {}
-        cfg = get_config()
+        cfg = self._resolve_cfg()
         kwargs: dict = {"timeout_override": float(getattr(cfg, "vision_timeout_seconds", 90))}
         primary_model = getattr(self.ollama, "model", "")
         vision_model = getattr(cfg, "vision_model", None)
@@ -392,9 +397,10 @@ class ModelGateway(ModelProvider):
         cloud_prov = self.openrouter
         temp_cloud_prov: Optional[Any] = None
         if cloud_provider_override or fallback_model_override:
-            base_id = cloud_provider_override or getattr(self.openrouter, "provider_id", None) or getattr(get_config(), "cloud_provider", "openrouter")
+            active_cfg = self._resolve_cfg()
+            base_id = cloud_provider_override or getattr(self.openrouter, "provider_id", None) or getattr(active_cfg, "cloud_provider", "openrouter")
             temp_cloud_prov = build_cloud_provider_from_config(
-                get_config(),
+                active_cfg,
                 provider_id=base_id,
                 model_override=fallback_model_override or getattr(self.openrouter, "model", None),
             )
@@ -604,7 +610,7 @@ class ModelGateway(ModelProvider):
         max_tokens: Optional[int] = None,
     ) -> ChatResponse:
         """Executes a full non-streaming turn with fallback."""
-        cfg = get_config()
+        cfg = self._resolve_cfg()
         return await self._complete_chat_with_policy(
             self.policy,
             messages,
