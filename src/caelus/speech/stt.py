@@ -30,6 +30,27 @@ except ImportError:
 
 logger = logging.getLogger(__name__)
 DEFAULT_HOTWORDS = "Caelus, Satura, Thena, Luna, Orbita"
+WHISPER_MODEL_SIZES = ("tiny", "base", "small", "medium", "large-v3-turbo")
+WHISPER_DEVICES = ("cpu", "cuda")
+
+
+def is_whisper_model_cached(model_size: str) -> bool:
+    """Checks whether a faster-whisper model is in the local HF cache without downloading it."""
+    try:
+        from faster_whisper.utils import download_model
+        download_model(model_size, local_files_only=True)
+        return True
+    except Exception:
+        return False
+
+
+def is_cuda_available() -> bool:
+    """Reports whether CTranslate2 can see at least one CUDA device."""
+    try:
+        import ctranslate2
+        return ctranslate2.get_cuda_device_count() > 0
+    except Exception:
+        return False
 
 
 class STTEngine(ABC, SpeechToTextEngine):
@@ -381,13 +402,15 @@ def get_stt_engine(
     model_size: str = "large-v3-turbo",
     cpu_threads: int = 4,
     fallback_to_whisper: bool = True,
+    device: str = "cpu",
+    compute_type: str = "int8",
     **kwargs,
 ) -> STTEngine:
     """Factory creating the appropriate STT engine based on configuration."""
     canonical = (engine or "faster_whisper").lower().strip()
     if canonical in ("parakeet", "sherpa", "sherpa_parakeet", "sherpa-onnx"):
         fallback = (
-            FasterWhisperSTT(model_size=model_size, cpu_threads=cpu_threads)
+            FasterWhisperSTT(model_size=model_size, device=device, compute_type=compute_type, cpu_threads=cpu_threads)
             if fallback_to_whisper
             else None
         )
@@ -396,4 +419,6 @@ def get_stt_engine(
             fallback_engine=fallback,
             **kwargs,
         )
-    return FasterWhisperSTT(model_size=model_size, cpu_threads=cpu_threads, **kwargs)
+    return FasterWhisperSTT(
+        model_size=model_size, device=device, compute_type=compute_type, cpu_threads=cpu_threads, **kwargs
+    )

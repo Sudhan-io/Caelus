@@ -114,6 +114,11 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const [voiceOutputDev, setVoiceOutputDev] = useState<string>("");
   const [voiceId, setVoiceId] = useState<string>("af_heart");
   const [voiceSpeed, setVoiceSpeed] = useState<number>(1.0);
+  const [sttModelSize, setSttModelSize] = useState<string>("base");
+  const [sttDevice, setSttDevice] = useState<string>("cpu");
+  const [sttModelCached, setSttModelCached] = useState<boolean | null>(null);
+  const [sttModelSizes, setSttModelSizes] = useState<string[]>(["tiny", "base", "small", "medium", "large-v3-turbo"]);
+  const [cudaAvailable, setCudaAvailable] = useState<boolean>(false);
   const [companionVoices, setCompanionVoices] = useState<Record<string, string>>({
     satura: "af_heart",
     thena: "af_bella",
@@ -170,7 +175,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         const [devs, vRes, vCfg] = await Promise.all([
           invoke<{ input_devices?: Array<{ index: number; name: string }>; output_devices?: Array<{ index: number; name: string }> }>("list_audio_devices"),
           invoke<{ kokoro_voices?: Array<{ id: string; name: string; engine: string }>; sapi5_voices?: Array<{ id: string; name: string; engine: string }> }>("list_voices"),
-          invoke<{ input_device?: number | null; output_device?: number | null; tts_voice?: string; tts_speed?: number; companion_voices?: Record<string, string> }>("get_voice_settings"),
+          invoke<{ input_device?: number | null; output_device?: number | null; tts_voice?: string; tts_speed?: number; companion_voices?: Record<string, string>; stt_model_size?: string; stt_device?: string; stt_model_cached?: boolean; stt_model_sizes?: string[]; cuda_available?: boolean }>("get_voice_settings"),
         ]);
         setAudioInputs(devs?.input_devices || []);
         setAudioOutputs(devs?.output_devices || []);
@@ -180,6 +185,11 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         if (vCfg?.tts_voice) setVoiceId(vCfg.tts_voice);
         if (typeof vCfg?.tts_speed === "number") setVoiceSpeed(vCfg.tts_speed);
         if (vCfg?.companion_voices) setCompanionVoices((prev) => ({ ...prev, ...vCfg.companion_voices }));
+        if (vCfg?.stt_model_size) setSttModelSize(vCfg.stt_model_size);
+        if (vCfg?.stt_device) setSttDevice(vCfg.stt_device);
+        if (typeof vCfg?.stt_model_cached === "boolean") setSttModelCached(vCfg.stt_model_cached);
+        if (Array.isArray(vCfg?.stt_model_sizes) && vCfg.stt_model_sizes.length > 0) setSttModelSizes(vCfg.stt_model_sizes);
+        setCudaAvailable(Boolean(vCfg?.cuda_available));
       } catch (vErr) {
         setVoiceStatus(`Voice settings load error: ${String(vErr)}`);
       }
@@ -190,7 +200,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) return;
     try {
       const { invoke } = await import("@tauri-apps/api/core");
-      await invoke("update_voice_settings", { updates });
+      const res = await invoke<{ stt_model_cached?: boolean }>("update_voice_settings", { updates });
+      if (typeof res?.stt_model_cached === "boolean") setSttModelCached(res.stt_model_cached);
       setVoiceStatus("Voice settings saved.");
     } catch (err) {
       setVoiceStatus(`Failed to save voice settings: ${String(err)}`);
@@ -697,6 +708,46 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     </button>
                   </div>
                 </div>
+
+                <div className="setting-control-row">
+                  <div className="control-label-box">
+                    <span className="control-name">Whisper model &amp; device</span>
+                    <span className="control-sub">Larger models are more accurate but use more memory and are slower; CUDA needs an NVIDIA GPU. Applies on next STT load.</span>
+                  </div>
+                  <div style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
+                    <select
+                      className="hotkey-display"
+                      value={sttModelSize}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setSttModelSize(val);
+                        void saveVoiceUpdates({ stt_model_size: val });
+                      }}
+                    >
+                      {!sttModelSizes.includes(sttModelSize) && <option value={sttModelSize}>{sttModelSize}</option>}
+                      {sttModelSizes.map((m) => (
+                        <option key={m} value={m}>{m}</option>
+                      ))}
+                    </select>
+                    <select
+                      className="hotkey-display"
+                      value={sttDevice}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setSttDevice(val);
+                        void saveVoiceUpdates({ stt_device: val });
+                      }}
+                    >
+                      <option value="cpu">CPU</option>
+                      <option value="cuda">{cudaAvailable ? "CUDA (GPU)" : "CUDA (not detected)"}</option>
+                    </select>
+                  </div>
+                </div>
+                {sttModelCached === false && (
+                  <div style={{ fontSize: "12px", opacity: 0.85, padding: "4px 2px", color: "#fcd34d" }}>
+                    {`Whisper model "${sttModelSize}" is not cached locally yet; it will be downloaded on first use.`}
+                  </div>
+                )}
 
                 <div className="setting-control-row">
                   <div className="control-label-box">
