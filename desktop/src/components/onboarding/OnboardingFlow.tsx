@@ -64,6 +64,9 @@ interface OnboardingFlowProps {
   onCancel?: () => void;
 }
 
+// Repository default local model (config.py `local_model`, hardware.py tier 1).
+const DEFAULT_LOCAL_MODEL = "llama3.2:3b";
+
 const PROVIDER_META: Array<{
   id: CloudProviderId;
   name: string;
@@ -147,8 +150,8 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({
   const [ollamaOnline, setOllamaOnline] = useState(false);
   const [startingOllama, setStartingOllama] = useState(false);
   const [installedModels, setInstalledModels] = useState<string[]>([]);
-  const [localModel, setLocalModel] = useState(initialState?.local_model || "llama3.2:3b");
-  const [pullModelName, setPullModelName] = useState("llama3.2:3b");
+  const [localModel, setLocalModel] = useState(initialState?.local_model || DEFAULT_LOCAL_MODEL);
+  const [pullModelName, setPullModelName] = useState(DEFAULT_LOCAL_MODEL);
   const [pullModelTouched, setPullModelTouched] = useState(false);
   const [pullingModel, setPullingModel] = useState(false);
   const [pullProgressText, setPullProgressText] = useState("");
@@ -220,15 +223,16 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({
 
   const probeLocalEnvironment = async (preferredModel?: string) => {
     if (!isTauri) {
+      // Browser preview: mirror hardware.py's tier 1 profile so it matches the default model.
       setHwProfile({
         ram_total_gb: 16,
         ram_available_gb: 10,
         gpu_name: "Preview GPU",
-        vram_total_gb: 8,
-        tier: "tier_2_balanced",
-        label: "Tier 2 — Dedicated GPU Balanced",
-        recommended_model: "qwen2.5:7b",
-        num_ctx: 8192,
+        vram_total_gb: 0,
+        tier: "tier_1_compact",
+        label: "Tier 1 — Compact / CPU-Friendly",
+        recommended_model: DEFAULT_LOCAL_MODEL,
+        num_ctx: 4096,
       });
       return;
     }
@@ -495,20 +499,26 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({
         </div>
 
         <div className="onboarding-stepper">
-          {[1, 2, 3, 4].map((num) => (
-            <button
-              key={num}
-              type="button"
-              onClick={() => (num === 1 || termsAccepted) && setStep(num as 1 | 2 | 3 | 4)}
-              className={`onboarding-step-pill ${step === num ? "active" : step > num ? "done" : ""}`}
-            >
-              {num === 1 ? "1. Name & Terms" : num === 2 ? "2. AI & APIs" : num === 3 ? "3. Folders & Vault" : "4. Launch"}
-            </button>
-          ))}
+          {[1, 2, 3, 4].map((num) => {
+            const locked = num !== 1 && !termsAccepted;
+            return (
+              <button
+                key={num}
+                type="button"
+                onClick={() => !locked && setStep(num as 1 | 2 | 3 | 4)}
+                className={`onboarding-step-pill ${step === num ? "active" : step > num ? "done" : ""}`}
+                aria-current={step === num ? "step" : undefined}
+                aria-disabled={locked || undefined}
+                title={locked ? "Accept the Terms to unlock this step" : undefined}
+              >
+                {num === 1 ? "1. Name & Terms" : num === 2 ? "2. AI & APIs" : num === 3 ? "3. Folders & Vault" : "4. Launch"}
+              </button>
+            );
+          })}
         </div>
 
         {bootDiag?.status === "boot_error" && (
-          <div className="onboarding-alert error">
+          <div className="onboarding-alert error" role="alert" aria-live="assertive">
             <div>
               <strong>Background Engine Warning:</strong> {bootDiag.error || "Daemon did not start."}
             </div>
@@ -518,7 +528,7 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({
           </div>
         )}
 
-        {errorMsg && <div className="onboarding-alert error">{errorMsg}</div>}
+        {errorMsg && <div className="onboarding-alert error" role="alert" aria-live="assertive">{errorMsg}</div>}
 
         <div className="onboarding-body">
           {step === 1 && (
