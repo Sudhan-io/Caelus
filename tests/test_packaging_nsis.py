@@ -69,11 +69,59 @@ def test_caelus_spec_prunes_legacy_gui_and_defines_cli_and_daemon() -> None:
     assert _kwarg_literal(calls["coll_daemon"], "name") == "caelus-daemon"
 
 
+def _extract_string_literals(node: ast.AST) -> set[str]:
+    return {
+        n.value
+        for n in ast.walk(node)
+        if isinstance(n, ast.Constant) and isinstance(n.value, str)
+    }
+
+
+def _assigned_exprs(tree: ast.Module) -> dict[str, ast.AST]:
+    exprs: dict[str, ast.AST] = {}
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    exprs[target.id] = node.value
+    return exprs
+
+
+def test_caelus_spec_excludes_bloat_from_cli_and_daemon() -> None:
+    source = SPEC_PATH.read_text(encoding="utf-8")
+    tree = ast.parse(source, filename=str(SPEC_PATH))
+    calls = _assigned_calls(tree)
+    exprs = _assigned_exprs(tree)
+
+    common_excludes = _extract_string_literals(exprs["COMMON_EXCLUDES"])
+    cli_excludes = _extract_string_literals(exprs["CLI_EXCLUDES"]) | common_excludes
+
+    for pkg in ("torch", "tensorflow", "numba", "llvmlite", "scipy", "cv2", "playwright", "pytest", "matplotlib"):
+        assert pkg in common_excludes, f"{pkg} missing from COMMON_EXCLUDES"
+
+    for pkg in ("faster_whisper", "ctranslate2", "onnxruntime", "kokoro_onnx", "sounddevice", "soundfile", "numpy", "av"):
+        assert pkg in cli_excludes, f"{pkg} missing from CLI_EXCLUDES"
+        assert pkg not in common_excludes, f"daemon runtime dep {pkg} must not be excluded from COMMON_EXCLUDES"
+
+    cli_kw = {kw.arg: kw.value for kw in calls["a_cli"].keywords}
+    assert isinstance(cli_kw["excludes"], ast.Name) and cli_kw["excludes"].id == "CLI_EXCLUDES"
+    assert isinstance(cli_kw["binaries"], ast.List) and cli_kw["binaries"].elts == []
+    assert isinstance(cli_kw["datas"], ast.Name) and cli_kw["datas"].id == "project_datas"
+
+    daemon_kw = {kw.arg: kw.value for kw in calls["a_daemon"].keywords}
+    assert isinstance(daemon_kw["excludes"], ast.Name) and daemon_kw["excludes"].id == "COMMON_EXCLUDES"
+
+
 def test_build_release_script_has_no_conflicts_and_stages_both_resources() -> None:
     script = BUILD_SCRIPT.read_text(encoding="utf-8")
     for marker in CONFLICT_MARKERS:
         assert marker not in script
 
+    assert r".venv\Scripts\python.exe" in script
+    assert "-m PyInstaller --clean --noconfirm" in script
+    assert "py -3 -m PyInstaller" not in script
+    assert "\n        python -m PyInstaller" not in script
+    assert "Get-Command pyinstaller" not in script
     assert r"dist\caelus-daemon" in script
     assert r"desktop\src-tauri\caelus-daemon" in script
     assert r"dist\caelus.exe" in script

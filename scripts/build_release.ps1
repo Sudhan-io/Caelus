@@ -62,22 +62,25 @@ if (-not $DryRun) {
     }
 }
 
-Write-Host "[2/4] Building PyInstaller daemon sidecar (caelus.spec)..." -ForegroundColor Cyan
+Write-Host "[2/4] Building PyInstaller daemon sidecar and CLI (caelus.spec)..." -ForegroundColor Cyan
+$SpecPath = Join-Path $RepoRoot "caelus.spec"
+$VenvPython = Join-Path $RepoRoot ".venv\Scripts\python.exe"
+if ($DryRun) {
+    Write-Host "  Planned PyInstaller command: `"$VenvPython`" -m PyInstaller --clean --noconfirm `"$SpecPath`"" -ForegroundColor DarkGray
+}
 if (-not $DryRun -and -not $SkipPyInstaller) {
-    $SpecPath = Join-Path $RepoRoot "caelus.spec"
-    if (-not (Test-Path $SpecPath)) {
+    if (-not (Test-Path -LiteralPath $SpecPath -PathType Leaf)) {
         throw "PyInstaller spec file not found at '$SpecPath'."
     }
-    $VenvPy = Join-Path $RepoRoot ".venv\Scripts\python.exe"
-    if (Test-Path $VenvPy) {
-        & $VenvPy -m PyInstaller --noconfirm $SpecPath
-    } elseif (Get-Command py -ErrorAction SilentlyContinue) {
-        py -3 -m PyInstaller --noconfirm $SpecPath
-    } elseif (Get-Command python -ErrorAction SilentlyContinue) {
-        python -m PyInstaller --noconfirm $SpecPath
-    } else {
-        throw "No Python interpreter found (.venv\Scripts\python.exe, py, or python)."
+    if (-not (Test-Path -LiteralPath $VenvPython -PathType Leaf)) {
+        throw "Repo venv Python not found at '$VenvPython'. Create .venv and install PyInstaller (`"$VenvPython -m pip install pyinstaller`") instead of falling back to global Python."
     }
+    $PyInstallerVersion = & $VenvPython -m PyInstaller --version 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        throw "PyInstaller is not installed in '$VenvPython'. Run: `"$VenvPython`" -m pip install pyinstaller"
+    }
+    Write-Host "  Using $VenvPython -m PyInstaller ($PyInstallerVersion)" -ForegroundColor DarkGray
+    & $VenvPython -m PyInstaller --clean --noconfirm $SpecPath
     if ($LASTEXITCODE -ne 0) { throw "PyInstaller build failed." }
     # Stage PyInstaller --onedir output:
     #   dist/caelus-daemon -> desktop/src-tauri/caelus-daemon
