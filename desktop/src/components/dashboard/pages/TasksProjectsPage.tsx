@@ -25,6 +25,28 @@ export const TasksProjectsPage: React.FC<TasksProjectsPageProps> = ({
   onSelectFile,
   onRunBuildCommand,
 }) => {
+  const tabs: TasksTab[] = ["planner", "files"];
+  const onTabKeyDown = (event: React.KeyboardEvent) => {
+    const idx = tabs.indexOf(activeTab);
+    let next: TasksTab | undefined;
+    if (event.key === "ArrowRight") next = tabs[(idx + 1) % tabs.length];
+    else if (event.key === "ArrowLeft") next = tabs[(idx - 1 + tabs.length) % tabs.length];
+    else if (event.key === "Home") next = tabs[0];
+    else if (event.key === "End") next = tabs[tabs.length - 1];
+    if (next) {
+      event.preventDefault();
+      onSelectTab(next);
+      document.getElementById(`tasks-tab-${next}`)?.focus();
+    }
+  };
+  const tabProps = (tab: TasksTab) => ({
+    role: "tab" as const,
+    id: `tasks-tab-${tab}`,
+    "aria-selected": activeTab === tab,
+    "aria-controls": `tasks-panel-${tab}`,
+    tabIndex: activeTab === tab ? 0 : -1,
+    onKeyDown: onTabKeyDown,
+  });
   return (
     <div style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
       <div style={{ padding: "10px 24px 0" }}>
@@ -32,6 +54,7 @@ export const TasksProjectsPage: React.FC<TasksProjectsPageProps> = ({
           <button
             type="button"
             className={`caelus-tab-btn ${activeTab === "planner" ? "active" : ""}`}
+            {...tabProps("planner")}
             onClick={() => onSelectTab("planner")}
           >
             Task Planner
@@ -39,6 +62,7 @@ export const TasksProjectsPage: React.FC<TasksProjectsPageProps> = ({
           <button
             type="button"
             className={`caelus-tab-btn ${activeTab === "files" ? "active" : ""}`}
+            {...tabProps("files")}
             onClick={() => onSelectTab("files")}
           >
             Workspace Files ({workspaceFiles.length})
@@ -46,7 +70,7 @@ export const TasksProjectsPage: React.FC<TasksProjectsPageProps> = ({
         </div>
       </div>
 
-      <div style={{ flex: 1, overflowY: "auto" }}>
+      <div style={{ flex: 1, overflowY: "auto" }} role="tabpanel" id={`tasks-panel-${activeTab}`} aria-labelledby={`tasks-tab-${activeTab}`}>
         {activeTab === "planner" ? (
           <TasksPage />
         ) : (
