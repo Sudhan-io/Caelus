@@ -61,7 +61,7 @@
   },
   "bundle": {
     "active": true,
-    "targets": "all",
+    "targets": ["nsis"],
     "windows": {
       "nsis": {
         "installerHooks": "nsis/installerHooks.nsi"

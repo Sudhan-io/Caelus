@@ -27,6 +27,7 @@ def generate_synthetic_audio(duration_sec: float = 3.0, sample_rate: int = 16000
 
 @pytest.mark.asyncio
 async def test_faster_whisper_engine_lifecycle():
+    pytest.importorskip("faster_whisper")
     engine = FasterWhisperSTT(model_size="tiny", device="cpu", compute_type="int8", cpu_threads=4)
     assert engine.engine_name == "faster_whisper"
     assert engine.is_available is True

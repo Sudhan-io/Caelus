@@ -43,6 +43,24 @@ def _cleanup_all_captures() -> None:
 atexit.register(_cleanup_all_captures)
 
 
+async def _queue_get_with_timeout(queue: asyncio.Queue, timeout: float) -> Any:
+    """Gets next queue item with timeout without swallowing outer task cancellation on Python <3.12."""
+    if hasattr(asyncio, "timeout"):
+        async with asyncio.timeout(timeout):
+            return await queue.get()
+    # Python 3.10 fallback: avoid asyncio.wait_for's cancellation-swallowing bug (bpo-42130 / GH-86296).
+    get_task = asyncio.create_task(queue.get())
+    try:
+        done, _ = await asyncio.wait({get_task}, timeout=timeout)
+    except BaseException:
+        get_task.cancel()
+        raise
+    if not done:
+        get_task.cancel()
+        raise asyncio.TimeoutError
+    return get_task.result()
+
+
 class PushToTalkCapture(AudioCapture):
     """Captures 16kHz mono PCM audio using sounddevice with Push-to-Talk control and pre-buffering."""
 
@@ -371,8 +389,8 @@ class PushToTalkCapture(AudioCapture):
                 remaining = max(0.005, remaining)
 
                 try:
-                    chunk = await asyncio.wait_for(chunk_queue.get(), timeout=remaining)
-                except asyncio.TimeoutError:
+                    chunk = await _queue_get_with_timeout(chunk_queue, remaining)
+                except (asyncio.TimeoutError, TimeoutError):
                     break
 
                 if chunk is None:
