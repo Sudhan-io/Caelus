@@ -429,6 +429,9 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
   };
 
   const activeMeta = COMPANION_OPTIONS.find((c) => c.id === selectedFamily) || COMPANION_OPTIONS[0];
+  const companionLabel = (family: CharacterFamily) =>
+    COMPANION_OPTIONS.find((c) => c.id === family)?.label || family.charAt(0).toUpperCase() + family.slice(1);
+  const lastAssistantCompanion = [...messages].reverse().find((m) => m.role === "assistant" && m.companion)?.companion;
   const hasUserMessages = messages.some((m) => m.role === "user");
 
   const renderAvatar = (size: number, streaming = false) => {
@@ -813,11 +816,30 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
               </div>
             )}
 
-            {messages.map((msg) => {
+            {messages.map((msg, msgIdx) => {
               const isUser = msg.role === "user";
+              const prevCompanion = isUser
+                ? undefined
+                : messages
+                    .slice(0, msgIdx)
+                    .reverse()
+                    .find((m) => m.role === "assistant" && m.companion)?.companion;
+              const switchedCompanion =
+                !isUser && msg.companion && prevCompanion && prevCompanion !== msg.companion ? msg.companion : undefined;
               return (
+                <React.Fragment key={msg.id}>
+                {switchedCompanion && (
+                  <div
+                    role="separator"
+                    aria-label={`Switched to ${companionLabel(switchedCompanion)}`}
+                    style={{ display: "flex", alignItems: "center", gap: "10px", fontSize: "11px", color: "var(--text-muted)" }}
+                  >
+                    <span style={{ flex: 1, height: "1px", background: "var(--border-subtle)" }} />
+                    <span className="font-mono">Switched to {companionLabel(switchedCompanion)}</span>
+                    <span style={{ flex: 1, height: "1px", background: "var(--border-subtle)" }} />
+                  </div>
+                )}
                 <div
-                  key={msg.id}
                   style={{
                     display: "flex",
                     flexDirection: "column",
@@ -841,9 +863,7 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
                     {!isUser && (
                       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "6px", fontSize: "11.5px", opacity: 0.65 }}>
                         <span style={{ fontWeight: 600 }}>
-                          {msg.companion
-                            ? msg.companion.charAt(0).toUpperCase() + msg.companion.slice(1)
-                            : activeMeta.label}
+                          {msg.companion ? companionLabel(msg.companion) : activeMeta.label}
                         </span>
                         <button
                           onClick={() => handleCopy(msg.id, msg.content)}
@@ -1011,6 +1031,7 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
                     )}
                   </div>
                 </div>
+                </React.Fragment>
               );
             })}
 
@@ -1172,6 +1193,14 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
                   </button>
                 </div>
               )}
+            </div>
+          )}
+          {!isGenerating && lastAssistantCompanion && lastAssistantCompanion !== selectedFamily && (
+            <div
+              role="status"
+              style={{ maxWidth: "740px", margin: "0 auto 6px", padding: "0 4px", fontSize: "11.5px", color: "var(--text-muted)" }}
+            >
+              {activeMeta.label} will answer next
             </div>
           )}
           {mentionFiles.length > 0 && mentionQuery !== null && (
