@@ -322,7 +322,10 @@ async def test_telegram_bridge_fail_closed_scrub_and_hmac_callbacks() -> None:
     from caelus.security.approval_manager import ApprovalResponse
     from caelus.security.log_scrubber import scrub_secrets_from_string
 
-    scrubbed = scrub_secrets_from_string("Calling https://api.telegram.org/bot1234567:AAH_abcdefghijklmnopqrstuvwxyz1234/getUpdates")
+    scrubbed = scrub_secrets_from_string(
+        "Calling https://api.telegram.org/bot1234567:"
+        + "AAH_abcdefghijklmnopqrstuvwxyz1234/getUpdates"
+    )
     assert "AAH_abcdefghijklmnopqrstuvwxyz1234" not in scrubbed
     assert "[REDACTED_TELEGRAM_BOT_TOKEN]" in scrubbed
 

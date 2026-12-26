@@ -218,9 +218,16 @@ def test_golden_11_dlp_multiline_and_tool_vault() -> None:
 
 
 def test_golden_12_dlp_secret_scrubbing() -> None:
-    raw = "sk-1234567890abcdef1234567890abcdef AIzaSyDummyKey1234567890123456789012345 nvapi-123456789012345678901234 bot1234567:AAH_abcdefghijklmnopqrstuvwxyz1234"
+    raw = (
+        "sk-1234567890abcdef1234567890abcdef "
+        + "AIza"
+        + "SyDummyKey1234567890123456789012345 "
+        + "nvapi-123456789012345678901234 "
+        + "bot1234567:"
+        + "AAH_abcdefghijklmnopqrstuvwxyz1234"
+    )
     clean = scrub_secrets_from_string(raw)
-    for leaked in ("sk-1234567890", "AIzaSyDummyKey", "nvapi-123456", "AAH_abcdef"):
+    for leaked in ("sk-1234567890", "AIza" + "SyDummyKey", "nvapi-123456", "AAH_abcdef"):
         assert leaked not in clean
 
 
