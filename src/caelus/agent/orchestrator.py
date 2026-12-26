@@ -211,6 +211,15 @@ _MAX_TOOL_CALL_REPAIR_LEN = 65536
 _TRAILING_COMMA_RE = re.compile(r",\s*([}\]])")
 _MD_FENCE_START_RE = re.compile(r"^```[a-zA-Z0-9_-]*\s*")
 _MD_FENCE_END_RE = re.compile(r"\s*```$")
+_SMALL_MODEL_RETRY_HINT = "Retrying with a narrower prompt or a larger/cloud model may improve multi-step tool reliability."
+TOOL_CALL_REPAIR_FALLBACK_NOTE = (
+    "Note: the model produced a tool call that could not be parsed, so it was answered as plain text. "
+    + _SMALL_MODEL_RETRY_HINT
+)
+TOOL_TURN_LIMIT_NOTE = (
+    "Note: reached the tool-step limit for this turn, so Caelus is answering with the results gathered so far. "
+    + _SMALL_MODEL_RETRY_HINT
+)
 
 
 def _repair_tool_call_json(raw: str) -> Optional[Dict[str, Any]]:
@@ -346,6 +355,13 @@ def _extract_text_tool_calls(text: str, allowed_names: set[str]) -> Tuple[str, L
     return cleaned, extracted
 
 
+def _has_unrepaired_tool_call(text: str) -> bool:
+    """True when text still contains a <tool_call> block that bounded repair could not parse."""
+    if not text:
+        return False
+    return any(_repair_tool_call_json((m.group(1) or "").strip()) is None for m in _TOOL_CALL_TAG_RE.finditer(text))
+
+
 @dataclass
 class TurnReset(TurnEvent):
     """Emitted when the model gateway signals a turn reset (e.g. failover retry)."""
@@ -394,6 +410,8 @@ class ToolExecuted(TurnEvent):
 class StatusUpdate(TurnEvent):
     """Status lifecycle event (e.g. 'Thinking...', 'Executing <tool>...', 'Finalizing response...')."""
     status: str
+    # True for user-facing recovery notes that should stay visible after the turn completes.
+    notice: bool = False
 
 
 @dataclass
@@ -437,6 +455,8 @@ class TurnCompleted(TurnEvent):
     usage: Dict[str, Any] = field(default_factory=dict)
     model: Optional[str] = None
     gen_duration_ms: Optional[float] = None
+    # Recovery notes surfaced during the turn; kept out of final_text so history/memory stay clean.
+    notices: List[str] = field(default_factory=list)
 
 
 class AgentOrchestrator:
@@ -704,6 +724,8 @@ class AgentOrchestrator:
         program_output_records: List[Tuple[str, str]] = []
         truthfulness_retried = False
         unfinished_nudge_sent = False
+        repair_note_sent = False
+        turn_notices: List[str] = []
         self.last_provider_request_perf: Optional[float] = None
 
         turn_tools: Optional[List[Any]] = list(tools) if tools is not None else None
@@ -903,6 +925,18 @@ class AgentOrchestrator:
 
                 reply_text = "".join(full_reply)
 
+                if (
+                    not repair_note_sent
+                    and fallback_parsing_active
+                    and not completed_tool_calls
+                    and _has_unrepaired_tool_call(reply_text)
+                ):
+                    repair_note_sent = True
+                    turn_notices.append(TOOL_CALL_REPAIR_FALLBACK_NOTE)
+                    repair_note_evt = StatusUpdate(status=TOOL_CALL_REPAIR_FALLBACK_NOTE, notice=True)
+                    await _emit_and_yield(repair_note_evt)
+                    yield repair_note_evt
+
                 if not completed_tool_calls:
                     if reply_text:
                         final_asst = ChatMessage(role=Role.ASSISTANT, content=reply_text)
@@ -1079,6 +1113,7 @@ class AgentOrchestrator:
                         usage=dict(usage_totals) if has_usage_data else {},
                         model=last_model,
                         gen_duration_ms=round(total_gen_ms, 2),
+                        notices=list(turn_notices),
                     )
                     self.last_phase_timings["model_call_ms"] = round(total_gen_ms, 2)
                     await _emit_and_yield(evt_done)
@@ -1423,6 +1458,10 @@ class AgentOrchestrator:
                     finalizing_evt = StatusUpdate(status="Finalizing response...")
                     await _emit_and_yield(finalizing_evt)
                     yield finalizing_evt
+                    turn_notices.append(TOOL_TURN_LIMIT_NOTE)
+                    limit_note_evt = StatusUpdate(status=TOOL_TURN_LIMIT_NOTE, notice=True)
+                    await _emit_and_yield(limit_note_evt)
+                    yield limit_note_evt
 
                     working_history.append(
                         ChatMessage(
@@ -1484,6 +1523,7 @@ class AgentOrchestrator:
                             usage=dict(usage_totals) if has_usage_data else {},
                             model=last_model,
                             gen_duration_ms=round(total_gen_ms, 2),
+                            notices=list(turn_notices),
                         )
                         await _emit_and_yield(comp_evt)
                         yield comp_evt
