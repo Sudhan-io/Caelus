@@ -1174,7 +1174,8 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
                       style={{
                         fontSize: "11px",
                         lineHeight: 1,
-                        color: screenContext.context_hint.token_warning ? "#fbbf24" : "rgba(251, 191, 36, 0.7)",
+                        color: "var(--status-amber)",
+                        opacity: screenContext.context_hint.token_warning ? 1 : 0.7,
                       }}
                     >
                       ⚠
