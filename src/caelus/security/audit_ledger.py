@@ -312,31 +312,55 @@ class AuditLedger:
 
     def _get_checkpoint_conn(self) -> sqlite3.Connection:
         if self._checkpoint_conn is None:
-            self._checkpoint_conn = sqlite3.connect(self.checkpoint_path, check_same_thread=False)
-            self._checkpoint_conn.execute("PRAGMA journal_mode=WAL;")
-            self._checkpoint_conn.execute("PRAGMA synchronous=NORMAL;")
-            self._checkpoint_conn.execute("PRAGMA busy_timeout=30000;")
+            conn = sqlite3.connect(
+                self.checkpoint_path,
+                timeout=30.0,
+                check_same_thread=False,
+            )
+            try:
+                # Set busy_timeout before WAL so concurrent openers wait instead of failing immediately.
+                conn.execute("PRAGMA busy_timeout=30000;")
+                max_attempts = 5
+                for attempt in range(max_attempts):
+                    try:
+                        conn.execute("PRAGMA journal_mode=WAL;")
+                        break
+                    except sqlite3.OperationalError as exc:
+                        msg = str(exc).lower()
+                        if (
+                            ("locked" in msg or "busy" in msg)
+                            and attempt < max_attempts - 1
+                        ):
+                            time.sleep(0.05 * (attempt + 1))
+                            continue
+                        raise
+                conn.execute("PRAGMA synchronous=NORMAL;")
+            except Exception:
+                conn.close()
+                raise
+            self._checkpoint_conn = conn
         return self._checkpoint_conn
 
     def _init_checkpoint_db(self) -> None:
         """Ensure the secondary checkpoint table exists."""
         with self._lock:
-            conn = self._get_checkpoint_conn()
-            cursor = conn.cursor()
-            try:
-                cursor.execute(
-                    """
-                    CREATE TABLE IF NOT EXISTS audit_checkpoints (
-                        id INTEGER PRIMARY KEY CHECK (id = 1),
-                        sequence_id INTEGER NOT NULL,
-                        current_hash TEXT NOT NULL,
-                        updated_at TEXT NOT NULL
+            with self._file_lock():
+                conn = self._get_checkpoint_conn()
+                cursor = conn.cursor()
+                try:
+                    cursor.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS audit_checkpoints (
+                            id INTEGER PRIMARY KEY CHECK (id = 1),
+                            sequence_id INTEGER NOT NULL,
+                            current_hash TEXT NOT NULL,
+                            updated_at TEXT NOT NULL
+                        )
+                        """
                     )
-                    """
-                )
-                conn.commit()
-            finally:
-                cursor.close()
+                    conn.commit()
+                finally:
+                    cursor.close()
 
     def _get_tail_checkpoint(self) -> Optional[Tuple[int, str]]:
         """Get the last recorded checkpoint (sequence_id, current_hash)."""
