@@ -554,6 +554,7 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
                 {threads.length > 1 && (
                   <button
                     title="Delete chat"
+                    aria-label={`Delete chat ${t.title}`}
                     onClick={(e) => {
                       e.stopPropagation();
                       onDeleteThread(t.id);
@@ -612,6 +613,8 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
             )}
             {onSelectRole && (
               <div
+                role="group"
+                aria-label="Specialist role"
                 title="Specialist Role (controls tool permissions & model routing)"
                 style={{ display: "flex", gap: "3px", background: "var(--bg-card)", padding: "4px", borderRadius: "999px", border: "1px solid var(--border-subtle)" }}
               >
@@ -622,6 +625,8 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
                       key={r.id}
                       type="button"
                       title={r.hint}
+                      aria-pressed={sel}
+                      aria-label={`${r.label} role: ${r.hint}`}
                       onClick={() => onSelectRole(r.id)}
                       style={{
                         padding: "4px 10px",
@@ -641,12 +646,15 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
               </div>
             )}
 
-            <div style={{ display: "flex", gap: "4px", background: "var(--bg-card)", padding: "4px", borderRadius: "999px", border: "1px solid var(--border-subtle)" }}>
+            <div role="group" aria-label="Companion" style={{ display: "flex", gap: "4px", background: "var(--bg-card)", padding: "4px", borderRadius: "999px", border: "1px solid var(--border-subtle)" }}>
               {COMPANION_OPTIONS.map((c) => {
                 const sel = selectedFamily === c.id;
                 return (
                   <button
                     key={c.id}
+                    type="button"
+                    aria-pressed={sel}
+                    aria-label={`${c.label} companion: ${c.tagline}`}
                     onClick={() => onSelectFamily(c.id)}
                     style={{
                       padding: "5px 12px",
@@ -846,6 +854,8 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
                             : activeMeta.label}
                         </span>
                         <button
+                          type="button"
+                          aria-label={copiedId === msg.id ? "Copied" : "Copy message"}
                           onClick={() => handleCopy(msg.id, msg.content)}
                           style={{
                             background: "transparent",
@@ -941,6 +951,7 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
                             >
                               <button
                                 type="button"
+                                aria-expanded={isOpen}
                                 onClick={() => setExpandedTraces((prev) => ({ ...prev, [traceKey]: !isOpen }))}
                                 style={{
                                   width: "100%",
@@ -1126,6 +1137,7 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
                     type="button"
                     onClick={() => setScreenContext(null)}
                     title="Clear captured screen context"
+                    aria-label="Clear captured screen context"
                     style={{
                       background: "transparent",
                       border: "none",
@@ -1158,6 +1170,7 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
                   <button
                     type="button"
                     onClick={() => setScreenError("")}
+                    aria-label="Dismiss error"
                     style={{
                       background: "transparent",
                       border: "none",
@@ -1302,6 +1315,7 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
             )}
             <textarea
               ref={textareaRef}
+              aria-label={`Message ${activeMeta.label}`}
               placeholder={
                 isProjectMode && activeFolderName
                   ? `Ask or edit files in ${activeFolderName}...`

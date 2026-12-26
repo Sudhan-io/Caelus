@@ -431,6 +431,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             type="text"
             className="onboarding-input"
             placeholder="Find a setting..."
+            aria-label="Find a setting"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             style={{ width: "100%", paddingLeft: "30px", fontSize: "12.5px" }}
@@ -443,6 +444,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               key={c.id}
               type="button"
               className={`nav-item-btn ${category === c.id ? "active" : ""}`}
+              aria-current={category === c.id ? "page" : undefined}
               onClick={() => setCategory(c.id)}
               style={{ padding: "8px 10px", fontSize: "12.5px" }}
             >
