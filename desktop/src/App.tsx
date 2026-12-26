@@ -182,6 +182,7 @@ export default function App() {
   const activeTurnThreadIdRef = useRef<string | null>(null);
   const [streamingText, setStreamingText] = useState("");
   const [streamingStatus, setStreamingStatus] = useState("");
+  const [loadingModel, setLoadingModel] = useState<string | null>(null);
   const [streamingTraces, setStreamingTraces] = useState<ToolTraceEntry[]>([]);
   const [streamingFailoverProvider, setStreamingFailoverProvider] = useState<string | null>(null);
   const [streamingThreadId, setStreamingThreadId] = useState<string | null>(null);
@@ -1042,6 +1043,7 @@ export default function App() {
     turnCancelledRef.current = false;
     setStreamingText("");
     setStreamingStatus("");
+    setLoadingModel(null);
     setStreamingTraces([]);
     setStreamingFailoverProvider(null);
     setStreamingThreadId(targetThreadId);
@@ -1101,6 +1103,7 @@ export default function App() {
           if (!p || p.ephemeral) return;
           if (p.sessionId && p.sessionId !== targetThreadId) return;
           if (p.delta) {
+            setLoadingModel(null);
             setStreamingText((prev) => prev + p.delta);
           }
         });
@@ -1124,6 +1127,7 @@ export default function App() {
           if (!p || p.ephemeral) return;
           if (p.sessionId && p.sessionId !== targetThreadId) return;
           if (p.event === "reset") {
+            setLoadingModel(null);
             setStreamingText("");
             if (p.failover_provider) {
               failoverProviderUsed = p.failover_provider;
@@ -1136,6 +1140,7 @@ export default function App() {
             setStreamingStatus(p.status);
           } else if (p.event === "model_loading") {
             setStreamingStatus((p as { message?: string }).message || "Waking up the local model...");
+            setLoadingModel((p as { model?: string }).model || "");
           } else if (p.event === "cancelled") {
             turnCancelledRef.current = true;
           } else if (p.event === "provenance" && Array.isArray(p.citations)) {
@@ -1260,6 +1265,7 @@ export default function App() {
         activeTurnThreadIdRef.current = null;
         setStreamingText("");
         setStreamingStatus("");
+        setLoadingModel(null);
         setStreamingTraces([]);
         setStreamingFailoverProvider(null);
         setStreamingThreadId(null);
@@ -1274,6 +1280,7 @@ export default function App() {
     const targetCancelSid = activeTurnThreadIdRef.current || activeThreadIdRef.current || "desktop-client";
     turnCancelledRef.current = true;
     setIsGenerating(false);
+    setLoadingModel(null);
     setCompanionState("IDLE");
     setSpeechBubbleText("Turn cancelled by operator.");
     setShowSpeechBubble(true);
@@ -1521,6 +1528,7 @@ export default function App() {
               isGenerating={isGenerating && streamingThreadId === activeThreadId}
               streamingText={streamingThreadId === activeThreadId ? streamingText : ""}
               streamingStatus={streamingThreadId === activeThreadId ? streamingStatus : ""}
+              loadingModel={streamingThreadId === activeThreadId ? loadingModel : null}
               streamingTraces={streamingThreadId === activeThreadId ? streamingTraces : []}
               streamingFailoverProvider={streamingThreadId === activeThreadId ? streamingFailoverProvider : null}
               onInterruptStream={handleInterruptStream}
