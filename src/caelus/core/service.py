@@ -210,6 +210,31 @@ def _build_user_message_content(text_content: str, image_data_url: Optional[str]
     return text_content
 
 
+def _estimate_screen_context_hint(
+    width: int, height: int, ocr_line_count: int, mark_count: int, num_ctx: Any
+) -> Dict[str, Any]:
+    """Rough payload estimate for an attached screen capture (~28px vision patches + ~12 tokens per mark/OCR line).
+
+    Flags a warning when the capture alone would use more than half of the local context window,
+    leaving too little room for the system prompt, tools, and chat history.
+    """
+    try:
+        ctx = int(num_ctx)
+    except (TypeError, ValueError):
+        ctx = 4096
+    w, h = max(0, int(width or 0)), max(0, int(height or 0))
+    image_tokens = ((w + 27) // 28) * ((h + 27) // 28)
+    approx_tokens = image_tokens + 12 * (int(ocr_line_count or 0) + int(mark_count or 0))
+    return {
+        "image_width": w,
+        "image_height": h,
+        "ocr_line_count": int(ocr_line_count or 0),
+        "approx_tokens": approx_tokens,
+        "num_ctx": ctx,
+        "token_warning": approx_tokens > ctx // 2,
+    }
+
+
 class SingleInstanceError(CaelusError):
     """Raised when an attempt is made to start a duplicate daemon instance for the same user."""
     pass
@@ -3616,6 +3641,7 @@ class CaelusCoreService:
             win_title = str(uia_res.get("window_title") or "Active Screen")
             summary = f"Window: {win_title} ({len(som.marks)} SoM marks, {len(ocr_boxes)} OCR lines)"
             out_data_url = som.image_data_url
+            out_w, out_h = som.width, som.height
             try:
                 import io
                 from PIL import Image
@@ -3629,6 +3655,7 @@ class CaelusCoreService:
                             buf = io.BytesIO()
                             im_copy.save(buf, format="JPEG", quality=82, optimize=True)
                             out_data_url = "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+                            out_w, out_h = im_copy.size
             except Exception as img_err:
                 logger.debug("Screen context downscale skipped: %s", img_err)
             return {
@@ -3638,6 +3665,13 @@ class CaelusCoreService:
                 "marks": {str(k): v for k, v in som.marks.items()},
                 "width": som.width,
                 "height": som.height,
+                "context_hint": _estimate_screen_context_hint(
+                    out_w,
+                    out_h,
+                    len(ocr_boxes),
+                    len(som.marks),
+                    getattr(getattr(self.cfg, "inference", None), "num_ctx", 4096),
+                ),
             }
 
         return await asyncio.to_thread(_capture)
