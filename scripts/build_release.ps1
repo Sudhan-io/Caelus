@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Builds the self-contained CAELUS v1.0.0 Windows 11 Desktop & CLI Release.
+    Builds the self-contained CAELUS v1.1.0 Windows 11 Desktop & CLI Release.
 
 .DESCRIPTION
     1. Builds the Vite + React desktop frontend (`npm run build`)
@@ -138,4 +138,4 @@ if ($env:CAELUS_SIGN_CERT -and -not $DryRun) {
     Write-Host "  Skipped (CAELUS_SIGN_CERT not set)." -ForegroundColor DarkGray
 }
 
-Write-Host "CAELUS v1.0.0 release pipeline complete." -ForegroundColor Green
+Write-Host "CAELUS v1.1.0 release pipeline complete." -ForegroundColor Green

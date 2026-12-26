@@ -211,7 +211,7 @@ class McpServerConnection:
             {
                 "protocolVersion": "2024-11-05",
                 "capabilities": {},
-                "clientInfo": {"name": "caelus", "version": "1.0.0"},
+                "clientInfo": {"name": "caelus", "version": "1.1.0"},
             },
         )
         self.server_info = dict(init_result or {}) if isinstance(init_result, dict) else {}
