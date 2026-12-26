@@ -560,6 +560,8 @@ class ModelGateway(ModelProvider):
             except (ProviderUnavailableError, ContextWindowExceededError, CaelusError, Exception) as exc:
                 self._record_call_log("ollama", l_model, status=getattr(exc, "status_code", "error"), error=str(exc))
                 if has_images and not allow_cloud_vision:
+                    if isinstance(exc, ContextWindowExceededError):
+                        raise
                     raise CaelusError(
                         f"Local vision inference failed ({exc}) and cloud vision fallback is blocked without explicit allow_cloud_vision consent."
                     ) from exc
@@ -665,6 +667,8 @@ class ModelGateway(ModelProvider):
             return resp
         except (ProviderUnavailableError, ContextWindowExceededError, CaelusError, Exception) as exc:
             if has_images and not allow_cloud_vision:
+                if isinstance(exc, ContextWindowExceededError):
+                    raise
                 raise CaelusError(
                     f"Local vision inference failed ({exc}) and cloud vision fallback is blocked."
                 ) from exc

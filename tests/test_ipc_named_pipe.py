@@ -10,6 +10,7 @@ import pytest
 from pathlib import Path
 from unittest.mock import MagicMock
 
+from caelus import __version__
 from caelus.config import CaelusConfig, MemoryConfig, ObsidianConfig
 from caelus.core.service import CaelusCoreService
 from caelus.gateway.router import ModelGateway, RoutingPolicy
@@ -96,7 +97,7 @@ def test_named_pipe_server_health_check_roundtrip(tmp_path: Path):
             hc = client.health_check()
             assert isinstance(hc, dict)
             assert hc["user_sid"] == "test-sid-roundtrip"
-            assert hc["version"] == "1.0.0"
+            assert hc["version"] == __version__
     finally:
         server.stop()
 

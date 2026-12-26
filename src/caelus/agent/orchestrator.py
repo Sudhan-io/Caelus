@@ -256,7 +256,9 @@ CONTEXT_WINDOW_EXCEEDED_MESSAGE = (
 
 def _provider_error_message(err: BaseException, safe_err: str) -> str:
     """Maps a model provider exception to the user-facing text shown in the chat."""
-    if isinstance(err, ContextWindowExceededError):
+    if isinstance(err, ContextWindowExceededError) or isinstance(
+        getattr(err, "__cause__", None), ContextWindowExceededError
+    ):
         return CONTEXT_WINDOW_EXCEEDED_MESSAGE
     if safe_err:
         return f"Model provider error ({type(err).__name__}): {safe_err}"
@@ -910,6 +912,7 @@ class AgentOrchestrator:
                         final_text=err_msg,
                         tool_calls_executed=total_tool_calls_executed,
                         turn_counter=turn_counter,
+                        notices=list(turn_notices),
                     )
                     self.last_phase_timings["model_call_ms"] = round(total_gen_ms, 2)
                     await _emit_and_yield(evt_done)

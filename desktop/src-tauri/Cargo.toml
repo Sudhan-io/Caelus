@@ -4,7 +4,7 @@ resolver = "2"
 
 [package]
 name = "caelus-desktop"
-version = "1.0.0"
+version = "1.1.0"
 description = "CAELUS Desktop Companion (Tauri v2 Native Host)"
 authors = ["CAELUS Architecture Team"]
 edition = "2021"

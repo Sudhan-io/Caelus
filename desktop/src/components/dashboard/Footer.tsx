@@ -48,7 +48,7 @@ export const Footer: React.FC<FooterProps> = ({
         <span className="separator">|</span>
         <span className="telemetry-item">
           <span className="label">FRAMING:</span>
-          <span className="value font-mono">CAEL-16B (v1.0.0)</span>
+          <span className="value font-mono">CAEL-16B (v1.1.0)</span>
         </span>
       </div>
 
