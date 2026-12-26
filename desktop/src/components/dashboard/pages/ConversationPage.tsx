@@ -1073,8 +1073,8 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
                       {streamingStatus || `${activeMeta.label} is thinking...`}
                       {isModelLoading && (
                         <>
-                          {loadingModel && <span className="font-mono"> Â· {loadingModel}</span>}
-                          <span className="font-mono" aria-hidden="true" style={{ opacity: 0.7 }}> Â· {loadingElapsed}s</span>
+                          {loadingModel && <span className="font-mono"> · {loadingModel}</span>}
+                          <span className="font-mono" aria-hidden="true" style={{ opacity: 0.7 }}> · {loadingElapsed}s</span>
                         </>
                       )}
                     </span>
