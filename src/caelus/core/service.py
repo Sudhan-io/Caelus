@@ -3308,6 +3308,10 @@ class CaelusCoreService:
     def update_voice_settings(self, updates: Dict[str, Any]) -> Dict[str, Any]:
         """Updates and persists voice settings and applies them to any live VoicePipeline."""
         sp = self.cfg.speech
+        # Validate before mutating so a bad request leaves the config untouched.
+        dev = str(updates.get("stt_device") or "").strip().lower()
+        if dev and dev not in ("cpu", "cuda"):
+            raise ValueError(f"Unsupported stt_device '{dev}' (expected cpu or cuda)")
         if "input_device" in updates:
             val = updates["input_device"]
             sp.input_device = None if val in (None, "", -1) else int(val)
@@ -3320,10 +3324,7 @@ class CaelusCoreService:
             sp.tts_speed = max(0.5, min(2.0, float(updates["tts_speed"])))
         if "stt_model_size" in updates and updates["stt_model_size"]:
             sp.stt_model_size = str(updates["stt_model_size"]).strip()
-        if "stt_device" in updates and updates["stt_device"]:
-            dev = str(updates["stt_device"]).strip().lower()
-            if dev not in ("cpu", "cuda"):
-                raise ValueError(f"Unsupported stt_device '{dev}' (expected cpu or cuda)")
+        if dev:
             sp.stt_device = dev
         if "companion_voices" in updates and isinstance(updates["companion_voices"], dict):
             merged = dict(getattr(sp, "companion_voices", {}) or {})

@@ -46,9 +46,11 @@ def test_update_voice_settings_persists_and_reports_uncached(service):
 
 
 def test_update_voice_settings_rejects_unknown_device(service):
+    before = service.cfg.speech.stt_model_size
     with pytest.raises(ValueError, match="stt_device"):
-        service.update_voice_settings({"stt_device": "tpu"})
+        service.update_voice_settings({"stt_model_size": "tiny", "stt_device": "tpu"})
     assert service.saves == 0
+    assert service.cfg.speech.stt_model_size == before
 
 
 def test_update_voice_settings_resets_live_whisper_for_next_load(service):
