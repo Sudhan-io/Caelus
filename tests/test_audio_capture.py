@@ -391,9 +391,13 @@ async def test_record_utterance_cancellation_stops_stream(monkeypatch):
         assert capture.is_recording()
 
         # Cancel the active recording task
+        import time
+
+        t_cancel = time.perf_counter()
         record_task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await record_task
+        assert (time.perf_counter() - t_cancel) < 2.0
 
         # Recording must be inactive and internal buffers cleared
         assert not capture.is_recording()

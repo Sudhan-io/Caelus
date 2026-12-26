@@ -521,9 +521,11 @@ async def test_pipeline_listen_and_transcribe_cancellation(monkeypatch):
         await asyncio.wait_for(chunk_emitted.wait(), timeout=5.0)
         assert capture.is_recording()
 
+        t_cancel = time.perf_counter()
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
+        assert (time.perf_counter() - t_cancel) < 2.0
 
         assert not capture.is_recording()
         assert len(capture._chunks) == 0
