@@ -225,13 +225,6 @@ def _repair_tool_call_json(raw: str) -> Optional[Dict[str, Any]]:
     return None
 
 
-def _has_unrepaired_tool_call(text: str) -> bool:
-    """True when text still contains a <tool_call> block that bounded repair could not parse."""
-    if not text:
-        return False
-    return any(_repair_tool_call_json((m.group(1) or "").strip()) is None for m in _TOOL_CALL_TAG_RE.finditer(text))
-
-
 def _truncate_newest_tool_output(messages: List[ChatMessage], target_budget: int) -> bool:
     """Truncates the newest Role.TOOL message in-place to hit target_budget without busting prefix cache."""
     if estimate_history_tokens(messages) <= target_budget:
@@ -338,6 +331,13 @@ def _extract_text_tool_calls(text: str, allowed_names: set[str]) -> Tuple[str, L
 
     cleaned = _TOOL_CALL_TAG_RE.sub(_replace, text)
     return cleaned, extracted
+
+
+def _has_unrepaired_tool_call(text: str) -> bool:
+    """True when text still contains a <tool_call> block that bounded repair could not parse."""
+    if not text:
+        return False
+    return any(_repair_tool_call_json((m.group(1) or "").strip()) is None for m in _TOOL_CALL_TAG_RE.finditer(text))
 
 
 @dataclass
