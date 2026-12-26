@@ -29,6 +29,7 @@ import {
   normalizeTtsProvider,
   validateCosyVoiceConfig,
 } from "../../../utils/ttsProviderUi";
+import { SavedSetting } from "../../../utils/savedSetting";
 
 export type SettingsCategory =
   | "general"
@@ -75,6 +76,12 @@ const CATEGORIES: Array<{ id: SettingsCategory; label: string; keywords: string 
   { id: "backups", label: "Backups & Diagnostics", keywords: "backup restore cbak diagnostics export" },
 ];
 
+function useSavedSetting<T>(initial: T): [T, SavedSetting<T>] {
+  const [value, setValue] = useState<T>(initial);
+  const [setting] = useState(() => new SavedSetting<T>(initial, (next) => setValue(() => next)));
+  return [value, setting];
+}
+
 export const SettingsPage: React.FC<SettingsPageProps> = ({
   userSid,
   selectedFamily,
@@ -104,8 +111,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 }) => {
   const [category, setCategory] = useState<SettingsCategory>(initialCategory);
   const [searchQuery, setSearchQuery] = useState("");
-  const [summonHotkey, setSummonHotkey] = useState("ctrl+space");
-  const [cycleHotkey, setCycleHotkey] = useState("alt+shift+c");
+  const [summonHotkey, summonHotkeySetting] = useSavedSetting("ctrl+space");
+  const [cycleHotkey, cycleHotkeySetting] = useSavedSetting("alt+shift+c");
   const [hotkeyStatus, setHotkeyStatus] = useState<string>("");
   const [workspacePath, setWorkspacePath] = useState<string>("");
   const [vaultPath, setVaultPath] = useState<string>("");
@@ -124,11 +131,11 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const [audioInputs, setAudioInputs] = useState<Array<{ index: number; name: string }>>([]);
   const [audioOutputs, setAudioOutputs] = useState<Array<{ index: number; name: string }>>([]);
   const [availableVoices, setAvailableVoices] = useState<Array<{ id: string; name: string; engine: string }>>([]);
-  const [voiceInputDev, setVoiceInputDev] = useState<string>("");
-  const [voiceOutputDev, setVoiceOutputDev] = useState<string>("");
-  const [voiceId, setVoiceId] = useState<string>("af_heart");
-  const [voiceSpeed, setVoiceSpeed] = useState<number>(1.0);
-  const [ttsProvider, setTtsProvider] = useState<TtsProviderId>("builtin");
+  const [voiceInputDev, voiceInputDevSetting] = useSavedSetting<string>("");
+  const [voiceOutputDev, voiceOutputDevSetting] = useSavedSetting<string>("");
+  const [voiceId, voiceIdSetting] = useSavedSetting<string>("af_heart");
+  const [voiceSpeed, voiceSpeedSetting] = useSavedSetting<number>(1.0);
+  const [ttsProvider, ttsProviderSetting] = useSavedSetting<TtsProviderId>("builtin");
   const [ttsProvidersInfo, setTtsProvidersInfo] = useState<TtsProviderInfo[]>([]);
   const [voicePacks, setVoicePacks] = useState<VoicePackInfo[]>(FALLBACK_VOICE_PACKS);
   const [installingPackId, setInstallingPackId] = useState<string | null>(null);
@@ -139,12 +146,12 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const [piperModelPath, setPiperModelPath] = useState<string>("");
   const [cosyvoiceHost, setCosyvoiceHost] = useState<string>("127.0.0.1");
   const [cosyvoicePort, setCosyvoicePort] = useState<string>("50000");
-  const [sttModelSize, setSttModelSize] = useState<string>("base");
-  const [sttDevice, setSttDevice] = useState<string>("cpu");
+  const [sttModelSize, sttModelSizeSetting] = useSavedSetting<string>("base");
+  const [sttDevice, sttDeviceSetting] = useSavedSetting<string>("cpu");
   const [sttModelCached, setSttModelCached] = useState<boolean | null>(null);
   const [sttModelSizes, setSttModelSizes] = useState<string[]>(["tiny", "base", "small", "medium", "large-v3-turbo"]);
   const [cudaAvailable, setCudaAvailable] = useState<boolean>(false);
-  const [companionVoices, setCompanionVoices] = useState<Record<string, string>>({
+  const [companionVoices, companionVoicesSetting] = useSavedSetting<Record<string, string>>({
     satura: "af_heart",
     thena: "af_bella",
     luna: "af_nova",
@@ -207,20 +214,20 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         setAudioInputs(devs?.input_devices || []);
         setAudioOutputs(devs?.output_devices || []);
         setAvailableVoices([...(vRes?.kokoro_voices || []), ...(vRes?.sapi5_voices || [])]);
-        if (vCfg?.input_device !== undefined && vCfg?.input_device !== null) setVoiceInputDev(String(vCfg.input_device));
-        if (vCfg?.output_device !== undefined && vCfg?.output_device !== null) setVoiceOutputDev(String(vCfg.output_device));
-        if (vCfg?.tts_voice) setVoiceId(vCfg.tts_voice);
-        if (typeof vCfg?.tts_speed === "number") setVoiceSpeed(vCfg.tts_speed);
-        if (vCfg?.tts_provider) setTtsProvider(normalizeTtsProvider(vCfg.tts_provider));
+        if (vCfg?.input_device !== undefined && vCfg?.input_device !== null) voiceInputDevSetting.load(String(vCfg.input_device));
+        if (vCfg?.output_device !== undefined && vCfg?.output_device !== null) voiceOutputDevSetting.load(String(vCfg.output_device));
+        if (vCfg?.tts_voice) voiceIdSetting.load(vCfg.tts_voice);
+        if (typeof vCfg?.tts_speed === "number") voiceSpeedSetting.load(vCfg.tts_speed);
+        if (vCfg?.tts_provider) ttsProviderSetting.load(normalizeTtsProvider(vCfg.tts_provider));
         if (typeof vCfg?.piper_binary_path === "string" && vCfg.piper_binary_path) setPiperBinaryPath(vCfg.piper_binary_path);
         if (typeof vCfg?.piper_model_path === "string") setPiperModelPath(vCfg.piper_model_path);
         if (typeof vCfg?.cosyvoice_host === "string" && vCfg.cosyvoice_host) setCosyvoiceHost(vCfg.cosyvoice_host);
         if (typeof vCfg?.cosyvoice_port === "number" && Number.isFinite(vCfg.cosyvoice_port)) setCosyvoicePort(String(vCfg.cosyvoice_port));
         if (Array.isArray(ttsProvRes?.providers)) setTtsProvidersInfo(ttsProvRes.providers);
         if (Array.isArray(voicePacksRes?.packs) && voicePacksRes.packs.length > 0) setVoicePacks(voicePacksRes.packs);
-        if (vCfg?.companion_voices) setCompanionVoices((prev) => ({ ...prev, ...vCfg.companion_voices }));
-        if (vCfg?.stt_model_size) setSttModelSize(vCfg.stt_model_size);
-        if (vCfg?.stt_device) setSttDevice(vCfg.stt_device);
+        if (vCfg?.companion_voices) companionVoicesSetting.load((prev) => ({ ...prev, ...vCfg.companion_voices }));
+        if (vCfg?.stt_model_size) sttModelSizeSetting.load(vCfg.stt_model_size);
+        if (vCfg?.stt_device) sttDeviceSetting.load(vCfg.stt_device);
         if (typeof vCfg?.stt_model_cached === "boolean") setSttModelCached(vCfg.stt_model_cached);
         if (Array.isArray(vCfg?.stt_model_sizes) && vCfg.stt_model_sizes.length > 0) setSttModelSizes(vCfg.stt_model_sizes);
         setCudaAvailable(Boolean(vCfg?.cuda_available));
@@ -291,7 +298,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         setTtsProvidersInfo(res.providers);
       }
       if (res?.voice_settings?.tts_provider) {
-        setTtsProvider(normalizeTtsProvider(res.voice_settings.tts_provider));
+        ttsProviderSetting.load(normalizeTtsProvider(res.voice_settings.tts_provider));
       }
       if (typeof res?.voice_settings?.piper_binary_path === "string" && res.voice_settings.piper_binary_path) {
         setPiperBinaryPath(res.voice_settings.piper_binary_path);
@@ -318,13 +325,12 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     }
   };
 
-  const saveVoiceUpdates = async (updates: Record<string, unknown>) => {
-    if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) return;
+  const saveVoiceUpdates = async (updates: Record<string, unknown>): Promise<boolean> => {
+    if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) return true;
     try {
       const { invoke } = await import("@tauri-apps/api/core");
-      const res = await invoke<{ stt_model_cached?: boolean; tts_provider?: string }>("update_voice_settings", { updates });
+      const res = await invoke<{ stt_model_cached?: boolean }>("update_voice_settings", { updates });
       if (typeof res?.stt_model_cached === "boolean") setSttModelCached(res.stt_model_cached);
-      if (res?.tts_provider) setTtsProvider(normalizeTtsProvider(res.tts_provider));
       if (
         "tts_provider" in updates ||
         "piper_binary_path" in updates ||
@@ -335,8 +341,10 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         await refreshTtsProviders();
       }
       setVoiceStatus("Voice settings saved.");
+      return true;
     } catch (err) {
       setVoiceStatus(`Failed to save voice settings: ${String(err)}`);
+      return false;
     }
   };
 
@@ -390,6 +398,10 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       }
       setDesktopControlStatus("Desktop control settings saved.");
     } catch (err) {
+      // The controls are disabled while saving, so these still hold the values from before the change.
+      setDesktopMode(desktopMode);
+      setInstantCommandsEnabled(instantCommandsEnabled);
+      setDoubleEscAbort(doubleEscAbort);
       setDesktopControlStatus(`Failed to save: ${String(err)}`);
     } finally {
       setSavingDesktopControl(false);
@@ -471,8 +483,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       import("@tauri-apps/api/core").then(async ({ invoke }) => {
         try {
           const hk = await invoke<{ summon_hotkey: string; cycle_hotkey: string }>("get_hotkeys");
-          if (hk.summon_hotkey) setSummonHotkey(hk.summon_hotkey);
-          if (hk.cycle_hotkey) setCycleHotkey(hk.cycle_hotkey);
+          if (hk.summon_hotkey) summonHotkeySetting.load(hk.summon_hotkey);
+          if (hk.cycle_hotkey) cycleHotkeySetting.load(hk.cycle_hotkey);
         } catch {}
         try {
           const st = await invoke<{
@@ -515,31 +527,33 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     }
   };
 
-  const handleChangeSummonHotkey = async (nextKey: string) => {
-    setSummonHotkey(nextKey);
-    if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+  const handleChangeSummonHotkey = (nextKey: string) =>
+    summonHotkeySetting.save(nextKey, async () => {
+      if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) return true;
       try {
         const { invoke } = await import("@tauri-apps/api/core");
         await invoke("set_summon_hotkey", { hotkey: nextKey });
         setHotkeyStatus(`Summon hotkey saved: ${nextKey.toUpperCase()}`);
+        return true;
       } catch (err) {
         setHotkeyStatus(String(err));
+        return false;
       }
-    }
-  };
+    });
 
-  const handleChangeCycleHotkey = async (nextKey: string) => {
-    setCycleHotkey(nextKey);
-    if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+  const handleChangeCycleHotkey = (nextKey: string) =>
+    cycleHotkeySetting.save(nextKey, async () => {
+      if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) return true;
       try {
         const { invoke } = await import("@tauri-apps/api/core");
         await invoke("set_cycle_hotkey", { hotkey: nextKey });
         setHotkeyStatus(`Cycle companion hotkey saved: ${nextKey.toUpperCase()}`);
+        return true;
       } catch (err) {
         setHotkeyStatus(String(err));
+        return false;
       }
-    }
-  };
+    });
 
   const filteredCats = CATEGORIES.filter((c) => {
     const q = searchQuery.trim().toLowerCase();
@@ -769,8 +783,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     value={voiceInputDev}
                     onChange={(e) => {
                       const val = e.target.value;
-                      setVoiceInputDev(val);
-                      void saveVoiceUpdates({ input_device: val ? Number(val) : null });
+                      void voiceInputDevSetting.save(val, () => saveVoiceUpdates({ input_device: val ? Number(val) : null }));
                     }}
                   >
                     <option value="">System Default</option>
@@ -790,8 +803,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     value={voiceOutputDev}
                     onChange={(e) => {
                       const val = e.target.value;
-                      setVoiceOutputDev(val);
-                      void saveVoiceUpdates({ output_device: val ? Number(val) : null });
+                      void voiceOutputDevSetting.save(val, () => saveVoiceUpdates({ output_device: val ? Number(val) : null }));
                     }}
                   >
                     <option value="">System Default</option>
@@ -812,8 +824,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     value={ttsProvider}
                     onChange={(e) => {
                       const next = normalizeTtsProvider(e.target.value);
-                      setTtsProvider(next);
-                      void saveVoiceUpdates({ tts_provider: next });
+                      void ttsProviderSetting.save(next, () => saveVoiceUpdates({ tts_provider: next }));
                     }}
                   >
                     {TTS_PROVIDER_IDS.map((id) => (
@@ -881,8 +892,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                                     className="caelus-chip"
                                     onClick={() => {
                                       const next = normalizeTtsProvider(pack.provider);
-                                      setTtsProvider(next);
-                                      void saveVoiceUpdates({ tts_provider: next });
+                                      void ttsProviderSetting.save(next, () => saveVoiceUpdates({ tts_provider: next }));
                                     }}
                                   >
                                     Use
@@ -1071,8 +1081,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                       value={voiceId}
                       onChange={(e) => {
                         const val = e.target.value;
-                        setVoiceId(val);
-                        void saveVoiceUpdates({ tts_voice: val });
+                        void voiceIdSetting.save(val, () => saveVoiceUpdates({ tts_voice: val }));
                       }}
                     >
                       {availableVoices.length === 0 && <option value={voiceId}>{voiceId}</option>}
@@ -1088,8 +1097,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                       value={voiceSpeed}
                       onChange={(e) => {
                         const sp = Number(e.target.value);
-                        setVoiceSpeed(sp);
-                        void saveVoiceUpdates({ tts_speed: sp });
+                        void voiceSpeedSetting.save(sp, () => saveVoiceUpdates({ tts_speed: sp }));
                       }}
                       className="opacity-slider"
                       style={{ width: "90px" }}
@@ -1117,8 +1125,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                       value={sttModelSize}
                       onChange={(e) => {
                         const val = e.target.value;
-                        setSttModelSize(val);
-                        void saveVoiceUpdates({ stt_model_size: val });
+                        void sttModelSizeSetting.save(val, () => saveVoiceUpdates({ stt_model_size: val }));
                       }}
                     >
                       {!sttModelSizes.includes(sttModelSize) && <option value={sttModelSize}>{sttModelSize}</option>}
@@ -1132,8 +1139,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                       value={sttDevice}
                       onChange={(e) => {
                         const val = e.target.value;
-                        setSttDevice(val);
-                        void saveVoiceUpdates({ stt_device: val });
+                        void sttDeviceSetting.save(val, () => saveVoiceUpdates({ stt_device: val }));
                       }}
                     >
                       <option value="cpu">CPU</option>
@@ -1165,9 +1171,11 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                           className="hotkey-display"
                           value={companionVoices[comp] || "af_heart"}
                           onChange={(e) => {
-                            const next = { ...companionVoices, [comp]: e.target.value };
-                            setCompanionVoices(next);
-                            void saveVoiceUpdates({ companion_voices: next });
+                            const val = e.target.value;
+                            void companionVoicesSetting.save(
+                              (prev) => ({ ...prev, [comp]: val }),
+                              (next) => saveVoiceUpdates({ companion_voices: next }),
+                            );
                           }}
                         >
                           {availableVoices.length === 0 && <option value={companionVoices[comp] || "af_heart"}>{companionVoices[comp] || "af_heart"}</option>}
