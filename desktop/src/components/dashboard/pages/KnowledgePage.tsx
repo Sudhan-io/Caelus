@@ -65,7 +65,7 @@ export const KnowledgePage: React.FC<KnowledgePageProps> = ({
             {...tabProps("vault")}
             onClick={() => onSelectTab("vault")}
           >
-            Notes & Graph
+            Notes &amp; Graph
           </button>
           <button
             type="button"
@@ -81,7 +81,7 @@ export const KnowledgePage: React.FC<KnowledgePageProps> = ({
             {...tabProps("memory")}
             onClick={() => onSelectTab("memory")}
           >
-            Memory & Workflows
+            Memory &amp; Workflows
           </button>
         </div>
       </div>
