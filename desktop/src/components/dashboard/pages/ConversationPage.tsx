@@ -63,6 +63,8 @@ interface ConversationPageProps {
   isGenerating: boolean;
   streamingText?: string;
   streamingStatus?: string;
+  /** Model name while the daemon reports `model_loading`; null once the first token arrives. */
+  loadingModel?: string | null;
   streamingTraces?: ToolTraceEntry[];
   streamingFailoverProvider?: string | null;
   onInterruptStream: () => void;
@@ -114,6 +116,7 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
   isGenerating,
   streamingText = "",
   streamingStatus = "",
+  loadingModel = null,
   streamingTraces = [],
   streamingFailoverProvider = null,
   onInterruptStream,
@@ -254,6 +257,7 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
     return "Good evening";
   };
   const [inputText, setInputText] = useState("");
+  const [loadingElapsed, setLoadingElapsed] = useState(0);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [expandedTraces, setExpandedTraces] = useState<Record<string, boolean>>({});
   const [mentionFiles, setMentionFiles] = useState<string[]>([]);
@@ -309,6 +313,15 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
     setMentionFiles([]);
     setTimeout(() => textareaRef.current?.focus(), 0);
   };
+
+  const isModelLoading = isGenerating && !streamingText && loadingModel !== null;
+  useEffect(() => {
+    setLoadingElapsed(0);
+    if (!isModelLoading) return;
+    const startedAt = Date.now();
+    const timer = window.setInterval(() => setLoadingElapsed(Math.floor((Date.now() - startedAt) / 1000)), 1000);
+    return () => window.clearInterval(timer);
+  }, [isModelLoading]);
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -1056,8 +1069,14 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
                   {streamingText ? (
                     <MarkdownText content={streamingText} />
                   ) : (
-                    <span style={{ opacity: 0.75, fontSize: "13px" }}>
+                    <span style={{ opacity: 0.75, fontSize: "13px" }} role="status">
                       {streamingStatus || `${activeMeta.label} is thinking...`}
+                      {isModelLoading && (
+                        <>
+                          {loadingModel && <span className="font-mono"> Â· {loadingModel}</span>}
+                          <span className="font-mono" aria-hidden="true" style={{ opacity: 0.7 }}> Â· {loadingElapsed}s</span>
+                        </>
+                      )}
                     </span>
                   )}
                   {streamingTraces.length > 0 && (
