@@ -717,6 +717,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   <div style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
                     <select
                       className="hotkey-display"
+                      aria-label="Whisper model size"
                       value={sttModelSize}
                       onChange={(e) => {
                         const val = e.target.value;
@@ -731,6 +732,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     </select>
                     <select
                       className="hotkey-display"
+                      aria-label="Whisper compute device"
                       value={sttDevice}
                       onChange={(e) => {
                         const val = e.target.value;
@@ -739,12 +741,17 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                       }}
                     >
                       <option value="cpu">CPU</option>
-                      <option value="cuda">{cudaAvailable ? "CUDA (GPU)" : "CUDA (not detected)"}</option>
+                      <option value="cuda" disabled={!cudaAvailable}>{cudaAvailable ? "CUDA (GPU)" : "CUDA (not detected)"}</option>
                     </select>
                   </div>
                 </div>
+                {sttDevice === "cuda" && !cudaAvailable && (
+                  <div className="text-amber" style={{ fontSize: "12px", opacity: 0.85, padding: "4px 2px" }}>
+                    CUDA is selected but not detected; Whisper will fall back to CPU.
+                  </div>
+                )}
                 {sttModelCached === false && (
-                  <div style={{ fontSize: "12px", opacity: 0.85, padding: "4px 2px", color: "#fcd34d" }}>
+                  <div className="text-amber" style={{ fontSize: "12px", opacity: 0.85, padding: "4px 2px" }}>
                     {`Whisper model "${sttModelSize}" is not cached locally yet; it will be downloaded on first use.`}
                   </div>
                 )}

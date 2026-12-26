@@ -127,12 +127,32 @@ class FasterWhisperSTT(STTEngine):
         pass
 
     def _get_model(self):
-        """Lazy-loads WhisperModel into CPU memory."""
+        """Lazy-loads WhisperModel, falling back to CPU if CUDA is unusable."""
         if self._model is None:
             if WhisperModel is None:
                 raise SpeechProcessingError(
                     "faster-whisper is not installed. Install via 'pip install faster-whisper'."
                 )
+            if self.device == "cuda" and not is_cuda_available():
+                logger.warning("CUDA requested for Whisper but not available; falling back to CPU (int8).")
+                self._fall_back_to_cpu()
+            try:
+                self._load_model()
+            except Exception as err:
+                if self.device != "cuda":
+                    raise
+                logger.warning("Loading Whisper on CUDA failed (%s); falling back to CPU (int8).", err)
+                self._fall_back_to_cpu()
+                self._load_model()
+        return self._model
+
+    def _fall_back_to_cpu(self) -> None:
+        self.device = "cpu"
+        self.compute_type = "int8"
+        self._model = None
+
+    def _load_model(self) -> None:
+        if self._model is None:
             try:
                 self._model = WhisperModel(
                     self.model_size,
@@ -165,7 +185,6 @@ class FasterWhisperSTT(STTEngine):
                     cpu_threads=self.cpu_threads,
                     local_files_only=False,
                 )
-        return self._model
 
     def _sync_transcribe(
         self,
