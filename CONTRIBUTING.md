@@ -8,11 +8,12 @@ Caelus is an open-source, local-first personal AI desktop assistant engineered f
 
 ## 1. Prerequisites & Development Environment
 
-Because Caelus integrates deeply with Windows platform APIs (`pywin32`, Windows Job Objects, DPAPI keyring, and PySide6), the development environment requires:
+Because Caelus integrates deeply with Windows platform APIs (`pywin32`, Windows Job Objects, DPAPI keyring) and ships a Tauri v2 desktop app (Rust + React), the development environment requires:
 
 - **Operating System:** Windows 10 (Build 19041+) or Windows 11 64-bit.
 - **Python:** Python >= 3.10 (64-bit).
 - **Git:** Standard Git for Windows.
+- **Node.js & Rust toolchain:** Required to build, run and test the Tauri v2 desktop app in `desktop/` (React + TypeScript frontend, Rust host in `desktop/src-tauri`).
 - **Local LLM Runner (Optional but Recommended):** [Ollama](https://ollama.com/) running locally for live inference testing.
 
 ---
@@ -21,7 +22,7 @@ Because Caelus integrates deeply with Windows platform APIs (`pywin32`, Windows 
 
 1. **Clone the Repository:**
    ```powershell
-   git clone https://github.com/sudhan-io/Caelusgit
+   git clone https://github.com/Sudhan-io/Caelus.git
    cd Caelus
    ```
 
@@ -58,6 +59,17 @@ pytest -q
 
 # Run a specific test module (e.g., Security Firewall)
 pytest tests/test_firewall_integration.py -v
+```
+
+If your change touches the desktop app (`desktop/`), also run the Rust and frontend checks:
+
+```powershell
+# Desktop Rust unit tests
+cargo test --manifest-path desktop/src-tauri/Cargo.toml
+
+# Desktop frontend build & unit tests
+npm --prefix desktop run build
+node --test desktop/tests/markdown.test.mjs
 ```
 
 Before submitting a pull request, ensure that **100% of tests pass** with zero failures or unexpected regressions.
