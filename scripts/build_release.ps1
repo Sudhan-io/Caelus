@@ -6,7 +6,8 @@
     1. Builds the Vite + React desktop frontend (`npm run build`)
     2. Builds `caelus-daemon` (--onedir) and `caelus.exe` CLI via PyInstaller (`caelus.spec`)
     3. Stages `dist/caelus-daemon` into `desktop/src-tauri/caelus-daemon`
-    4. Builds the Tauri v2 NSIS installer (`cargo tauri build`)
+    4. Verifies required sidecars (`bundle.externalBin` + staged daemon) are present
+       and builds the Tauri v2 NSIS installer (`cargo tauri build`)
     5. Optionally signs the installer when `$env:CAELUS_SIGN_CERT` is configured
 #>
 param(
@@ -18,6 +19,34 @@ param(
 $ErrorActionPreference = "Stop"
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 Set-Location $RepoRoot
+
+# Returns the sidecar paths the NSIS bundle expects: every `bundle.externalBin`
+# entry (suffixed with the target triple, as Tauri requires) plus the staged daemon.
+function Get-ExpectedBundleArtifacts {
+    param(
+        [string]$Root,
+        [string]$TargetTriple = "x86_64-pc-windows-msvc"
+    )
+    $TauriDir = Join-Path $Root "desktop\src-tauri"
+    $Conf = Get-Content -Raw (Join-Path $TauriDir "tauri.conf.json") | ConvertFrom-Json
+    $Paths = @()
+    foreach ($Bin in @($Conf.bundle.externalBin)) {
+        $Paths += Join-Path $TauriDir ("{0}-{1}.exe" -f ($Bin -replace "/", "\"), $TargetTriple)
+    }
+    $Paths += Join-Path $TauriDir "caelus-daemon\caelus-daemon.exe"
+    return $Paths
+}
+
+# Throws a single error listing every missing sidecar so the build fails before bundling.
+function Test-BundleArtifacts {
+    param([string[]]$Paths)
+    $Missing = @($Paths | Where-Object { -not (Test-Path -LiteralPath $_ -PathType Leaf) })
+    if ($Missing.Count -gt 0) {
+        $List = ($Missing | ForEach-Object { "  - $_" }) -join "`n"
+        throw "Bundle verification failed; missing sidecar(s):`n$List"
+    }
+    Write-Host "  All $($Paths.Count) sidecar(s) present." -ForegroundColor DarkGray
+}
 
 Write-Host "[1/4] Building desktop frontend (tsc && vite build)..." -ForegroundColor Cyan
 if (-not $DryRun) {
@@ -56,8 +85,14 @@ if (-not $DryRun -and -not $SkipPyInstaller) {
     Copy-Item -Recurse -Force $DaemonDist $DaemonStage
 }
 
-Write-Host "[3/4] Building Tauri NSIS installer..." -ForegroundColor Cyan
+Write-Host "[3/4] Verifying sidecars and building Tauri NSIS installer..." -ForegroundColor Cyan
+$ExpectedArtifacts = Get-ExpectedBundleArtifacts -Root $RepoRoot
+if ($DryRun) {
+    Write-Host "  Planned bundle verification checks:" -ForegroundColor DarkGray
+    $ExpectedArtifacts | ForEach-Object { Write-Host "    exists: $_" -ForegroundColor DarkGray }
+}
 if (-not $DryRun -and -not $SkipTauri) {
+    Test-BundleArtifacts -Paths $ExpectedArtifacts
     Push-Location (Join-Path $RepoRoot "desktop")
     try {
         npx tauri build --bundles nsis
