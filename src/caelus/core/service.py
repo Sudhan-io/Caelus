@@ -3319,7 +3319,7 @@ class CaelusCoreService:
         """Returns persistent speech/voice configuration."""
         from caelus.speech.stt import WHISPER_DEVICES, WHISPER_MODEL_SIZES, is_cuda_available, is_whisper_model_cached
         sp = self.cfg.speech
-        model_size = getattr(sp, "stt_model_size", "base.en")
+        model_size = getattr(sp, "stt_model_size", "base")
         return {
             "input_device": getattr(sp, "input_device", None),
             "output_device": getattr(sp, "output_device", None),
