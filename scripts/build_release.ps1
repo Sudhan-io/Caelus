@@ -12,12 +12,38 @@
 param(
     [switch]$DryRun,
     [switch]$SkipPyInstaller,
-    [switch]$SkipTauri
+    [switch]$SkipTauri,
+    [switch]$VerifyBundle
 )
 
 $ErrorActionPreference = "Stop"
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 Set-Location $RepoRoot
+
+# Sidecar binaries the NSIS bundle expects (see bundle.externalBin in
+# desktop/src-tauri/tauri.conf.json plus the staged daemon directory).
+$BundleSidecars = @(
+    "desktop\src-tauri\binaries\rg-x86_64-pc-windows-msvc.exe",
+    "desktop\src-tauri\binaries\caelus-sandbox-x86_64-pc-windows-msvc.exe",
+    "desktop\src-tauri\caelus-daemon\caelus-daemon.exe"
+)
+
+function Test-BundleSidecars {
+    $missing = @()
+    foreach ($relative in $BundleSidecars) {
+        $full = Join-Path $RepoRoot $relative
+        if (Test-Path $full) {
+            Write-Host "  OK      $relative" -ForegroundColor DarkGray
+        } else {
+            Write-Host "  MISSING $relative" -ForegroundColor Red
+            $missing += $relative
+        }
+    }
+    if ($missing.Count -gt 0) {
+        throw "Bundle verification failed: missing sidecar(s): $($missing -join ', '). Build/stage them before packaging (see scripts/build_release.ps1 steps 2-3)."
+    }
+    Write-Host "  All bundle sidecars present." -ForegroundColor Green
+}
 
 Write-Host "[1/4] Building desktop frontend (tsc && vite build)..." -ForegroundColor Cyan
 if (-not $DryRun) {
@@ -54,6 +80,16 @@ if (-not $DryRun -and -not $SkipPyInstaller) {
     $DaemonStage = Join-Path $RepoRoot "desktop\src-tauri\caelus-daemon"
     if (Test-Path $DaemonStage) { Remove-Item -Recurse -Force $DaemonStage }
     Copy-Item -Recurse -Force $DaemonDist $DaemonStage
+}
+
+if ($DryRun) {
+    Write-Host "[verify] Planned bundle sidecar checks (-VerifyBundle):" -ForegroundColor Cyan
+    foreach ($relative in $BundleSidecars) {
+        Write-Host "  would check: $(Join-Path $RepoRoot $relative)" -ForegroundColor DarkGray
+    }
+} elseif ($VerifyBundle) {
+    Write-Host "[verify] Checking bundle sidecars..." -ForegroundColor Cyan
+    Test-BundleSidecars
 }
 
 Write-Host "[3/4] Building Tauri NSIS installer..." -ForegroundColor Cyan
