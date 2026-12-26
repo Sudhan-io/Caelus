@@ -63,6 +63,8 @@ interface ConversationPageProps {
   isGenerating: boolean;
   streamingText?: string;
   streamingStatus?: string;
+  /** Model name while the daemon reports `model_loading`; null once the first token arrives. */
+  loadingModel?: string | null;
   streamingTraces?: ToolTraceEntry[];
   streamingFailoverProvider?: string | null;
   onInterruptStream: () => void;
@@ -114,6 +116,7 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
   isGenerating,
   streamingText = "",
   streamingStatus = "",
+  loadingModel = null,
   streamingTraces = [],
   streamingFailoverProvider = null,
   onInterruptStream,
@@ -254,6 +257,7 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
     return "Good evening";
   };
   const [inputText, setInputText] = useState("");
+  const [loadingElapsed, setLoadingElapsed] = useState(0);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [expandedTraces, setExpandedTraces] = useState<Record<string, boolean>>({});
   const [mentionFiles, setMentionFiles] = useState<string[]>([]);
@@ -309,6 +313,15 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
     setMentionFiles([]);
     setTimeout(() => textareaRef.current?.focus(), 0);
   };
+
+  const isModelLoading = isGenerating && !streamingText && loadingModel !== null;
+  useEffect(() => {
+    setLoadingElapsed(0);
+    if (!isModelLoading) return;
+    const startedAt = Date.now();
+    const timer = window.setInterval(() => setLoadingElapsed(Math.floor((Date.now() - startedAt) / 1000)), 1000);
+    return () => window.clearInterval(timer);
+  }, [isModelLoading]);
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -429,6 +442,9 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
   };
 
   const activeMeta = COMPANION_OPTIONS.find((c) => c.id === selectedFamily) || COMPANION_OPTIONS[0];
+  const companionLabel = (family: CharacterFamily) =>
+    COMPANION_OPTIONS.find((c) => c.id === family)?.label || family.charAt(0).toUpperCase() + family.slice(1);
+  const lastAssistantCompanion = [...messages].reverse().find((m) => m.role === "assistant" && m.companion)?.companion;
   const hasUserMessages = messages.some((m) => m.role === "user");
 
   const renderAvatar = (size: number, streaming = false) => {
@@ -554,6 +570,7 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
                 {threads.length > 1 && (
                   <button
                     title="Delete chat"
+                    aria-label={`Delete chat ${t.title}`}
                     onClick={(e) => {
                       e.stopPropagation();
                       onDeleteThread(t.id);
@@ -612,6 +629,8 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
             )}
             {onSelectRole && (
               <div
+                role="group"
+                aria-label="Specialist role"
                 title="Specialist Role (controls tool permissions & model routing)"
                 style={{ display: "flex", gap: "3px", background: "var(--bg-card)", padding: "4px", borderRadius: "999px", border: "1px solid var(--border-subtle)" }}
               >
@@ -622,6 +641,8 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
                       key={r.id}
                       type="button"
                       title={r.hint}
+                      aria-pressed={sel}
+                      aria-label={`${r.label} role: ${r.hint}`}
                       onClick={() => onSelectRole(r.id)}
                       style={{
                         padding: "4px 10px",
@@ -641,12 +662,15 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
               </div>
             )}
 
-            <div style={{ display: "flex", gap: "4px", background: "var(--bg-card)", padding: "4px", borderRadius: "999px", border: "1px solid var(--border-subtle)" }}>
+            <div role="group" aria-label="Companion" style={{ display: "flex", gap: "4px", background: "var(--bg-card)", padding: "4px", borderRadius: "999px", border: "1px solid var(--border-subtle)" }}>
               {COMPANION_OPTIONS.map((c) => {
                 const sel = selectedFamily === c.id;
                 return (
                   <button
                     key={c.id}
+                    type="button"
+                    aria-pressed={sel}
+                    aria-label={`${c.label} companion: ${c.tagline}`}
                     onClick={() => onSelectFamily(c.id)}
                     style={{
                       padding: "5px 12px",
@@ -813,11 +837,30 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
               </div>
             )}
 
-            {messages.map((msg) => {
+            {messages.map((msg, msgIdx) => {
               const isUser = msg.role === "user";
+              const prevCompanion = isUser
+                ? undefined
+                : messages
+                    .slice(0, msgIdx)
+                    .reverse()
+                    .find((m) => m.role === "assistant" && m.companion)?.companion;
+              const switchedCompanion =
+                !isUser && msg.companion && prevCompanion && prevCompanion !== msg.companion ? msg.companion : undefined;
               return (
+                <React.Fragment key={msg.id}>
+                {switchedCompanion && (
+                  <div
+                    role="separator"
+                    aria-label={`Switched to ${companionLabel(switchedCompanion)}`}
+                    style={{ display: "flex", alignItems: "center", gap: "10px", fontSize: "11px", color: "var(--text-muted)" }}
+                  >
+                    <span style={{ flex: 1, height: "1px", background: "var(--border-subtle)" }} />
+                    <span className="font-mono">Switched to {companionLabel(switchedCompanion)}</span>
+                    <span style={{ flex: 1, height: "1px", background: "var(--border-subtle)" }} />
+                  </div>
+                )}
                 <div
-                  key={msg.id}
                   style={{
                     display: "flex",
                     flexDirection: "column",
@@ -841,11 +884,11 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
                     {!isUser && (
                       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "6px", fontSize: "11.5px", opacity: 0.65 }}>
                         <span style={{ fontWeight: 600 }}>
-                          {msg.companion
-                            ? msg.companion.charAt(0).toUpperCase() + msg.companion.slice(1)
-                            : activeMeta.label}
+                          {msg.companion ? companionLabel(msg.companion) : activeMeta.label}
                         </span>
                         <button
+                          type="button"
+                          aria-label={copiedId === msg.id ? "Copied" : "Copy message"}
                           onClick={() => handleCopy(msg.id, msg.content)}
                           style={{
                             background: "transparent",
@@ -941,6 +984,7 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
                             >
                               <button
                                 type="button"
+                                aria-expanded={isOpen}
                                 onClick={() => setExpandedTraces((prev) => ({ ...prev, [traceKey]: !isOpen }))}
                                 style={{
                                   width: "100%",
@@ -1011,6 +1055,7 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
                     )}
                   </div>
                 </div>
+                </React.Fragment>
               );
             })}
 
@@ -1056,8 +1101,14 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
                   {streamingText ? (
                     <MarkdownText content={streamingText} />
                   ) : (
-                    <span style={{ opacity: 0.75, fontSize: "13px" }}>
+                    <span style={{ opacity: 0.75, fontSize: "13px" }} role="status">
                       {streamingStatus || `${activeMeta.label} is thinking...`}
+                      {isModelLoading && (
+                        <>
+                          {loadingModel && <span className="font-mono"> · {loadingModel}</span>}
+                          <span className="font-mono" aria-hidden="true" style={{ opacity: 0.7 }}> · {loadingElapsed}s</span>
+                        </>
+                      )}
                     </span>
                   )}
                   {streamingTraces.length > 0 && (
@@ -1126,6 +1177,7 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
                     type="button"
                     onClick={() => setScreenContext(null)}
                     title="Clear captured screen context"
+                    aria-label="Clear captured screen context"
                     style={{
                       background: "transparent",
                       border: "none",
@@ -1158,6 +1210,7 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
                   <button
                     type="button"
                     onClick={() => setScreenError("")}
+                    aria-label="Dismiss error"
                     style={{
                       background: "transparent",
                       border: "none",
@@ -1172,6 +1225,14 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
                   </button>
                 </div>
               )}
+            </div>
+          )}
+          {!isGenerating && lastAssistantCompanion && lastAssistantCompanion !== selectedFamily && (
+            <div
+              role="status"
+              style={{ maxWidth: "740px", margin: "0 auto 6px", padding: "0 4px", fontSize: "11.5px", color: "var(--text-muted)" }}
+            >
+              {activeMeta.label} will answer next
             </div>
           )}
           {mentionFiles.length > 0 && mentionQuery !== null && (
@@ -1302,6 +1363,7 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
             )}
             <textarea
               ref={textareaRef}
+              aria-label={`Message ${activeMeta.label}`}
               placeholder={
                 isProjectMode && activeFolderName
                   ? `Ask or edit files in ${activeFolderName}...`

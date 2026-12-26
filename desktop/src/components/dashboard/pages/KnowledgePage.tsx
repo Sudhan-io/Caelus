@@ -3,11 +3,14 @@
  */
 
 import React from "react";
+import { handleTabKeyDown } from "../../../utils/tabKeyboard";
 import { VaultPage } from "./VaultPage";
 import { ResearchPage } from "./ResearchPage";
 import { MemoryPage } from "./MemoryPage";
 
 export type KnowledgeTab = "vault" | "research" | "memory";
+
+const KNOWLEDGE_TABS: readonly KnowledgeTab[] = ["vault", "research", "memory"];
 
 interface KnowledgePageProps {
   daemonConnected: boolean;
@@ -36,9 +39,18 @@ export const KnowledgePage: React.FC<KnowledgePageProps> = ({
           flexWrap: "wrap",
         }}
       >
-        <div className="caelus-tab-strip" role="tablist">
+        <div
+          className="caelus-tab-strip"
+          role="tablist"
+          onKeyDown={(e) => handleTabKeyDown(e, KNOWLEDGE_TABS, activeTab, onSelectTab, "knowledge-tab")}
+        >
           <button
             type="button"
+            role="tab"
+            id="knowledge-tab-vault"
+            aria-selected={activeTab === "vault"}
+            aria-controls="knowledge-tabpanel"
+            tabIndex={activeTab === "vault" ? 0 : -1}
             className={`caelus-tab-btn ${activeTab === "vault" ? "active" : ""}`}
             onClick={() => onSelectTab("vault")}
           >
@@ -46,6 +58,11 @@ export const KnowledgePage: React.FC<KnowledgePageProps> = ({
           </button>
           <button
             type="button"
+            role="tab"
+            id="knowledge-tab-research"
+            aria-selected={activeTab === "research"}
+            aria-controls="knowledge-tabpanel"
+            tabIndex={activeTab === "research" ? 0 : -1}
             className={`caelus-tab-btn ${activeTab === "research" ? "active" : ""}`}
             onClick={() => onSelectTab("research")}
           >
@@ -53,6 +70,11 @@ export const KnowledgePage: React.FC<KnowledgePageProps> = ({
           </button>
           <button
             type="button"
+            role="tab"
+            id="knowledge-tab-memory"
+            aria-selected={activeTab === "memory"}
+            aria-controls="knowledge-tabpanel"
+            tabIndex={activeTab === "memory" ? 0 : -1}
             className={`caelus-tab-btn ${activeTab === "memory" ? "active" : ""}`}
             onClick={() => onSelectTab("memory")}
           >
@@ -61,7 +83,12 @@ export const KnowledgePage: React.FC<KnowledgePageProps> = ({
         </div>
       </div>
 
-      <div style={{ flex: 1, overflowY: "auto" }}>
+      <div
+        role="tabpanel"
+        id="knowledge-tabpanel"
+        aria-labelledby={`knowledge-tab-${activeTab}`}
+        style={{ flex: 1, overflowY: "auto" }}
+      >
         {activeTab === "vault" && (
           <VaultPage onAskAboutNote={onAskAboutNote} />
         )}
