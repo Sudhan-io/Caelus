@@ -3317,19 +3317,30 @@ class CaelusCoreService:
 
     def get_voice_settings(self) -> Dict[str, Any]:
         """Returns persistent speech/voice configuration."""
+        from caelus.speech.stt import WHISPER_DEVICES, WHISPER_MODEL_SIZES, is_cuda_available, is_whisper_model_cached
         sp = self.cfg.speech
+        model_size = getattr(sp, "stt_model_size", "base.en")
         return {
             "input_device": getattr(sp, "input_device", None),
             "output_device": getattr(sp, "output_device", None),
             "tts_voice": getattr(sp, "tts_voice", "af_heart"),
             "tts_speed": float(getattr(sp, "tts_speed", 1.0)),
-            "stt_model_size": getattr(sp, "stt_model_size", "base.en"),
+            "stt_model_size": model_size,
+            "stt_device": getattr(sp, "stt_device", "cpu"),
+            "stt_model_cached": is_whisper_model_cached(model_size),
+            "stt_model_sizes": list(WHISPER_MODEL_SIZES),
+            "stt_devices": list(WHISPER_DEVICES),
+            "cuda_available": is_cuda_available(),
             "companion_voices": dict(getattr(sp, "companion_voices", {}) or {}),
         }
 
     def update_voice_settings(self, updates: Dict[str, Any]) -> Dict[str, Any]:
         """Updates and persists voice settings and applies them to any live VoicePipeline."""
         sp = self.cfg.speech
+        # Validate before mutating so a bad request leaves the config untouched.
+        dev = str(updates.get("stt_device") or "").strip().lower()
+        if dev and dev not in ("cpu", "cuda"):
+            raise ValueError(f"Unsupported stt_device '{dev}' (expected cpu or cuda)")
         if "input_device" in updates:
             val = updates["input_device"]
             sp.input_device = None if val in (None, "", -1) else int(val)
@@ -3342,6 +3353,8 @@ class CaelusCoreService:
             sp.tts_speed = max(0.5, min(2.0, float(updates["tts_speed"])))
         if "stt_model_size" in updates and updates["stt_model_size"]:
             sp.stt_model_size = str(updates["stt_model_size"]).strip()
+        if dev:
+            sp.stt_device = dev
         if "companion_voices" in updates and isinstance(updates["companion_voices"], dict):
             merged = dict(getattr(sp, "companion_voices", {}) or {})
             for k, v in updates["companion_voices"].items():
@@ -3357,6 +3370,16 @@ class CaelusCoreService:
             if hasattr(vp, "tts") and vp.tts is not None:
                 vp.tts.voice = sp.tts_voice
                 vp.tts.speed = sp.tts_speed
+            # Whisper settings apply on the next lazy model load.
+            from caelus.speech.stt import FasterWhisperSTT
+            stt = getattr(vp, "stt", None)
+            for eng in (stt, getattr(stt, "fallback_engine", None)):
+                if isinstance(eng, FasterWhisperSTT) and (
+                    eng.model_size != sp.stt_model_size or eng.device != sp.stt_device
+                ):
+                    eng.model_size = sp.stt_model_size
+                    eng.device = sp.stt_device
+                    eng.close()
         return self.get_voice_settings()
 
     async def speak_test(

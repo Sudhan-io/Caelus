@@ -67,6 +67,7 @@ class VoicePipeline:
                 stt = get_stt_engine(
                     engine=getattr(speech_config, "stt_engine", "faster_whisper"),
                     model_size=getattr(speech_config, "stt_model_size", "base.en"),
+                    device=getattr(speech_config, "stt_device", "cpu"),
                     cpu_threads=getattr(speech_config, "stt_cpu_threads", 4),
                 )
             if tts is None:

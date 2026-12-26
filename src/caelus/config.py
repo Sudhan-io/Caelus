@@ -30,6 +30,7 @@ def get_resource_path(relative_path: Union[str, Path]) -> Path:
 class SpeechConfig(BaseModel):
     """Configuration for local speech recognition, synthesis, and VAD."""
     stt_model_size: str = Field(default="base", description="Whisper model size/variant (e.g. base, small.en, large-v3-turbo)")
+    stt_device: str = Field(default="cpu", description="Whisper compute device: cpu or cuda")
     stt_cpu_threads: int = Field(default=4, description="Number of CPU threads dedicated to STT decoding")
     stt_p_cores: list[int] = Field(default_factory=lambda: [0, 1, 2, 3], description="Intel physical P-Core affinity list")
     vad_model_path: Optional[str] = Field(default=None, description="Optional path to Silero VAD ONNX model")
