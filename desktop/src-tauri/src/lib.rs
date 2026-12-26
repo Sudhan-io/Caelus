@@ -1980,31 +1980,34 @@ async fn speak_test(
     .await
 }
 
-fn find_valid_daemon_candidates() -> Vec<(std::path::PathBuf, Vec<String>)> {
+fn daemon_candidates_from_exe_dir(dir: Option<&std::path::Path>) -> Vec<(std::path::PathBuf, Vec<String>)> {
     let mut candidates: Vec<(std::path::PathBuf, Vec<String>)> = Vec::new();
-    if let Ok(cur_exe) = std::env::current_exe() {
-        if let Some(dir) = cur_exe.parent() {
-            let sidecar_exe = dir.join("caelus-daemon.exe");
-            if sidecar_exe.is_file() {
-                candidates.push((sidecar_exe, vec![]));
-            }
-            let sidecar_dir = dir.join("caelus-daemon").join("caelus-daemon.exe");
-            if sidecar_dir.is_file() {
-                candidates.push((sidecar_dir, vec![]));
-            }
-            let venv_walk = dir.ancestors().take(7).find_map(|p| {
-                let v = p.join(".venv").join("Scripts").join("python.exe");
-                if v.is_file() { Some(v) } else { None }
-            });
-            if let Some(v) = venv_walk {
-                candidates.push((v, vec!["-m".into(), "caelus".into(), "daemon".into(), "start".into()]));
-            }
+    if let Some(dir) = dir {
+        let sidecar_exe = dir.join("caelus-daemon.exe");
+        if sidecar_exe.is_file() {
+            candidates.push((sidecar_exe, vec![]));
+        }
+        let sidecar_dir = dir.join("caelus-daemon").join("caelus-daemon.exe");
+        if sidecar_dir.is_file() {
+            candidates.push((sidecar_dir, vec![]));
+        }
+        let venv_walk = dir.ancestors().take(7).find_map(|p| {
+            let v = p.join(".venv").join("Scripts").join("python.exe");
+            if v.is_file() { Some(v) } else { None }
+        });
+        if let Some(v) = venv_walk {
+            candidates.push((v, vec!["-m".into(), "caelus".into(), "daemon".into(), "start".into()]));
         }
     }
     candidates.push((std::path::PathBuf::from("caelus.exe"), vec!["daemon".into(), "start".into()]));
     candidates.push((std::path::PathBuf::from("python.exe"), vec!["-m".into(), "caelus".into(), "daemon".into(), "start".into()]));
     candidates.push((std::path::PathBuf::from("py.exe"), vec!["-m".into(), "caelus".into(), "daemon".into(), "start".into()]));
     candidates
+}
+
+fn find_valid_daemon_candidates() -> Vec<(std::path::PathBuf, Vec<String>)> {
+    let cur_exe = std::env::current_exe().ok();
+    daemon_candidates_from_exe_dir(cur_exe.as_deref().and_then(|p| p.parent()))
 }
 
 fn validate_daemon_candidate(exe: &std::path::Path) -> bool {
@@ -2721,4 +2724,34 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running Caelus Desktop application");
+}
+
+#[cfg(test)]
+mod daemon_discovery_tests {
+    use super::*;
+
+    #[test]
+    fn test_discovers_bundled_nsis_sidecar_without_venv() {
+        let unique = format!(
+            "caelus-nsis-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        );
+        let install_dir = std::env::temp_dir().join(unique);
+        let sidecar_exe = install_dir.join("caelus-daemon").join("caelus-daemon.exe");
+        std::fs::create_dir_all(sidecar_exe.parent().unwrap()).expect("create sidecar dir");
+        std::fs::write(&sidecar_exe, b"").expect("create placeholder sidecar exe");
+
+        let candidates = daemon_candidates_from_exe_dir(Some(&install_dir));
+        let _ = std::fs::remove_dir_all(&install_dir);
+
+        assert_eq!(
+            candidates.first(),
+            Some(&(sidecar_exe, Vec::new())),
+            "expected bundled caelus-daemon/caelus-daemon.exe to be the first candidate"
+        );
+    }
 }

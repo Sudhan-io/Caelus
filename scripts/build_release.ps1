@@ -47,6 +47,10 @@ if (-not $DryRun -and -not $SkipPyInstaller) {
         throw "No Python interpreter found (.venv\Scripts\python.exe, py, or python)."
     }
     if ($LASTEXITCODE -ne 0) { throw "PyInstaller build failed." }
+    # Stage PyInstaller --onedir output:
+    #   dist/caelus-daemon -> desktop/src-tauri/caelus-daemon
+    # Tauri v2 bundles it into $INSTDIR\caelus-daemon\ (next to caelus-desktop.exe),
+    # matching find_valid_daemon_candidates() in desktop/src-tauri/src/lib.rs.
     $DaemonDist = Join-Path $RepoRoot "dist\caelus-daemon"
     if (-not (Test-Path $DaemonDist)) {
         throw "Expected PyInstaller output not found at '$DaemonDist'."
@@ -58,12 +62,23 @@ if (-not $DryRun -and -not $SkipPyInstaller) {
 
 Write-Host "[3/4] Building Tauri NSIS installer..." -ForegroundColor Cyan
 if (-not $DryRun -and -not $SkipTauri) {
+    # Inject bundle.resources map at release-build time so clean checkouts without
+    # the gitignored desktop/src-tauri/caelus-daemon dir still pass `cargo test`
+    # (tauri-build 2.7.4 / tauri-utils 2.10.2 error on missing paths and empty globs).
+    # Maps desktop/src-tauri/caelus-daemon -> $INSTDIR\caelus-daemon\ preserving _internal/.
+    $DaemonStage = Join-Path $RepoRoot "desktop\src-tauri\caelus-daemon"
+    if (-not (Test-Path (Join-Path $DaemonStage "caelus-daemon.exe"))) {
+        throw "Staged daemon sidecar not found at '$DaemonStage\caelus-daemon.exe'. Run without -SkipPyInstaller first."
+    }
+    $TauriOverride = Join-Path $env:TEMP ("caelus-tauri-resources-{0}.json" -f [guid]::NewGuid().ToString("N"))
+    [System.IO.File]::WriteAllText($TauriOverride, '{"bundle":{"resources":{"caelus-daemon":"caelus-daemon"}}}')
     Push-Location (Join-Path $RepoRoot "desktop")
     try {
-        npx tauri build --bundles nsis
+        npx tauri build --bundles nsis --config $TauriOverride
         if ($LASTEXITCODE -ne 0) { throw "Tauri NSIS build failed." }
     } finally {
         Pop-Location
+        Remove-Item -Path $TauriOverride -Force -ErrorAction SilentlyContinue
     }
 }
 
