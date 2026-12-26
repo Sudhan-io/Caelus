@@ -385,10 +385,23 @@ async def test_powershell_exec_flags_and_devnull_stdin(tmp_path: Path, monkeypat
     # Verify direct run_command() uses DEVNULL stdin (never inherits parent stdin) when stdin_input is None
     guard = firewall.process_guard
     monkeypatch.undo()
+    import ctypes
+
+    closed_handles = []
+
+    class _FakeKernel32:
+        def CloseHandle(self, handle):
+            closed_handles.append(handle)
+            return 1
+
+        def TerminateJobObject(self, handle, exit_code):
+            return 1
+
+    fake_kernel32 = _FakeKernel32()
+    monkeypatch.setattr(ctypes, "WinDLL", lambda *args, **kwargs: fake_kernel32)
     monkeypatch.setattr(guard, "_create_job_object", lambda profile=None: 123)
     monkeypatch.setattr(guard, "_assign_process_to_job", lambda handle, pid: True)
     monkeypatch.setattr(guard, "_resume_process_threads", lambda pid: True)
-    monkeypatch.setattr(guard, "_job_handle", 123)
 
     spawn_kwargs = {}
 
@@ -418,6 +431,7 @@ async def test_powershell_exec_flags_and_devnull_stdin(tmp_path: Path, monkeypat
     assert spawn_kwargs["stdin"] is asyncio.subprocess.DEVNULL
     if sys.platform == "win32":
         assert spawn_kwargs["creationflags"] & subprocess.CREATE_NO_WINDOW
+        assert closed_handles == [123]
 
 
 
