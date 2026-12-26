@@ -4,9 +4,10 @@
 
 .DESCRIPTION
     1. Builds the Vite + React desktop frontend (`npm run build`)
-    2. Builds `caelus-daemon` (--onedir) and `caelus.exe` CLI via PyInstaller (`caelus.spec`)
-    3. Stages `dist/caelus-daemon` into `desktop/src-tauri/caelus-daemon`
-    4. Builds the Tauri v2 NSIS installer (`cargo tauri build`)
+    2. Builds `caelus-daemon` (--onedir) and `caelus.exe` CLI (--onefile) via PyInstaller (`caelus.spec`)
+    3. Stages `dist/caelus-daemon` and `dist/caelus.exe` into `desktop/src-tauri/`
+    4. Verifies required sidecars (`bundle.externalBin` + staged daemon + `caelus.exe`),
+       injects `bundle.resources`, and builds the Tauri v2 NSIS installer (`npx tauri build --bundles nsis`)
     5. Optionally signs the installer when `$env:CAELUS_SIGN_CERT` is configured
 #>
 param(
@@ -18,6 +19,37 @@ param(
 $ErrorActionPreference = "Stop"
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 Set-Location $RepoRoot
+
+# Returns the sidecar and CLI paths the NSIS bundle expects: every `bundle.externalBin`
+# entry (suffixed with the target triple, as Tauri requires), the staged daemon, and `caelus.exe`.
+function Get-ExpectedBundleArtifacts {
+    param(
+        [string]$Root,
+        [string]$TargetTriple = "x86_64-pc-windows-msvc"
+    )
+    $TauriDir = Join-Path $Root "desktop\src-tauri"
+    $Conf = Get-Content -Raw (Join-Path $TauriDir "tauri.conf.json") | ConvertFrom-Json
+    $Paths = @()
+    foreach ($Bin in @($Conf.bundle.externalBin)) {
+        if (-not [string]::IsNullOrWhiteSpace([string]$Bin)) {
+            $Paths += Join-Path $TauriDir ("{0}-{1}.exe" -f ($Bin -replace "/", "\"), $TargetTriple)
+        }
+    }
+    $Paths += Join-Path $TauriDir "caelus-daemon\caelus-daemon.exe"
+    $Paths += Join-Path $TauriDir "caelus.exe"
+    return $Paths
+}
+
+# Throws a single error listing every missing sidecar so the build fails before bundling.
+function Test-BundleArtifacts {
+    param([string[]]$Paths)
+    $Missing = @($Paths | Where-Object { -not (Test-Path -LiteralPath $_ -PathType Leaf) })
+    if ($Missing.Count -gt 0) {
+        $List = ($Missing | ForEach-Object { "  - $_" }) -join "`n"
+        throw "Bundle verification failed; missing sidecar(s):`n$List"
+    }
+    Write-Host "  All $($Paths.Count) sidecar(s) present." -ForegroundColor DarkGray
+}
 
 Write-Host "[1/4] Building desktop frontend (tsc && vite build)..." -ForegroundColor Cyan
 if (-not $DryRun) {
@@ -58,20 +90,33 @@ if (-not $DryRun -and -not $SkipPyInstaller) {
     $DaemonStage = Join-Path $RepoRoot "desktop\src-tauri\caelus-daemon"
     if (Test-Path $DaemonStage) { Remove-Item -Recurse -Force $DaemonStage }
     Copy-Item -Recurse -Force $DaemonDist $DaemonStage
+    # Stage standalone --onefile CLI binary into desktop/src-tauri/caelus.exe -> $INSTDIR\caelus.exe
+    # (matches installerHooks.nsi PATH registration and taskkill hooks).
+    $CliDist = Join-Path $RepoRoot "dist\caelus.exe"
+    if (-not (Test-Path -LiteralPath $CliDist -PathType Leaf)) {
+        throw "Expected PyInstaller CLI binary not found at '$CliDist'."
+    }
+    $CliStage = Join-Path $RepoRoot "desktop\src-tauri\caelus.exe"
+    Copy-Item -Force -LiteralPath $CliDist -Destination $CliStage
 }
 
-Write-Host "[3/4] Building Tauri NSIS installer..." -ForegroundColor Cyan
+Write-Host "[3/4] Verifying sidecars and building Tauri NSIS installer..." -ForegroundColor Cyan
+$ExpectedArtifacts = Get-ExpectedBundleArtifacts -Root $RepoRoot
+if ($DryRun) {
+    Write-Host "  Planned bundle verification checks:" -ForegroundColor DarkGray
+    $ExpectedArtifacts | ForEach-Object { Write-Host "    exists: $_" -ForegroundColor DarkGray }
+}
 if (-not $DryRun -and -not $SkipTauri) {
+    Test-BundleArtifacts -Paths $ExpectedArtifacts
     # Inject bundle.resources map at release-build time so clean checkouts without
-    # the gitignored desktop/src-tauri/caelus-daemon dir still pass `cargo test`
+    # gitignored desktop/src-tauri/caelus-daemon or caelus.exe still pass `cargo test`
     # (tauri-build 2.7.4 / tauri-utils 2.10.2 error on missing paths and empty globs).
-    # Maps desktop/src-tauri/caelus-daemon -> $INSTDIR\caelus-daemon\ preserving _internal/.
-    $DaemonStage = Join-Path $RepoRoot "desktop\src-tauri\caelus-daemon"
-    if (-not (Test-Path (Join-Path $DaemonStage "caelus-daemon.exe"))) {
-        throw "Staged daemon sidecar not found at '$DaemonStage\caelus-daemon.exe'. Run without -SkipPyInstaller first."
-    }
+    # Maps caelus-daemon -> $INSTDIR\caelus-daemon\ (preserving _internal/) and caelus.exe -> $INSTDIR\caelus.exe.
     $TauriOverride = Join-Path $env:TEMP ("caelus-tauri-resources-{0}.json" -f [guid]::NewGuid().ToString("N"))
-    [System.IO.File]::WriteAllText($TauriOverride, '{"bundle":{"resources":{"caelus-daemon":"caelus-daemon"}}}')
+    [System.IO.File]::WriteAllText(
+        $TauriOverride,
+        '{"bundle":{"resources":{"caelus-daemon":"caelus-daemon","caelus.exe":"caelus.exe"}}}'
+    )
     Push-Location (Join-Path $RepoRoot "desktop")
     try {
         npx tauri build --bundles nsis --config $TauriOverride

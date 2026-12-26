@@ -376,17 +376,22 @@ async def test_tts_process_guard_delegation(monkeypatch):
     monkeypatch.setattr(asyncio, "create_subprocess_exec", mock_exec)
 
     tts = TextToSpeech(piper_binary_path="mock_piper.exe", process_guard=mock_guard)
-    chunks = []
-    async for chunk in tts.synthesize_stream("Testing process guard"):
-        chunks.append(chunk)
+    try:
+        chunks = []
+        async for chunk in tts.synthesize_stream("Testing process guard"):
+            chunks.append(chunk)
 
-    assert len(chunks) == 1
-    assert chunks[0] == b"GUARD_AUDIO"
-    assert mock_guard.build_sanitized_env.called
-    if sys.platform == "win32":
-        assert mock_guard._create_job_object.called
-        assert mock_guard._assign_process_to_job.called
-        assert mock_guard._resume_process_threads.called
+        assert len(chunks) == 1
+        assert chunks[0] == b"GUARD_AUDIO"
+        assert mock_guard.build_sanitized_env.called
+        if sys.platform == "win32":
+            assert mock_guard._create_job_object.called
+            assert mock_guard._assign_process_to_job.called
+            assert mock_guard._resume_process_threads.called
+            assert tts._job_handle == 12345
+    finally:
+        tts._job_handle = None
+        tts.close()
 
 
 @pytest.mark.asyncio

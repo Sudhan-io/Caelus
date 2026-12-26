@@ -1895,10 +1895,13 @@ class NamedPipeServer:
                         self._write_frame(stream, chunk_frame)
 
                     elif isinstance(event, StatusUpdate):
+                        status_payload: Dict[str, Any] = {"event": "status", "status": event.status}
+                        if getattr(event, "notice", False):
+                            status_payload["notice"] = True
                         status_frame = Frame(
                             frame_type=FrameType.STREAM_DELTA,
                             request_id=req_id,
-                            payload={"event": "status", "status": event.status},
+                            payload=status_payload,
                         )
                         self._write_frame(stream, status_frame)
 

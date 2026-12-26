@@ -62,8 +62,14 @@ async def test_tier_2_write_file_interactive_approval(tmp_path: Path):
 
 
 @pytest.mark.asyncio
-async def test_tier_3_powershell_double_confirmation(tmp_path: Path):
+async def test_tier_3_powershell_double_confirmation(tmp_path: Path, monkeypatch):
     firewall = ExecutionFirewall(workspace_root=tmp_path)
+    orig_run_powershell = firewall.process_guard.run_powershell
+
+    async def _run_powershell_with_ci_timeout(command, cwd=None, timeout_sec=60.0):
+        return await orig_run_powershell(command, cwd=cwd, timeout_sec=timeout_sec)
+
+    monkeypatch.setattr(firewall.process_guard, "run_powershell", _run_powershell_with_ci_timeout)
 
     async def double_confirm_handler(req: ApprovalRequest) -> ApprovalResponse:
         assert req.requires_double_confirmation is True

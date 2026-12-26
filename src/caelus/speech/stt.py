@@ -30,6 +30,27 @@ except ImportError:
 
 logger = logging.getLogger(__name__)
 DEFAULT_HOTWORDS = "Caelus, Satura, Thena, Luna, Orbita"
+WHISPER_MODEL_SIZES = ("tiny", "base", "small", "medium", "large-v3-turbo")
+WHISPER_DEVICES = ("cpu", "cuda")
+
+
+def is_whisper_model_cached(model_size: str) -> bool:
+    """Checks whether a faster-whisper model is in the local HF cache without downloading it."""
+    try:
+        from faster_whisper.utils import download_model
+        download_model(model_size, local_files_only=True)
+        return True
+    except Exception:
+        return False
+
+
+def is_cuda_available() -> bool:
+    """Reports whether CTranslate2 can see at least one CUDA device."""
+    try:
+        import ctranslate2
+        return ctranslate2.get_cuda_device_count() > 0
+    except Exception:
+        return False
 
 
 class STTEngine(ABC, SpeechToTextEngine):
@@ -106,12 +127,32 @@ class FasterWhisperSTT(STTEngine):
         pass
 
     def _get_model(self):
-        """Lazy-loads WhisperModel into CPU memory."""
+        """Lazy-loads WhisperModel, falling back to CPU if CUDA is unusable."""
         if self._model is None:
             if WhisperModel is None:
                 raise SpeechProcessingError(
                     "faster-whisper is not installed. Install via 'pip install faster-whisper'."
                 )
+            if self.device == "cuda" and not is_cuda_available():
+                logger.warning("CUDA requested for Whisper but not available; falling back to CPU (int8).")
+                self._fall_back_to_cpu()
+            try:
+                self._load_model()
+            except Exception as err:
+                if self.device != "cuda":
+                    raise
+                logger.warning("Loading Whisper on CUDA failed (%s); falling back to CPU (int8).", err)
+                self._fall_back_to_cpu()
+                self._load_model()
+        return self._model
+
+    def _fall_back_to_cpu(self) -> None:
+        self.device = "cpu"
+        self.compute_type = "int8"
+        self._model = None
+
+    def _load_model(self) -> None:
+        if self._model is None:
             try:
                 self._model = WhisperModel(
                     self.model_size,
@@ -144,7 +185,6 @@ class FasterWhisperSTT(STTEngine):
                     cpu_threads=self.cpu_threads,
                     local_files_only=False,
                 )
-        return self._model
 
     def _sync_transcribe(
         self,
@@ -381,13 +421,15 @@ def get_stt_engine(
     model_size: str = "large-v3-turbo",
     cpu_threads: int = 4,
     fallback_to_whisper: bool = True,
+    device: str = "cpu",
+    compute_type: str = "int8",
     **kwargs,
 ) -> STTEngine:
     """Factory creating the appropriate STT engine based on configuration."""
     canonical = (engine or "faster_whisper").lower().strip()
     if canonical in ("parakeet", "sherpa", "sherpa_parakeet", "sherpa-onnx"):
         fallback = (
-            FasterWhisperSTT(model_size=model_size, cpu_threads=cpu_threads)
+            FasterWhisperSTT(model_size=model_size, device=device, compute_type=compute_type, cpu_threads=cpu_threads)
             if fallback_to_whisper
             else None
         )
@@ -396,4 +438,6 @@ def get_stt_engine(
             fallback_engine=fallback,
             **kwargs,
         )
-    return FasterWhisperSTT(model_size=model_size, cpu_threads=cpu_threads, **kwargs)
+    return FasterWhisperSTT(
+        model_size=model_size, device=device, compute_type=compute_type, cpu_threads=cpu_threads, **kwargs
+    )

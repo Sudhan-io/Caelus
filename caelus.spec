@@ -1,9 +1,9 @@
 # -*- mode: python ; coding: utf-8 -*-
 """PyInstaller specification file for building standalone CAELUS Windows executables.
 
-Builds dual targets:
-- Caelus.exe: Standalone Windows GUI application (no CMD console flash)
-- caelus-cli.exe: Standalone Windows CLI application (console mode)
+Builds active Windows packaging targets:
+- caelus.exe: Standalone console CLI application (--onefile)
+- caelus-daemon: Background core service sidecar (--onedir)
 """
 
 import sys
@@ -76,7 +76,6 @@ binaries = list({(str(src), dst): (src, dst) for src, dst in binaries}.values())
 hiddenimports = [
     # Core caelus modules
     "caelus",
-    "caelus.app",
     "caelus.cli",
     "caelus.config",
     "caelus.protocols",
@@ -165,46 +164,7 @@ except Exception:
 hiddenimports = sorted(list(set(hiddenimports)))
 
 # ---------------------------------------------------------
-# GUI Analysis & Executable Target (Caelus.exe)
-# ---------------------------------------------------------
-a_gui = Analysis(
-    ['src/caelus/app.py'],
-    pathex=[src_dir],
-    binaries=binaries,
-    datas=datas,
-    hiddenimports=hiddenimports,
-    hookspath=[],
-    hooksconfig={},
-    runtime_hooks=[],
-    excludes=['PySide6', 'PyQt5', 'PyQt6', 'tkinter', 'matplotlib', 'notebook', 'scipy'],
-    win_no_prefer_redirects=False,
-    win_private_assemblies=False,
-    cipher=block_cipher,
-    noarchive=False,
-)
-
-pyz_gui = PYZ(a_gui.pure, a_gui.zipped_data, cipher=block_cipher)
-
-exe_gui = EXE(
-    pyz_gui,
-    a_gui.scripts,
-    [],
-    exclude_binaries=True,
-    name='Caelus',
-    debug=False,
-    bootloader_ignore_signals=False,
-    strip=False,
-    upx=True,
-    console=False,  # Standalone Windows GUI application (no CMD prompt window)
-    disable_windowed_traceback=False,
-    argv_emulation=False,
-    target_arch=None,
-    codesign_identity=None,
-    entitlements_file=None,
-)
-
-# ---------------------------------------------------------
-# CLI Analysis & Executable Target (caelus.exe)
+# CLI Analysis & Standalone Executable Target (caelus.exe, --onefile)
 # ---------------------------------------------------------
 a_cli = Analysis(
     ['src/caelus/cli.py'],
@@ -227,13 +187,17 @@ pyz_cli = PYZ(a_cli.pure, a_cli.zipped_data, cipher=block_cipher)
 exe_cli = EXE(
     pyz_cli,
     a_cli.scripts,
+    a_cli.binaries,
+    a_cli.zipfiles,
+    a_cli.datas,
     [],
-    exclude_binaries=True,
     name='caelus',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
     upx=True,
+    upx_exclude=[],
+    runtime_tmpdir=None,
     console=True,  # Standalone Windows Console CLI application
     disable_windowed_traceback=False,
     argv_emulation=False,
@@ -290,22 +254,4 @@ coll_daemon = COLLECT(
     upx=True,
     upx_exclude=[],
     name='caelus-daemon',
-)
-
-# ---------------------------------------------------------
-# Unified Distribution Folder
-# ---------------------------------------------------------
-coll = COLLECT(
-    exe_gui,
-    a_gui.binaries,
-    a_gui.zipfiles,
-    a_gui.datas,
-    exe_cli,
-    a_cli.binaries,
-    a_cli.zipfiles,
-    a_cli.datas,
-    strip=False,
-    upx=True,
-    upx_exclude=[],
-    name='Caelus',
 )

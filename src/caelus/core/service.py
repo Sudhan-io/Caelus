@@ -210,6 +210,31 @@ def _build_user_message_content(text_content: str, image_data_url: Optional[str]
     return text_content
 
 
+def _estimate_screen_context_hint(
+    width: int, height: int, ocr_line_count: int, mark_count: int, num_ctx: Any
+) -> Dict[str, Any]:
+    """Rough payload estimate for an attached screen capture (~28px vision patches + ~12 tokens per mark/OCR line).
+
+    Flags a warning when the capture alone would use more than half of the local context window,
+    leaving too little room for the system prompt, tools, and chat history.
+    """
+    try:
+        ctx = int(num_ctx)
+    except (TypeError, ValueError):
+        ctx = 4096
+    w, h = max(0, int(width or 0)), max(0, int(height or 0))
+    image_tokens = ((w + 27) // 28) * ((h + 27) // 28)
+    approx_tokens = image_tokens + 12 * (int(ocr_line_count or 0) + int(mark_count or 0))
+    return {
+        "image_width": w,
+        "image_height": h,
+        "ocr_line_count": int(ocr_line_count or 0),
+        "approx_tokens": approx_tokens,
+        "num_ctx": ctx,
+        "token_warning": approx_tokens > ctx // 2,
+    }
+
+
 class SingleInstanceError(CaelusError):
     """Raised when an attempt is made to start a duplicate daemon instance for the same user."""
     pass
@@ -3292,19 +3317,30 @@ class CaelusCoreService:
 
     def get_voice_settings(self) -> Dict[str, Any]:
         """Returns persistent speech/voice configuration."""
+        from caelus.speech.stt import WHISPER_DEVICES, WHISPER_MODEL_SIZES, is_cuda_available, is_whisper_model_cached
         sp = self.cfg.speech
+        model_size = getattr(sp, "stt_model_size", "base.en")
         return {
             "input_device": getattr(sp, "input_device", None),
             "output_device": getattr(sp, "output_device", None),
             "tts_voice": getattr(sp, "tts_voice", "af_heart"),
             "tts_speed": float(getattr(sp, "tts_speed", 1.0)),
-            "stt_model_size": getattr(sp, "stt_model_size", "base.en"),
+            "stt_model_size": model_size,
+            "stt_device": getattr(sp, "stt_device", "cpu"),
+            "stt_model_cached": is_whisper_model_cached(model_size),
+            "stt_model_sizes": list(WHISPER_MODEL_SIZES),
+            "stt_devices": list(WHISPER_DEVICES),
+            "cuda_available": is_cuda_available(),
             "companion_voices": dict(getattr(sp, "companion_voices", {}) or {}),
         }
 
     def update_voice_settings(self, updates: Dict[str, Any]) -> Dict[str, Any]:
         """Updates and persists voice settings and applies them to any live VoicePipeline."""
         sp = self.cfg.speech
+        # Validate before mutating so a bad request leaves the config untouched.
+        dev = str(updates.get("stt_device") or "").strip().lower()
+        if dev and dev not in ("cpu", "cuda"):
+            raise ValueError(f"Unsupported stt_device '{dev}' (expected cpu or cuda)")
         if "input_device" in updates:
             val = updates["input_device"]
             sp.input_device = None if val in (None, "", -1) else int(val)
@@ -3317,6 +3353,8 @@ class CaelusCoreService:
             sp.tts_speed = max(0.5, min(2.0, float(updates["tts_speed"])))
         if "stt_model_size" in updates and updates["stt_model_size"]:
             sp.stt_model_size = str(updates["stt_model_size"]).strip()
+        if dev:
+            sp.stt_device = dev
         if "companion_voices" in updates and isinstance(updates["companion_voices"], dict):
             merged = dict(getattr(sp, "companion_voices", {}) or {})
             for k, v in updates["companion_voices"].items():
@@ -3332,6 +3370,16 @@ class CaelusCoreService:
             if hasattr(vp, "tts") and vp.tts is not None:
                 vp.tts.voice = sp.tts_voice
                 vp.tts.speed = sp.tts_speed
+            # Whisper settings apply on the next lazy model load.
+            from caelus.speech.stt import FasterWhisperSTT
+            stt = getattr(vp, "stt", None)
+            for eng in (stt, getattr(stt, "fallback_engine", None)):
+                if isinstance(eng, FasterWhisperSTT) and (
+                    eng.model_size != sp.stt_model_size or eng.device != sp.stt_device
+                ):
+                    eng.model_size = sp.stt_model_size
+                    eng.device = sp.stt_device
+                    eng.close()
         return self.get_voice_settings()
 
     async def speak_test(
@@ -3616,6 +3664,7 @@ class CaelusCoreService:
             win_title = str(uia_res.get("window_title") or "Active Screen")
             summary = f"Window: {win_title} ({len(som.marks)} SoM marks, {len(ocr_boxes)} OCR lines)"
             out_data_url = som.image_data_url
+            out_w, out_h = som.width, som.height
             try:
                 import io
                 from PIL import Image
@@ -3629,6 +3678,7 @@ class CaelusCoreService:
                             buf = io.BytesIO()
                             im_copy.save(buf, format="JPEG", quality=82, optimize=True)
                             out_data_url = "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+                            out_w, out_h = im_copy.size
             except Exception as img_err:
                 logger.debug("Screen context downscale skipped: %s", img_err)
             return {
@@ -3638,6 +3688,13 @@ class CaelusCoreService:
                 "marks": {str(k): v for k, v in som.marks.items()},
                 "width": som.width,
                 "height": som.height,
+                "context_hint": _estimate_screen_context_hint(
+                    out_w,
+                    out_h,
+                    len(ocr_boxes),
+                    len(som.marks),
+                    getattr(getattr(self.cfg, "inference", None), "num_ctx", 4096),
+                ),
             }
 
         return await asyncio.to_thread(_capture)
