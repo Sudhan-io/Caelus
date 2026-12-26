@@ -52,6 +52,15 @@ export interface ChatThread {
   messages: ChatMessage[];
 }
 
+interface ScreenContextHint {
+  image_width: number;
+  image_height: number;
+  ocr_line_count: number;
+  approx_tokens: number;
+  num_ctx: number;
+  token_warning: boolean;
+}
+
 interface ConversationPageProps {
   messages: ChatMessage[];
   onSendMessage: (
@@ -152,6 +161,7 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
     summary: string;
     window_title?: string;
     image_data_url?: string;
+    context_hint?: ScreenContextHint;
   } | null>(null);
 
   useEffect(() => {
@@ -344,6 +354,7 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
         summary?: string;
         window_title?: string;
         image_data_url?: string;
+        context_hint?: ScreenContextHint;
         error?: string;
       }>("capture_screen_context", { monitorIndex: 0 });
       if (res?.summary) {
@@ -351,6 +362,7 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
           summary: res.summary,
           window_title: res.window_title,
           image_data_url: res.image_data_url,
+          context_hint: res.context_hint,
         });
       } else {
         setScreenError(res?.error || "Screen capture returned no context.");
@@ -1156,6 +1168,18 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
                   }}
                   title={screenContext.summary}
                 >
+                  {screenContext.context_hint && screenContext.context_hint.num_ctx <= 4096 && (
+                    <span
+                      title={`Local context window is ${screenContext.context_hint.num_ctx} tokens; this capture is ~${screenContext.context_hint.approx_tokens} tokens (${screenContext.context_hint.image_width}×${screenContext.context_hint.image_height}, ${screenContext.context_hint.ocr_line_count} OCR lines). If replies fail, raise num_ctx in Settings → Models or start a fresh chat.`}
+                      style={{
+                        fontSize: "11px",
+                        lineHeight: 1,
+                        color: screenContext.context_hint.token_warning ? "#fbbf24" : "rgba(251, 191, 36, 0.7)",
+                      }}
+                    >
+                      ⚠
+                    </span>
+                  )}
                   {screenContext.image_data_url && (
                     <img
                       src={screenContext.image_data_url}

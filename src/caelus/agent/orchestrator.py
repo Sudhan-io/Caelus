@@ -24,7 +24,7 @@ from caelus.memory.context_compactor import (
     estimate_history_tokens,
     estimate_tools_tokens,
 )
-from caelus.protocols import PermissionDeniedError
+from caelus.protocols import ContextWindowExceededError, PermissionDeniedError
 from caelus.security.firewall import ExecutionFirewall
 from caelus.security.log_scrubber import scrub_secrets_from_string
 from caelus.types import ChatChunk, ChatMessage, Role, ToolCall
@@ -214,6 +214,22 @@ def _repair_tool_call_json(raw: str) -> Optional[Dict[str, Any]]:
         except Exception:
             pass
     return None
+
+
+CONTEXT_WINDOW_EXCEEDED_MESSAGE = (
+    "The local model ran out of context for this turn. Try one of these: raise num_ctx in "
+    "Settings \u2192 Models, start a fresh chat, shorten or remove the attached screen context, "
+    "or enable cloud failover."
+)
+
+
+def _provider_error_message(err: BaseException, safe_err: str) -> str:
+    """Maps a model provider exception to the user-facing text shown in the chat."""
+    if isinstance(err, ContextWindowExceededError):
+        return CONTEXT_WINDOW_EXCEEDED_MESSAGE
+    if safe_err:
+        return f"Model provider error ({type(err).__name__}): {safe_err}"
+    return "Model provider unavailable; please try again."
 
 
 def _truncate_newest_tool_output(messages: List[ChatMessage], target_budget: int) -> bool:
@@ -842,10 +858,7 @@ class AgentOrchestrator:
                     evt_err = TurnError(error=safe_err, error_type=type(stream_err).__name__, recoverable=False)
                     await _emit_and_yield(evt_err)
                     yield evt_err
-                    if safe_err:
-                        err_msg = f"Model provider error ({type(stream_err).__name__}): {safe_err}"
-                    else:
-                        err_msg = "Model provider unavailable; please try again."
+                    err_msg = _provider_error_message(stream_err, safe_err)
                     tok_evt = TokenChunk(text=err_msg)
                     await _emit_and_yield(tok_evt)
                     yield tok_evt
