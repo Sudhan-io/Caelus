@@ -14,6 +14,7 @@ import {
   OrbitaCharacter,
   ThenaCharacter,
 } from "../characters/CelestialCharacters";
+import { MarkdownText } from "../common/MarkdownText";
 
 interface MemoryNodeItem {
   id: string;
@@ -270,7 +271,7 @@ export const ContextualInspector: React.FC<ContextualInspectorProps> = ({
                       </button>
                     </div>
                   </div>
-                  <p className="memory-preview">{cell.content}</p>
+                  <div className="memory-preview"><MarkdownText content={cell.content} compact /></div>
                   {(cell.memory_type || cell.confidence !== undefined || cell.salience !== undefined || cell.superseded_by) && (
                     <div className="font-mono" style={{ fontSize: "9.5px", opacity: 0.72, marginTop: "4px" }}>
                       {cell.memory_type || "semantic"}

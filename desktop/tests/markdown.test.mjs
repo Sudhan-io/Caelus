@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { parseMarkdownBlocks, parseInlineTokens } from "../src/components/common/markdownParser.ts";
+import { parseMarkdownBlocks, parseInlineTokens, stripYamlFrontmatter } from "../src/components/common/markdownParser.ts";
 
 test("parses headings, lists, and fenced code blocks", () => {
   const md = [
@@ -53,5 +53,33 @@ test("preserves ordered list start numbering across separated blocks", () => {
   assert.deepEqual(
     olBlocks.map((b) => b.start),
     [1, 2, 3],
+  );
+});
+
+test("strips YAML frontmatter before parsing note previews", () => {
+  const md = "---\ntitle: My Note\ntags: [a, b]\naliases:\n  - Alias\n---\n\n# Heading\nBody **bold**";
+  assert.equal(stripYamlFrontmatter(md), "# Heading\nBody **bold**");
+  const blocks = parseMarkdownBlocks(md);
+  assert.deepEqual(
+    blocks.map((b) => b.type),
+    ["heading", "paragraph"],
+  );
+  assert.ok(!JSON.stringify(blocks).includes("tags:"));
+});
+
+test("handles CRLF/BOM frontmatter and leaves unterminated blocks alone", () => {
+  assert.equal(stripYamlFrontmatter("\uFEFF---\r\ntitle: X\r\n---\r\nBody"), "Body");
+  assert.equal(stripYamlFrontmatter("---\ntitle: X\nno closing"), "---\ntitle: X\nno closing");
+  assert.equal(stripYamlFrontmatter("Intro\n\n---\n\nMore"), "Intro\n\n---\n\nMore");
+  assert.equal(stripYamlFrontmatter("---\ntitle: X\n...\nBody"), "Body");
+});
+
+test("renders wikilinks as display text and drops horizontal rules", () => {
+  const tokens = parseInlineTokens("See [[Tauri|Tauri v2]], [[Rust#Sandboxing]] and ![[diagram.png]]");
+  assert.equal(tokens.map((t) => t.text).join(""), "See Tauri v2, Rust and diagram.png");
+  const blocks = parseMarkdownBlocks("Above\n\n---\n\nBelow");
+  assert.deepEqual(
+    blocks.map((b) => b.text),
+    ["Above", "Below"],
   );
 });

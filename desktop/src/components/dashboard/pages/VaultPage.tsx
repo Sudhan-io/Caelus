@@ -4,6 +4,8 @@
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { IconSearch } from "../../ui/Icons";
+import { MarkdownText } from "../../common/MarkdownText";
+import { stripYamlFrontmatter } from "../../common/markdownParser";
 
 export interface VaultNoteMeta {
   id: string;
@@ -819,12 +821,17 @@ export const VaultPage: React.FC<VaultPageProps> = ({ onAskAboutNote }) => {
                         fontSize: "13px",
                         lineHeight: 1.6,
                         color: "var(--text-secondary)",
-                        whiteSpace: "pre-wrap",
                         overflowY: "auto",
                         minHeight: "140px",
                       }}
                     >
-                      {noteLoading ? "Loading note..." : noteContent || "(Empty note)"}
+                      {noteLoading ? (
+                        "Loading note..."
+                      ) : stripYamlFrontmatter(noteContent).trim() ? (
+                        <MarkdownText content={noteContent} />
+                      ) : (
+                        "(Empty note)"
+                      )}
                     </div>
 
                     <div>
@@ -969,8 +976,14 @@ export const VaultPage: React.FC<VaultPageProps> = ({ onAskAboutNote }) => {
                   <>
                     <div className="font-mono" style={{ fontSize: "11px", color: "var(--text-muted)" }}>{selectedNote.rel_path}</div>
                     <h3 style={{ margin: "4px 0 12px", fontFamily: "var(--font-serif)", fontSize: "26px", fontWeight: 400 }}>{selectedNote.title}</h3>
-                    <div style={{ whiteSpace: "pre-wrap", fontSize: "13.5px", lineHeight: 1.65, color: "var(--text-secondary)" }}>
-                      {noteLoading ? "Loading note..." : noteContent || "(Empty note)"}
+                    <div style={{ fontSize: "13.5px", lineHeight: 1.65, color: "var(--text-secondary)" }}>
+                      {noteLoading ? (
+                        "Loading note..."
+                      ) : stripYamlFrontmatter(noteContent).trim() ? (
+                        <MarkdownText content={noteContent} />
+                      ) : (
+                        "(Empty note)"
+                      )}
                     </div>
                   </>
                 ) : (

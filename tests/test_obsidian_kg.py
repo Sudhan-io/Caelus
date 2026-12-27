@@ -9,7 +9,7 @@ from caelus.core.service import CaelusCoreService
 from caelus.memory.consolidator import AutoDreamConsolidator
 from caelus.memory.embedding import EmbeddingEngine
 from caelus.memory.hybrid import HybridRetriever
-from caelus.memory.obsidian import ObsidianVault, parse_markdown_note
+from caelus.memory.obsidian import ObsidianVault, clean_markdown_excerpt, parse_markdown_note
 from caelus.memory.sqlite_store import SQLiteMemoryStore
 from caelus.security.audit_ledger import AuditLedger
 from caelus.types import MemoryRecord
@@ -257,3 +257,33 @@ async def test_obsidian_adversarial_regressions(tmp_path: Path):
     sync_after = await vault.sync_vault_to_store(store)
     assert sync_after["updated"] == 0  # exported dup-2.md was NOT re-ingested as obsidian_note
     store.close()
+
+
+def test_clean_markdown_excerpt_strips_frontmatter_and_raw_syntax():
+    body = (
+        "---\n"
+        "title: My Note\n"
+        "tags: [project]\n"
+        "---\n\n"
+        "# My Note\n"
+        "Uses **Tauri** and [[Rust|the Rust backend]], see [docs](https://example.com).\n\n"
+        "## Details\n"
+        "- item with `code`\n"
+        "> quoted *text*\n"
+    )
+    excerpt = clean_markdown_excerpt(body, title="My Note")
+    assert excerpt == (
+        "Uses Tauri and the Rust backend, see docs.\n\n"
+        "Details\n"
+        "item with code\n"
+        "quoted text"
+    )
+    for raw in ("---", "#", "**", "[[", "]]"):
+        assert raw not in excerpt
+
+
+def test_clean_markdown_excerpt_keeps_other_headings_and_code():
+    body = "# Other Heading\n\n```python\n# not a heading\nx = 1  # **kept**\n```\n"
+    excerpt = clean_markdown_excerpt(body, title="My Note")
+    assert excerpt.startswith("Other Heading")
+    assert "# not a heading" in excerpt

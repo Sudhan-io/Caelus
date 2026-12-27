@@ -5,6 +5,7 @@
 import React, { useEffect, useState } from "react";
 import { SaturaCharacter } from "../../characters/CelestialCharacters";
 import { IconRefresh, IconSpark } from "../../ui/Icons";
+import { MarkdownText } from "../../common/MarkdownText";
 
 interface MemoryItem {
   id: string;
@@ -390,7 +391,7 @@ export const MemoryPage: React.FC<MemoryPageProps> = ({ daemonConnected }) => {
               memories.map((m) => (
                 <div key={m.id} className="caelus-list-row">
                   <div style={{ flex: 1 }}>
-                    <div style={{ fontSize: "13.5px", lineHeight: 1.45, color: "var(--text-primary)" }}>{m.content}</div>
+                    <div style={{ fontSize: "13.5px", lineHeight: 1.45, color: "var(--text-primary)" }}><MarkdownText content={m.content} compact /></div>
                     <div style={{ display: "flex", gap: "10px", marginTop: "6px", fontSize: "11.5px", color: "var(--text-muted)" }}>
                       <span className="card-badge" style={{ margin: 0 }}>{(m.memory_type || m.category || "fact").toUpperCase()}</span>
                       <span>Confidence: {Math.round((m.confidence ?? 0.9) * 100)}%</span>

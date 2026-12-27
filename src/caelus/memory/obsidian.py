@@ -154,6 +154,65 @@ def parse_markdown_note(raw_text: str, fallback_title: str) -> ParsedNote:
     )
 
 
+_WIKILINK_DISPLAY_RE = re.compile(r"!?\[\[([^\]|#\n]+?)(?:#[^\]|\n]+)?(?:\|([^\]\n]+))?\]\]")
+_MD_LINK_RE = re.compile(r"!?\[([^\]\n]*)\]\([^)\n]*\)")
+_HEADING_LINE_RE = re.compile(r"^\s{0,3}#{1,6}\s+(.*?)\s*#*\s*$")
+_HR_LINE_RE = re.compile(r"^\s*(?:-{3,}|\*{3,}|_{3,})\s*$")
+_BLOCKQUOTE_RE = re.compile(r"^\s*>\s?")
+_LIST_MARKER_RE = re.compile(r"^(\s*)(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?")
+_EMPHASIS_RES = (
+    re.compile(r"\*\*([^*\n]+)\*\*"),
+    re.compile(r"__([^_\n]+)__"),
+    re.compile(r"~~([^~\n]+)~~"),
+    re.compile(r"\*([^\s*][^*\n]*?)\*"),
+    re.compile(r"(?<![A-Za-z0-9_])_([^_\n]+)_(?![A-Za-z0-9_])"),
+)
+
+
+def clean_markdown_excerpt(body: str, title: str = "") -> str:
+    """Return a readable plain-text excerpt of a note body for memory previews.
+
+    Drops any leading YAML frontmatter, a first heading that merely repeats
+    ``title``, heading/list/blockquote markers, emphasis and code fences, and
+    renders ``[[wikilinks]]`` / ``[links](url)`` as their display text, so
+    Saved Memories cards never show raw ``#``, ``**`` or ``[[...]]`` syntax.
+    Code block contents are kept verbatim.
+    """
+    _, text = _parse_frontmatter(body or "")
+    out: List[str] = []
+    in_fence = False
+    seen_content = False
+    for raw_line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        line = raw_line.rstrip()
+        if line.strip().startswith("```"):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            out.append(line)
+            seen_content = seen_content or bool(line.strip())
+            continue
+        if _HR_LINE_RE.match(line):
+            continue
+        heading = _HEADING_LINE_RE.match(line)
+        if heading:
+            heading_text = heading.group(1).strip()
+            if not seen_content and title and heading_text.lower() == title.strip().lower():
+                continue
+            line = heading_text
+        else:
+            line = _BLOCKQUOTE_RE.sub("", line)
+            line = _LIST_MARKER_RE.sub(r"\1", line)
+        line = _WIKILINK_DISPLAY_RE.sub(lambda m: (m.group(2) or m.group(1)).strip(), line)
+        line = _MD_LINK_RE.sub(lambda m: m.group(1).strip(), line)
+        for pattern in _EMPHASIS_RES:
+            line = pattern.sub(r"\1", line)
+        line = _INLINE_CODE_RE.sub(lambda m: m.group(0)[1:-1], line)
+        out.append(line)
+        seen_content = seen_content or bool(line.strip())
+    excerpt = "\n".join(out).strip()
+    return re.sub(r"\n{3,}", "\n\n", excerpt)
+
+
 class ObsidianVault:
     """Security-contained connector for reading, indexing, and writing an Obsidian Markdown vault."""
 
@@ -284,13 +343,13 @@ class ObsidianVault:
                 continue
 
             parsed = parse_markdown_note(raw_text, fallback_title=fpath.stem)
-            summary_body = parsed.body.strip()
+            summary_body = clean_markdown_excerpt(parsed.body, title=parsed.title)
             if len(summary_body) > 4000:
                 summary_body = summary_body[:3997] + "..."
 
             record = MemoryRecord(
                 id=mem_id,
-                content=f"# {parsed.title}\n{summary_body}" if summary_body else parsed.title,
+                content=f"{parsed.title}\n{summary_body}" if summary_body else parsed.title,
                 source="obsidian_vault",
                 category="obsidian_note",
                 metadata={
