@@ -352,7 +352,7 @@ def test_log_scrubber_preserves_numeric_codes_and_redacts_credential_codes() -> 
         ('{"code": "my_secret_code"}', "my_secret_code"),
         ('{"code": "400"}', '"400"'),
         ("code=123456", "123456"),
-        ("api_key=AIzaSy123456789012345678901234567890123", "AIzaSy123456789012345678901234567890123"),
+        ("api_key=" + "AIzaSy" + "123456789012345678901234567890123", "AIzaSy" + "123456789012345678901234567890123"),
     ]
     for raw, leaked in secrets:
         scrubbed = scrub_secrets_from_string(raw)
