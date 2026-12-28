@@ -378,6 +378,10 @@ class CaelusConfig(BaseModel):
             try:
                 with open(target_path, "r", encoding="utf-8-sig") as f:
                     data = json.load(f)
+                if not isinstance(data, dict):
+                    raise ValueError(
+                        f"Expected a JSON object in configuration file, got {type(data).__name__}"
+                    )
                 return cls(**data)
             except PermissionError as e:
                 logger.warning(
@@ -386,7 +390,7 @@ class CaelusConfig(BaseModel):
                     e,
                 )
                 return cls()
-            except (json.JSONDecodeError, ValidationError, OSError) as e:
+            except (json.JSONDecodeError, ValidationError, ValueError, TypeError, OSError) as e:
                 logger.warning(
                     "Failed to load configuration from %s: %s. Creating .corrupted backup and falling back to default.",
                     target_path,
