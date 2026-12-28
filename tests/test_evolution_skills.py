@@ -115,6 +115,45 @@ def test_skill_markdown_registry_lazy_index_and_export(tmp_path: Path) -> None:
     assert "tier=confirm" in matched
 
 
+def test_export_procedural_skill_preserves_identity_and_trigger(tmp_path: Path) -> None:
+    from caelus.memory.procedural import ProceduralSkill
+
+    reg = SkillMarkdownRegistry(tmp_path / "skills")
+    skill = ProceduralSkill(
+        id="skill-report",
+        trigger_pattern="open the report, then summarize it",
+        steps=[{"title": "Read the report", "tool_name": "read_file", "arguments": {}}],
+    )
+    path = reg.export_from_procedural(skill.to_dict())
+    other = ProceduralSkill(id="skill-status", trigger_pattern="check workspace\nstatus")
+    assert reg.export_from_procedural(other.to_dict()) != path
+    assert reg.match_skills("check workspace status")[0].name == other.id
+
+    entry = reg.get_skill(skill.id)
+    assert entry is not None
+    assert entry.description == skill.trigger_pattern
+    assert entry.triggers == [skill.trigger_pattern]
+    assert entry.permission_tier == "read_only"
+    assert "Read the report" in reg.build_matched_prompt(skill.trigger_pattern)
+
+
+def test_explicit_markdown_fields_override_procedural_defaults(tmp_path: Path) -> None:
+    reg = SkillMarkdownRegistry(tmp_path / "skills")
+    reg.export_from_procedural(
+        {
+            "id": "skill-report",
+            "trigger_pattern": "open report",
+            "name": "My report",
+            "description": "Read the latest report",
+            "triggers": "daily report, weekly report",
+        }
+    )
+    entry = reg.get_skill("my-report")
+    assert entry is not None
+    assert entry.description == "Read the latest report"
+    assert entry.triggers == ["daily report", "weekly report"]
+
+
 @pytest.mark.asyncio
 async def test_core_service_injects_scratchpad_and_skills_into_system_prompt(tmp_path: Path) -> None:
     data_dir = tmp_path / "caelus_data"

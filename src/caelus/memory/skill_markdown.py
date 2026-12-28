@@ -194,14 +194,16 @@ class SkillMarkdownRegistry:
 
     def export_from_procedural(self, skill: Dict[str, Any]) -> Path:
         """Export a ProceduralSkill dict into a human-readable SKILL.md file."""
-        name = str(skill.get("name") or "unnamed-skill")
-        desc = str(skill.get("description") or f"Induced procedure for {name}")
+        name = str(skill.get("name") or skill.get("id") or "unnamed-skill")
+        # A stored objective is one trigger, even when it contains commas or line breaks.
+        pattern = " ".join(str(skill.get("trigger_pattern") or "").splitlines()).strip()
+        desc = str(skill.get("description") or pattern or f"Induced procedure for {name}")
         steps = skill.get("steps") or []
         if isinstance(steps, list) and steps:
             body = "\n".join(f"{idx + 1}. {s}" for idx, s in enumerate(steps))
         else:
             body = str(skill.get("instructions") or desc)
-        triggers = skill.get("triggers") or []
+        triggers = skill.get("triggers", [pattern] if pattern else []) or []
         if isinstance(triggers, str):
             triggers = [t.strip() for t in triggers.split(",") if t.strip()]
         tier = str(skill.get("permission_tier") or "read_only")
