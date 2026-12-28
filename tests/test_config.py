@@ -210,6 +210,19 @@ def test_load_from_file_validation_error_fallback(tmp_path: Path):
     assert backup_file.exists()
 
 
+@pytest.mark.parametrize("content", ["[1, 2]", "null", '"text"', "5"])
+def test_load_from_file_non_object_json_fallback(tmp_path: Path, content: str):
+    """Valid JSON that is not an object triggers fallback to default config with .corrupted backup."""
+    cfg_file = tmp_path / "config.json"
+    cfg_file.write_text(content, encoding="utf-8")
+
+    loaded = CaelusConfig.load_from_file(cfg_file)
+    assert loaded.local_model == "llama3.2:3b"
+
+    backup_file = tmp_path / "config.json.corrupted"
+    assert backup_file.read_text(encoding="utf-8") == content
+
+
 def test_load_from_file_os_error_fallback(tmp_path: Path, monkeypatch):
     """OSError during read triggers fallback to default config without crashing."""
     cfg_file = tmp_path / "config.json"

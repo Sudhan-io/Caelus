@@ -378,7 +378,7 @@ class CaelusConfig(BaseModel):
             try:
                 with open(target_path, "r", encoding="utf-8-sig") as f:
                     data = json.load(f)
-                return cls(**data)
+                return cls.model_validate(data)
             except PermissionError as e:
                 logger.warning(
                     "Permission denied reading configuration from %s (%s); falling back to defaults without creating .corrupted backup.",
