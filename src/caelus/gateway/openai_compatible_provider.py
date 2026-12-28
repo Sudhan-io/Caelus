@@ -366,6 +366,13 @@ class OpenAICompatibleProvider(ModelProvider):
                                 break
                             try:
                                 chunk_json = json.loads(data_str)
+                                if not isinstance(chunk_json, dict):
+                                    logger.debug(
+                                        "Skipping non-dict SSE JSON payload from %s (%s)",
+                                        self.provider_id,
+                                        type(chunk_json).__name__,
+                                    )
+                                    continue
                                 if "error" in chunk_json:
                                     err = chunk_json["error"]
                                     is_429 = False
