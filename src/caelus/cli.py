@@ -418,7 +418,7 @@ class CaelusREPL:
 
                 spoken_parts: list[str] = []
                 for delta in self.client.stream_turn(**stream_kw):
-                    self.console.print(delta, end="", highlight=False)
+                    self.console.print(delta, end="", highlight=False, markup=False)
                     if self.voice_mode and delta:
                         spoken_parts.append(delta)
                 self.console.print()
