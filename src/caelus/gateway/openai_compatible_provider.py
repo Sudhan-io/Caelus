@@ -75,6 +75,16 @@ def _extract_api_error_detail(body: str, limit: int = 240, api_key: Optional[str
     return _sanitize_provider_error(detail, api_key=api_key, max_chars=limit)
 
 
+def _is_auth_error(status_code: int, body: str) -> bool:
+    """Return True when an HTTP status/body indicates invalid credentials."""
+    if status_code in (401, 403):
+        return True
+    if status_code == 400 and body:
+        lower = body.lower()
+        return any(marker in lower for marker in _INVALID_API_KEY_MARKERS)
+    return False
+
+
 def _sanitize_gemini_schema(obj: Any) -> Any:
     """Deep-copies a JSON Schema while stripping keywords rejected by Gemini OpenAI-compat tools."""
     if isinstance(obj, list):
@@ -301,7 +311,7 @@ class OpenAICompatibleProvider(ModelProvider):
                         decoded = error_text.decode("utf-8", errors="replace")
                         detail = _extract_api_error_detail(decoded, api_key=self.api_key)
                         safe_body = _sanitize_provider_error(decoded, api_key=self.api_key)
-                        if response.status_code in (401, 403):
+                        if _is_auth_error(response.status_code, decoded):
                             msg = (
                                 f"{self.display_name} authentication failed (HTTP {response.status_code}): {detail}"
                                 if detail
@@ -508,7 +518,7 @@ class OpenAICompatibleProvider(ModelProvider):
                     break
                 detail = _extract_api_error_detail(res.text, api_key=self.api_key)
                 safe_body = _sanitize_provider_error(res.text, api_key=self.api_key)
-                if res.status_code in (401, 403):
+                if _is_auth_error(res.status_code, res.text):
                     msg = (
                         f"{self.display_name} authentication failed (HTTP {res.status_code}): {detail}"
                         if detail
