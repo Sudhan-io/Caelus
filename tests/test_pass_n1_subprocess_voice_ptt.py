@@ -417,3 +417,36 @@ async def test_query_memory_excludes_conversation_history_by_default(tmp_path: P
 
 async def _async_none(*_args: Any, **_kwargs: Any) -> None:
     return None
+
+
+@pytest.mark.asyncio
+async def test_doctor_vad_check_counts_speech_frames(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import numpy as np
+
+    from caelus.speech import stt as stt_mod
+
+    # Ten loud 32 ms frames, then twenty silent ones, which is longer than the trailing silence.
+    audio = np.concatenate(
+        [np.full(10 * 512, 5000, dtype=np.int16), np.zeros(20 * 512, dtype=np.int16)]
+    )
+
+    def _unavailable(*_a: Any, **_k: Any) -> Any:
+        raise RuntimeError("not needed in this test")
+
+    monkeypatch.setitem(sys.modules, "sounddevice", SimpleNamespace(rec=lambda *_a, **_k: audio))
+    monkeypatch.setattr(doctor_mod, "list_audio_devices_info", lambda: {"passed": True})
+    monkeypatch.setattr(doctor_mod, "list_available_voices_info", lambda _cfg=None: {})
+    monkeypatch.setattr(stt_mod, "FasterWhisperSTT", _unavailable)
+    monkeypatch.setattr(tts_mod, "TextToSpeech", _unavailable)
+
+    cfg = CaelusConfig(data_dir=tmp_path, workspace_root=tmp_path)
+    cfg.speech.vad_model_path = None
+    cfg.speech.vad_trailing_silence_ms = 320
+    vad = (await doctor_mod.run_voice_doctor(cfg))["vad"]
+
+    assert vad["backend"] == "energy_fallback"
+    assert vad["frames_processed"] == 30
+    # The ten loud frames, and the nine silent ones before the detector reports the end.
+    assert vad["speech_frames"] == 19

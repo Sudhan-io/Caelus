@@ -247,7 +247,7 @@ async def run_voice_doctor(
             speech_frames = 0
             for off in range(0, len(pcm_bytes) - frame_bytes + 1, frame_bytes):
                 chunk = pcm_bytes[off : off + frame_bytes]
-                st = vad.process_chunk(chunk)
+                _, st = vad.process_chunk(chunk)
                 total_frames += 1
                 if st == VADState.SPEAKING:
                     speech_frames += 1
