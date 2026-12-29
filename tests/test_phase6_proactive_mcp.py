@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 import sys
 import time
@@ -22,7 +21,7 @@ from caelus.protocols import PermissionDeniedError
 from caelus.security.approval_manager import ApprovalManager, ApprovalResponse
 from caelus.security.firewall import ExecutionFirewall
 from caelus.tasks.storage import TaskStorage
-from caelus.tools.mcp_client import McpHostManager
+from caelus.tools.mcp_client import StdioMcpTransport
 from caelus.types import PermissionTier
 
 
@@ -193,6 +192,7 @@ for line in sys.stdin:
         }
     elif method == "tools/call":
         args = (msg.get("params") or {}).get("arguments") or {}
+        sys.stdout.write(args.get("noise", ""))
         resp = {
             "jsonrpc": "2.0",
             "id": mid,
@@ -210,6 +210,35 @@ for line in sys.stdin:
 ''',
         encoding="utf-8",
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("size", "noise"),
+    [
+        (128 * 1024, ""),
+        (5, "Starting server...\nnull\n[]\n" + json.dumps({"id": 1, "message": "ready"}) + "\n"),
+    ],
+    ids=["large-response", "stray-stdout"],
+)
+async def test_mcp_stdio_reads_matching_response(tmp_path: Path, size: int, noise: str) -> None:
+    """Read the complete reply even when the server also writes logs to stdout."""
+    script = tmp_path / "mock_mcp_server.py"
+    _write_mock_mcp_server(script)
+    transport = StdioMcpTransport(
+        server_cfg=McpServerConfig(name="demo", command=sys.executable, args=[str(script)]),
+        workspace_root=tmp_path,
+    )
+    try:
+        text = "x" * size
+        result = await transport.send_request(
+            "tools/call", {"name": "echo", "arguments": {"text": text, "noise": noise}}
+        )
+        assert result["content"][0]["text"] == f"ECHO:{text}"
+        with pytest.raises(RuntimeError, match="unknown"):
+            await transport.send_request("unknown")
+    finally:
+        await transport.close()
 
 
 @pytest.mark.asyncio

@@ -21,6 +21,9 @@ from caelus.types import JobProfile, PermissionTier
 
 logger = logging.getLogger(__name__)
 
+# Allow large tool results while bounding each line like a Caelus IPC frame.
+_MAX_RESPONSE_LINE_BYTES = 16 * 1024 * 1024
+
 
 class McpTransport(Protocol):
     """Abstract JSON-RPC 2.0 transport for MCP stdio servers."""
@@ -100,6 +103,7 @@ class StdioMcpTransport:
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            limit=_MAX_RESPONSE_LINE_BYTES,
             cwd=str(cwd_path),
             env=sanitized_env,
             creationflags=creationflags,
@@ -151,18 +155,29 @@ class StdioMcpTransport:
                 remaining = deadline - asyncio.get_running_loop().time()
                 if remaining <= 0:
                     raise TimeoutError(f"MCP server '{self.server_cfg.name}' timed out on '{method}'.")
-                raw = await asyncio.wait_for(self._proc.stdout.readline(), timeout=remaining)
+                try:
+                    raw = await asyncio.wait_for(self._proc.stdout.readline(), timeout=remaining)
+                except ValueError as exc:
+                    # readline may have discarded only part of the oversized line.
+                    await self.close()
+                    raise RuntimeError(
+                        f"MCP server '{self.server_cfg.name}' exceeded the {_MAX_RESPONSE_LINE_BYTES}-byte line limit."
+                    ) from exc
                 if not raw:
                     raise RuntimeError(f"MCP server '{self.server_cfg.name}' closed stdout unexpectedly.")
                 text = raw.decode("utf-8", errors="replace").strip()
                 if not text:
                     continue
-                msg = json.loads(text)
-                if msg.get("id") != req_id:
+                try:
+                    msg = json.loads(text)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(msg, dict) or msg.get("id") != req_id:
                     continue
                 if "error" in msg and msg["error"] is not None:
                     raise RuntimeError(f"MCP error on '{method}': {msg['error']}")
-                return msg.get("result")
+                if "result" in msg:
+                    return msg["result"]
 
     async def close(self) -> None:
         if self._proc is not None:
