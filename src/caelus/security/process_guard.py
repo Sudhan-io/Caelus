@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field
 
 from caelus.protocols import PermissionDeniedError, CaelusError
 from caelus.types import JobProfile
+from caelus.win32_types import configure_advapi32, configure_kernel32
 
 # WinAPI constants
 PROCESS_SET_QUOTA = 0x0100
@@ -63,7 +64,7 @@ class STARTUPINFOW(ctypes.Structure):
         ("dwFlags", wintypes.DWORD),
         ("wShowWindow", wintypes.WORD),
         ("cbReserved2", wintypes.WORD),
-        ("lpReserved2", ctypes.c_void_p),
+        ("lpReserved2", wintypes.LPVOID),
         ("hStdInput", wintypes.HANDLE),
         ("hStdOutput", wintypes.HANDLE),
         ("hStdError", wintypes.HANDLE),
@@ -93,6 +94,14 @@ class NativeProcessHandles:
         """Closes owned native process and thread handles safely and idempotently."""
         if not self._closed and sys.platform == "win32":
             kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            configure_kernel32(
+                kernel32,
+                security_attributes=SECURITY_ATTRIBUTES,
+                job_info=JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+                thread_entry=THREADENTRY32,
+                startup_info=STARTUPINFOW,
+                process_information=PROCESS_INFORMATION,
+            )
             if self.h_thread:
                 try:
                     kernel32.CloseHandle(self.h_thread)
@@ -625,6 +634,14 @@ class WindowsProcessGuard:
         effective_profile = self._validate_profile(profile) if profile is not None else self._profile
 
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        configure_kernel32(
+            kernel32,
+            security_attributes=SECURITY_ATTRIBUTES,
+            job_info=JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+            thread_entry=THREADENTRY32,
+            startup_info=STARTUPINFOW,
+            process_information=PROCESS_INFORMATION,
+        )
 
         sa = SECURITY_ATTRIBUTES()
         sa.nLength = ctypes.sizeof(SECURITY_ATTRIBUTES)
@@ -733,6 +750,14 @@ class WindowsProcessGuard:
         if sys.platform == "win32" and job_handle:
             try:
                 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+                configure_kernel32(
+                    kernel32,
+                    security_attributes=SECURITY_ATTRIBUTES,
+                    job_info=JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+                    thread_entry=THREADENTRY32,
+                    startup_info=STARTUPINFOW,
+                    process_information=PROCESS_INFORMATION,
+                )
                 kernel32.CloseHandle(job_handle)
             except Exception:
                 pass
@@ -757,19 +782,24 @@ class WindowsProcessGuard:
             raise CaelusError("Restricted tokens are only supported on Windows.")
 
         advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+        configure_advapi32(
+            advapi32,
+            startup_info=STARTUPINFOW,
+            process_information=PROCESS_INFORMATION,
+            security_attributes=SECURITY_ATTRIBUTES,
+        )
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        kernel32.GetCurrentProcess.restype = ctypes.c_void_p
+        configure_kernel32(
+            kernel32,
+            security_attributes=SECURITY_ATTRIBUTES,
+            job_info=JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+            thread_entry=THREADENTRY32,
+            startup_info=STARTUPINFOW,
+            process_information=PROCESS_INFORMATION,
+        )
 
-        advapi32.OpenProcessToken.argtypes = [ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p)]
-        advapi32.OpenProcessToken.restype = wintypes.BOOL
-        advapi32.CreateRestrictedToken.argtypes = [
-            ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
-            wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD, ctypes.c_void_p,
-            ctypes.POINTER(ctypes.c_void_p),
-        ]
-        advapi32.CreateRestrictedToken.restype = wintypes.BOOL
 
-        raw_token = ctypes.c_void_p()
+        raw_token = wintypes.HANDLE()
         TOKEN_DUPLICATE = 0x0002
         TOKEN_QUERY = 0x0008
         TOKEN_ASSIGN_PRIMARY = 0x0001
@@ -786,7 +816,7 @@ class WindowsProcessGuard:
 
         h_token = raw_token.value or 0x100
         try:
-            raw_restricted = ctypes.c_void_p()
+            raw_restricted = wintypes.HANDLE()
             DISABLE_MAX_PRIVILEGE = 0x1
             if not advapi32.CreateRestrictedToken(
                 h_token, DISABLE_MAX_PRIVILEGE, 0, None, 0, None, 0, None, ctypes.byref(raw_restricted)
@@ -838,6 +868,14 @@ class WindowsProcessGuard:
             raise CaelusError("Cannot create suspended process: Windows Job Object is not initialized.")
 
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        configure_kernel32(
+            kernel32,
+            security_attributes=SECURITY_ATTRIBUTES,
+            job_info=JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+            thread_entry=THREADENTRY32,
+            startup_info=STARTUPINFOW,
+            process_information=PROCESS_INFORMATION,
+        )
 
         si = STARTUPINFOW()
         si.cb = ctypes.sizeof(STARTUPINFOW)
@@ -864,12 +902,12 @@ class WindowsProcessGuard:
             h_restricted = self._create_restricted_token()
             try:
                 advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
-                advapi32.CreateProcessAsUserW.argtypes = [
-                    ctypes.c_void_p, wintypes.LPCWSTR, wintypes.LPWSTR, ctypes.c_void_p, ctypes.c_void_p,
-                    wintypes.BOOL, wintypes.DWORD, ctypes.c_void_p, wintypes.LPCWSTR,
-                    ctypes.POINTER(STARTUPINFOW), ctypes.POINTER(PROCESS_INFORMATION),
-                ]
-                advapi32.CreateProcessAsUserW.restype = wintypes.BOOL
+                configure_advapi32(
+                    advapi32,
+                    startup_info=STARTUPINFOW,
+                    process_information=PROCESS_INFORMATION,
+                    security_attributes=SECURITY_ATTRIBUTES,
+                )
 
                 # Support mock compatibility if WinDLL is mocked with only CreateProcessW.side_effect
                 if (
@@ -966,6 +1004,14 @@ class WindowsProcessGuard:
             return False
 
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        configure_kernel32(
+            kernel32,
+            security_attributes=SECURITY_ATTRIBUTES,
+            job_info=JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+            thread_entry=THREADENTRY32,
+            startup_info=STARTUPINFOW,
+            process_information=PROCESS_INFORMATION,
+        )
         h_proc = kernel32.OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, False, pid)
         if not h_proc:
             return False
@@ -982,6 +1028,14 @@ class WindowsProcessGuard:
             return True
 
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        configure_kernel32(
+            kernel32,
+            security_attributes=SECURITY_ATTRIBUTES,
+            job_info=JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+            thread_entry=THREADENTRY32,
+            startup_info=STARTUPINFOW,
+            process_information=PROCESS_INFORMATION,
+        )
         snap = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0)
         if snap == -1 or snap == 0xFFFFFFFFFFFFFFFF:
             return False

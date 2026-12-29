@@ -51,6 +51,7 @@ from caelus.security.audit_ledger import AuditIntegrityError, AuditLedger
 from caelus.security.firewall import ExecutionFirewall
 from caelus.telemetry import LatencyTelemetry, scrub_telemetry_metadata
 from caelus.types import ChatMessage, Role
+from caelus.win32_types import configure_advapi32, configure_kernel32, configure_shcore, configure_user32
 
 logger = logging.getLogger(__name__)
 _MAX_SESSION_SNAPSHOTS = 64
@@ -205,8 +206,7 @@ def _get_cursor_position_or_center() -> Tuple[int, int]:
                 _fields_ = [("x", wintypes.LONG), ("y", wintypes.LONG)]
 
             user32 = ctypes.WinDLL("user32", use_last_error=True)
-            user32.GetCursorPos.argtypes = [ctypes.POINTER(_POINT)]
-            user32.GetCursorPos.restype = wintypes.BOOL
+            configure_user32(user32, point=_POINT)
             pt = _POINT()
             if user32.GetCursorPos(ctypes.byref(pt)):
                 return int(pt.x), int(pt.y)
@@ -269,21 +269,16 @@ def get_user_sid() -> str:
     if sys.platform == "win32":
         try:
             advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+            configure_advapi32(advapi32)
             kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-            kernel32.GetCurrentProcess.restype = ctypes.c_void_p
+            configure_kernel32(kernel32)
 
             class SID_AND_ATTRIBUTES(ctypes.Structure):
-                _fields_ = [("Sid", ctypes.c_void_p), ("Attributes", wintypes.DWORD)]
+                _fields_ = [("Sid", wintypes.LPVOID), ("Attributes", wintypes.DWORD)]
 
             class TOKEN_USER(ctypes.Structure):
                 _fields_ = [("User", SID_AND_ATTRIBUTES)]
 
-            advapi32.OpenProcessToken.argtypes = [
-                ctypes.c_void_p,
-                wintypes.DWORD,
-                ctypes.POINTER(wintypes.HANDLE),
-            ]
-            advapi32.OpenProcessToken.restype = wintypes.BOOL
 
             h_proc = kernel32.GetCurrentProcess()
             h_token = wintypes.HANDLE()
@@ -295,11 +290,6 @@ def get_user_sid() -> str:
                     if advapi32.GetTokenInformation(h_token, 1, buf, buf_size.value, ctypes.byref(buf_size)):
                         token_user = ctypes.cast(buf, ctypes.POINTER(TOKEN_USER)).contents
                         p_str = wintypes.LPWSTR()
-                        advapi32.ConvertSidToStringSidW.argtypes = [
-                            ctypes.c_void_p,
-                            ctypes.POINTER(wintypes.LPWSTR),
-                        ]
-                        advapi32.ConvertSidToStringSidW.restype = wintypes.BOOL
                         if advapi32.ConvertSidToStringSidW(token_user.User.Sid, ctypes.byref(p_str)):
                             sid_val = p_str.value
                             kernel32.LocalFree(p_str)
@@ -342,27 +332,26 @@ def acquire_instance_mutex(user_sid: str) -> Tuple[Any, bool]:
         return (None, True)
 
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.CreateMutexW.argtypes = [wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR]
-    kernel32.CreateMutexW.restype = wintypes.HANDLE
+    configure_kernel32(kernel32)
 
     mutex_name = f"Global\\CaelusCoreInstanceMutex-{user_sid}"
     hMutex = kernel32.CreateMutexW(None, True, mutex_name)
     err = ctypes.get_last_error()
     if err == 183:  # ERROR_ALREADY_EXISTS
-        if hMutex and hMutex != -1:
+        if hMutex and hMutex != wintypes.HANDLE(-1).value:
             kernel32.CloseHandle(hMutex)
         return (None, False)
 
-    if not hMutex or hMutex == -1:
+    if not hMutex or hMutex == wintypes.HANDLE(-1).value:
         # Fallback to Local\\ namespace if Global\\ requires elevation in this session
         local_name = f"Local\\CaelusCoreInstanceMutex-{user_sid}"
         hMutex = kernel32.CreateMutexW(None, True, local_name)
         err = ctypes.get_last_error()
         if err == 183:
-            if hMutex and hMutex != -1:
+            if hMutex and hMutex != wintypes.HANDLE(-1).value:
                 kernel32.CloseHandle(hMutex)
             return (None, False)
-        if not hMutex or hMutex == -1:
+        if not hMutex or hMutex == wintypes.HANDLE(-1).value:
             return (None, False)
 
     return (hMutex, True)
@@ -370,9 +359,10 @@ def acquire_instance_mutex(user_sid: str) -> Tuple[Any, bool]:
 
 def release_instance_mutex(hMutex: Any) -> None:
     """Releases and closes the Win32 instance mutex handle."""
-    if sys.platform == "win32" and hMutex and hMutex != -1:
+    if sys.platform == "win32" and hMutex and hMutex != wintypes.HANDLE(-1).value:
         try:
             kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            configure_kernel32(kernel32)
             kernel32.ReleaseMutex(hMutex)
             kernel32.CloseHandle(hMutex)
         except Exception:
@@ -1411,11 +1401,13 @@ class CaelusCoreService:
         if sys.platform == "win32":
             try:
                 user32 = ctypes.WinDLL("user32", use_last_error=True)
+                configure_user32(user32)
                 # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4 (void*)
                 if hasattr(user32, "SetProcessDpiAwarenessContext"):
-                    user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+                    user32.SetProcessDpiAwarenessContext(wintypes.HANDLE(-4))
                 else:
                     shcore = ctypes.WinDLL("shcore", use_last_error=True)
+                    configure_shcore(shcore)
                     shcore.SetProcessDpiAwareness(2)
             except Exception:
                 pass

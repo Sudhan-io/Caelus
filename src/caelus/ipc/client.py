@@ -19,13 +19,14 @@ from typing import Any, Callable, Dict, Iterator, List, Optional
 from caelus.core.service import get_user_sid
 from caelus.ipc.protocol import Frame, FrameType, ProtocolError
 from caelus.protocols import CaelusError
+from caelus.win32_types import SECURITY_ATTRIBUTES, configure_kernel32
 
 logger = logging.getLogger(__name__)
 _BUILTIN_OPEN = builtins.open
 
 if sys.platform == "win32":
     _k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    _INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+    _INVALID_HANDLE_VALUE = wintypes.HANDLE(-1).value
     _GENERIC_READ = 0x80000000
     _GENERIC_WRITE = 0x40000000
     _OPEN_EXISTING = 3
@@ -46,36 +47,7 @@ if sys.platform == "win32":
             ("hEvent", wintypes.HANDLE),
         ]
 
-    _k32.CreateFileW.argtypes = [
-        wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
-        wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE,
-    ]
-    _k32.CreateFileW.restype = wintypes.HANDLE
-    _k32.CreateEventW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.BOOL, wintypes.LPCWSTR]
-    _k32.CreateEventW.restype = wintypes.HANDLE
-    _k32.ResetEvent.argtypes = [wintypes.HANDLE]
-    _k32.ResetEvent.restype = wintypes.BOOL
-    _k32.ReadFile.argtypes = [
-        wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD,
-        ctypes.POINTER(wintypes.DWORD), ctypes.POINTER(_ClientOverlapped),
-    ]
-    _k32.ReadFile.restype = wintypes.BOOL
-    _k32.WriteFile.argtypes = [
-        wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD,
-        ctypes.POINTER(wintypes.DWORD), ctypes.POINTER(_ClientOverlapped),
-    ]
-    _k32.WriteFile.restype = wintypes.BOOL
-    _k32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
-    _k32.WaitForSingleObject.restype = wintypes.DWORD
-    _k32.GetOverlappedResult.argtypes = [
-        wintypes.HANDLE, ctypes.POINTER(_ClientOverlapped),
-        ctypes.POINTER(wintypes.DWORD), wintypes.BOOL,
-    ]
-    _k32.GetOverlappedResult.restype = wintypes.BOOL
-    _k32.CancelIoEx.argtypes = [wintypes.HANDLE, ctypes.POINTER(_ClientOverlapped)]
-    _k32.CancelIoEx.restype = wintypes.BOOL
-    _k32.CloseHandle.argtypes = [wintypes.HANDLE]
-    _k32.CloseHandle.restype = wintypes.BOOL
+    configure_kernel32(_k32, security_attributes=SECURITY_ATTRIBUTES, overlapped=_ClientOverlapped)
 else:
     _k32 = None
 

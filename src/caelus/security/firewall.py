@@ -2647,7 +2647,9 @@ class ExecutionFirewall:
             import ctypes
             from ctypes import wintypes
 
-            user32 = ctypes.windll.user32
+            from caelus.win32_types import configure_user32
+
+            user32 = configure_user32(ctypes.WinDLL("user32", use_last_error=True))
             WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 
             def _enum_ctypes(hwnd, _):
@@ -2734,14 +2736,16 @@ class ExecutionFirewall:
         try:
             import ctypes
             from ctypes import wintypes
-            version = ctypes.windll.version
+            from caelus.win32_types import configure_version
+
+            version = configure_version(ctypes.WinDLL("version", use_last_error=True))
             size = version.GetFileVersionInfoSizeW(str(exe_path), None)
             if not size:
                 return "Unknown"
             buf = ctypes.create_string_buffer(size)
             if not version.GetFileVersionInfoW(str(exe_path), 0, size, buf):
                 return "Unknown"
-            ptr = ctypes.c_void_p()
+            ptr = wintypes.LPVOID()
             length = wintypes.UINT()
             if version.VerQueryValueW(buf, r"\VarFileInfo\Translation", ctypes.byref(ptr), ctypes.byref(length)) and length.value >= 4:
                 lang, cp = ctypes.cast(ptr, ctypes.POINTER(wintypes.WORD * 2)).contents
@@ -3104,7 +3108,9 @@ class ExecutionFirewall:
             try:
                 import ctypes
                 from ctypes import wintypes
-                user32 = ctypes.windll.user32
+                from caelus.win32_types import configure_user32
+
+                user32 = configure_user32(ctypes.WinDLL("user32", use_last_error=True))
                 WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
                 found_title: Optional[str] = None
 

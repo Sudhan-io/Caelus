@@ -11,6 +11,7 @@ import ctypes
 from ctypes import wintypes
 
 from caelus.protocols import CaelusError
+from caelus.win32_types import configure_kernel32
 
 logger = logging.getLogger(__name__)
 
@@ -36,7 +37,7 @@ FILE_FLAG_BACKUP_SEMANTICS = 0x02000000
 FILE_DISPOSITION_INFO_CLASS = 4
 ERROR_ALREADY_EXISTS = 183
 INVALID_FILE_ATTRIBUTES = 0xFFFFFFFF
-INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+INVALID_HANDLE_VALUE = wintypes.HANDLE(-1).value
 FILE_NAME_NORMALIZED = 0x0
 VOLUME_NAME_DOS = 0x0
 
@@ -79,65 +80,7 @@ class WIN32_FIND_DATAW(ctypes.Structure):
 
 
 if sys.platform == "win32":
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.GetFullPathNameW.argtypes = [
-        wintypes.LPCWSTR,
-        wintypes.DWORD,
-        wintypes.LPWSTR,
-        ctypes.POINTER(wintypes.LPWSTR),
-    ]
-    kernel32.GetFullPathNameW.restype = wintypes.DWORD
-
-    kernel32.GetFileAttributesW.argtypes = [wintypes.LPCWSTR]
-    kernel32.GetFileAttributesW.restype = wintypes.DWORD
-
-    kernel32.FindFirstFileW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(WIN32_FIND_DATAW)]
-    kernel32.FindFirstFileW.restype = wintypes.HANDLE
-
-    kernel32.FindClose.argtypes = [wintypes.HANDLE]
-    kernel32.FindClose.restype = wintypes.BOOL
-
-    kernel32.CreateFileW.argtypes = [
-        wintypes.LPCWSTR,
-        wintypes.DWORD,
-        wintypes.DWORD,
-        wintypes.LPVOID,
-        wintypes.DWORD,
-        wintypes.DWORD,
-        wintypes.HANDLE,
-    ]
-    kernel32.CreateFileW.restype = wintypes.HANDLE
-
-    kernel32.GetFinalPathNameByHandleW.argtypes = [
-        wintypes.HANDLE,
-        wintypes.LPWSTR,
-        wintypes.DWORD,
-        wintypes.DWORD,
-    ]
-    kernel32.GetFinalPathNameByHandleW.restype = wintypes.DWORD
-
-    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-    kernel32.CloseHandle.restype = wintypes.BOOL
-
-    kernel32.DeleteFileW.argtypes = [wintypes.LPCWSTR]
-    kernel32.DeleteFileW.restype = wintypes.BOOL
-
-    kernel32.SetFileInformationByHandle.argtypes = [
-        wintypes.HANDLE,
-        ctypes.c_int,
-        ctypes.c_void_p,
-        wintypes.DWORD,
-    ]
-    kernel32.SetFileInformationByHandle.restype = wintypes.BOOL
-
-    kernel32.GetFileInformationByHandle.argtypes = [
-        wintypes.HANDLE,
-        ctypes.POINTER(BY_HANDLE_FILE_INFORMATION),
-    ]
-    kernel32.GetFileInformationByHandle.restype = wintypes.BOOL
-
-    kernel32.SetEndOfFile.argtypes = [wintypes.HANDLE]
-    kernel32.SetEndOfFile.restype = wintypes.BOOL
+    kernel32 = configure_kernel32(ctypes.WinDLL("kernel32", use_last_error=True))
 else:
     kernel32 = None
 
