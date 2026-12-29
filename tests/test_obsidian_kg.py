@@ -1,5 +1,6 @@
 """Comprehensive tests for Obsidian Vault integration and SQLite Knowledge Graph."""
 
+import os
 from pathlib import Path
 
 import pytest
@@ -310,3 +311,73 @@ def test_clean_markdown_excerpt_preserves_body_between_hr_rules():
 
     prose_with_rules = "---\nImportant body prose\n---\nMore text.\n"
     assert "Important body prose" in clean_markdown_excerpt(prose_with_rules)
+
+
+@pytest.mark.asyncio
+async def test_list_markdown_files_os_walk_onerror_preserves_indexed_notes(tmp_path: Path, monkeypatch):
+    import hashlib
+
+    vault_dir = tmp_path / "Vault"
+    sub_dir = vault_dir / "projects"
+    sub_dir.mkdir(parents=True)
+    ok_note = vault_dir / "root.md"
+    sub_note = sub_dir / "roadmap.md"
+    ok_note.write_text("# Root\nRoot body.\n", encoding="utf-8")
+    sub_note.write_text("# Roadmap\nProject details.\n", encoding="utf-8")
+
+    store = SQLiteMemoryStore(
+        MemoryConfig(db_path=str(tmp_path / "mem.db"), fts_enabled=True, embedding_enabled=False)
+    )
+    vault = ObsidianVault(vault_dir, ObsidianConfig(enabled=True, vault_path=vault_dir))
+    stat_cache = {}
+    first = await vault.sync_vault_to_store(store, stat_cache=stat_cache)
+    assert first["updated"] == 2
+    assert "projects/roadmap.md" in stat_cache
+
+    roadmap_mem_id = f"obs-{hashlib.sha256(b'projects/roadmap.md').hexdigest()[:16]}"
+    root_mem_id = f"obs-{hashlib.sha256(b'root.md').hexdigest()[:16]}"
+    assert store.get_kg_node_sync("roadmap") is not None
+    assert await store.get(roadmap_mem_id) is not None
+
+    real_walk = os.walk
+
+    def flaky_subdir_walk(top, *args, **kwargs):
+        onerror = kwargs.get("onerror")
+        for root, dirs, files in real_walk(top, *args, **kwargs):
+            if Path(root) == vault_dir and "projects" in dirs:
+                dirs.remove("projects")
+                if onerror is not None:
+                    onerror(PermissionError(13, "Transient directory error", str(sub_dir)))
+            yield root, dirs, files
+
+    monkeypatch.setattr(os, "walk", flaky_subdir_walk)
+
+    # 1. Warm stat_cache preserves both stat_cache entry and SQLite note/KG node
+    second = await vault.sync_vault_to_store(store, stat_cache=stat_cache)
+    assert second["scanned"] == 1
+    assert "projects/roadmap.md" in stat_cache
+    assert store.get_kg_node_sync("roadmap") is not None
+    assert await store.get(roadmap_mem_id) is not None
+
+    # 2. stat_cache=None also preserves SQLite note and KG node
+    third = await vault.sync_vault_to_store(store, stat_cache=None)
+    assert third["scanned"] == 1
+    assert store.get_kg_node_sync("roadmap") is not None
+    assert await store.get(roadmap_mem_id) is not None
+
+    # 3. Root-level os.walk error preserves all indexed notes and KG nodes
+    def flaky_root_walk(top, *args, **kwargs):
+        onerror = kwargs.get("onerror")
+        if onerror is not None:
+            onerror(PermissionError(13, "Root directory unreadable", str(vault_dir)))
+        return iter(())
+
+    monkeypatch.setattr(os, "walk", flaky_root_walk)
+    fourth = await vault.sync_vault_to_store(store, stat_cache=None)
+    assert fourth["scanned"] == 0
+    assert store.get_kg_node_sync("roadmap") is not None
+    assert store.get_kg_node_sync("root") is not None
+    assert await store.get(roadmap_mem_id) is not None
+    assert await store.get(root_mem_id) is not None
+
+    store.close()
