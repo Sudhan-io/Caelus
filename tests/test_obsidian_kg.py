@@ -287,3 +287,26 @@ def test_clean_markdown_excerpt_keeps_other_headings_and_code():
     excerpt = clean_markdown_excerpt(body, title="My Note")
     assert excerpt.startswith("Other Heading")
     assert "# not a heading" in excerpt
+
+
+def test_clean_markdown_excerpt_preserves_body_between_hr_rules():
+    raw_note = (
+        "---\n"
+        "title: HR Note\n"
+        "---\n\n"
+        "---\n"
+        "Section inside horizontal rules\n"
+        "key: value inside body after rule\n"
+        "---\n"
+        "Trailing paragraph.\n"
+    )
+    parsed = parse_markdown_note(raw_note, fallback_title="HR Note")
+    assert "Section inside horizontal rules" in parsed.body
+
+    excerpt_from_parsed = clean_markdown_excerpt(parsed.body, title=parsed.title, strip_frontmatter=False)
+    assert "Section inside horizontal rules" in excerpt_from_parsed
+    assert "key: value inside body after rule" in excerpt_from_parsed
+    assert "Trailing paragraph." in excerpt_from_parsed
+
+    prose_with_rules = "---\nImportant body prose\n---\nMore text.\n"
+    assert "Important body prose" in clean_markdown_excerpt(prose_with_rules)

@@ -101,6 +101,9 @@ def _parse_frontmatter(raw_text: str) -> Tuple[Dict[str, Any], str]:
         else:
             fm[k] = v.strip("'\"")
 
+    if not fm and any(ln.strip() and not ln.strip().startswith("#") for ln in lines[1:end_idx]):
+        return {}, raw_text
+
     body = "\n".join(lines[end_idx + 1 :]).lstrip("\r\n")
     return fm, body
 
@@ -169,16 +172,17 @@ _EMPHASIS_RES = (
 )
 
 
-def clean_markdown_excerpt(body: str, title: str = "") -> str:
+def clean_markdown_excerpt(body: str, title: str = "", *, strip_frontmatter: bool = True) -> str:
     """Return a readable plain-text excerpt of a note body for memory previews.
 
-    Drops any leading YAML frontmatter, a first heading that merely repeats
-    ``title``, heading/list/blockquote markers, emphasis and code fences, and
-    renders ``[[wikilinks]]`` / ``[links](url)`` as their display text, so
-    Saved Memories cards never show raw ``#``, ``**`` or ``[[...]]`` syntax.
-    Code block contents are kept verbatim.
+    Drops any leading YAML frontmatter when ``strip_frontmatter`` is True, a
+    first heading that merely repeats ``title``, heading/list/blockquote
+    markers, emphasis and code fences, and renders ``[[wikilinks]]`` /
+    ``[links](url)`` as their display text, so Saved Memories cards never show
+    raw ``#``, ``**`` or ``[[...]]`` syntax. Code block contents are kept
+    verbatim.
     """
-    _, text = _parse_frontmatter(body or "")
+    text = _parse_frontmatter(body or "")[1] if strip_frontmatter else (body or "")
     out: List[str] = []
     in_fence = False
     seen_content = False
@@ -510,7 +514,7 @@ class ObsidianVault:
                 continue
 
             parsed = parse_markdown_note(raw_text, fallback_title=fpath.stem)
-            summary_body = clean_markdown_excerpt(parsed.body, title=parsed.title)
+            summary_body = clean_markdown_excerpt(parsed.body, title=parsed.title, strip_frontmatter=False)
             if len(summary_body) > 4000:
                 summary_body = summary_body[:3997] + "..."
 
