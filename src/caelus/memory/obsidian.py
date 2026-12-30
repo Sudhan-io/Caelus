@@ -248,14 +248,37 @@ class ObsidianVault:
             return True
         return False
 
-    def list_markdown_files(self, failed_rels: Optional[Set[str]] = None) -> List[Path]:
+    def list_markdown_files(
+        self,
+        failed_rels: Optional[Set[str]] = None,
+        failed_dirs: Optional[Set[str]] = None,
+    ) -> List[Path]:
         """List all safe, non-excluded Markdown files inside the vault."""
         if not self.is_available():
             return []
 
+        def _on_walk_error(exc: OSError) -> None:
+            raw_err = getattr(exc, "filename", None)
+            rel_dir = ""
+            if raw_err:
+                try:
+                    rel_obj = Path(raw_err).resolve().relative_to(self.vault_path)
+                    rel_dir = "" if str(rel_obj) == "." else rel_obj.as_posix()
+                except Exception:
+                    try:
+                        rel_obj = Path(raw_err).relative_to(self.vault_path)
+                        rel_dir = "" if str(rel_obj) == "." else rel_obj.as_posix()
+                    except Exception:
+                        rel_dir = ""
+            logger.debug("Failed walking Obsidian directory %s: %s", rel_dir or ".", exc)
+            if failed_dirs is not None:
+                failed_dirs.add(rel_dir)
+            if failed_rels is not None and rel_dir.lower().endswith(".md"):
+                failed_rels.add(rel_dir)
+
         results: List[Path] = []
         max_bytes = max(1024, int(self.config.max_note_bytes))
-        for root, dirs, files in os.walk(self.vault_path, followlinks=False):
+        for root, dirs, files in os.walk(self.vault_path, followlinks=False, onerror=_on_walk_error):
             root_path = Path(root)
             kept_dirs = []
             for d in dirs:
@@ -372,10 +395,12 @@ class ObsidianVault:
         Set[str],
         Set[str],
         Set[str],
+        Set[str],
     ]:
         """Stat/read eligible vault files and look up KG rows off the asyncio event loop."""
         is_full_scan = not only_paths
         failed_rels: Set[str] = set()
+        failed_dirs: Set[str] = set()
         if only_paths:
             max_bytes = max(1024, int(self.config.max_note_bytes))
             seen: Set[Path] = set()
@@ -387,7 +412,14 @@ class ObsidianVault:
                     files.append(validated)
             files.sort()
         else:
-            files = self.list_markdown_files(failed_rels=failed_rels)
+            files = self.list_markdown_files(failed_rels=failed_rels, failed_dirs=failed_dirs)
+            if failed_dirs and stat_cache is not None:
+                for cached_rel in stat_cache.keys():
+                    if any(
+                        d == "" or cached_rel == d or cached_rel.startswith(d + "/")
+                        for d in failed_dirs
+                    ):
+                        failed_rels.add(cached_rel)
 
         file_entries: List[Tuple[Path, str]] = [
             (fpath, fpath.relative_to(self.vault_path).as_posix()) for fpath in files
@@ -447,7 +479,7 @@ class ObsidianVault:
         if is_full_scan:
             for rel_posix in failed_rels:
                 self._preserve_failed_rel(rel_posix, stem_counts, store, failed_node_ids, failed_mem_ids)
-        return snapshot, failed_rels, failed_node_ids, failed_mem_ids
+        return snapshot, failed_rels, failed_node_ids, failed_mem_ids, failed_dirs
 
     async def sync_vault_to_store(
         self,
@@ -461,7 +493,7 @@ class ObsidianVault:
 
         is_full_scan = not only_paths
         cache_snapshot = dict(stat_cache) if stat_cache is not None else None
-        snapshot, failed_rels, failed_node_ids, failed_mem_ids = await asyncio.to_thread(
+        snapshot, failed_rels, failed_node_ids, failed_mem_ids, failed_dirs = await asyncio.to_thread(
             self._read_vault_snapshot, cache_snapshot, only_paths, store
         )
         updated = 0
@@ -589,7 +621,7 @@ class ObsidianVault:
                 if rel_key not in keep_rels:
                     stat_cache.pop(rel_key, None)
 
-        if is_full_scan and hasattr(store, "prune_stale_obsidian_notes"):
+        if is_full_scan and not failed_dirs and hasattr(store, "prune_stale_obsidian_notes"):
             try:
                 await store.prune_stale_obsidian_notes(active_mem_ids, active_node_ids)
             except Exception as prune_err:
