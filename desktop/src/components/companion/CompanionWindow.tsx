@@ -24,6 +24,7 @@ import {
 import { SaturaParticleCanvas } from "../characters/satura/SaturaParticleCanvas";
 import { MarkdownText } from "../common/MarkdownText";
 import { parseCompanionPrompt } from "../../utils/markdownTable";
+import { getCharacterAccent } from "../ui/Icons";
 import { CompanionVisualState } from "./CompanionOrb";
 
 export interface CompanionMessage {
@@ -1049,7 +1050,11 @@ export const CompanionWindow: React.FC = () => {
   // Minimal Mode: Standalone Frameless 3D Saturnian Orb with Unified Prompt & Response Box
   if (mode === "minimal") {
     return (
-      <div className="companion-window-root minimal-mode" style={{ opacity: companionOpacity / 100 }}>
+      <div
+        className="companion-window-root minimal-mode"
+        data-accent={getCharacterAccent(characterFamily)}
+        style={{ opacity: companionOpacity / 100 }}
+      >
         <div className="minimal-floating-container">
           {/* Standalone Frameless Orb (No border, No card background, Pure 3D Sphere) */}
           <div
@@ -1256,7 +1261,11 @@ export const CompanionWindow: React.FC = () => {
 
   // Expanded Cockpit Mode: Full 380x520 px Cybernetic HUD Terminal (Images 2, 4, 5, 6, 7 style)
   return (
-    <div className="companion-window-root expanded-cockpit" style={{ opacity: companionOpacity / 100 }}>
+    <div
+      className="companion-window-root expanded-cockpit"
+      data-accent={getCharacterAccent(characterFamily)}
+      style={{ opacity: companionOpacity / 100 }}
+    >
       {/* Tactical Header */}
       <header
         className="cockpit-header"

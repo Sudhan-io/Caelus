@@ -91,7 +91,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
           <div className="noir-hero-copy">
             <div className="noir-status-pill">
               <span className={`noir-dot ${daemonConnected ? "online" : "offline"}`} />
-              <span className="font-mono">
+              <span style={{ fontFamily: "var(--font-ui)", fontSize: "var(--text-xs)", fontWeight: 500 }}>
                 {daemonConnected
                   ? "Ready · Private on your PC"
                   : `Offline · ${gatewayPolicy.replace("_", " ")}`}
@@ -120,7 +120,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
 
             {/* Quiet Companion Switcher */}
             <div className="noir-companion-strip" aria-label="Select companion">
-              <span className="noir-micro-label font-mono">COMPANION</span>
+              <span className="noir-micro-label">Companion</span>
               <div className="noir-chip-row">
                 {COMPANION_PROFILES.map((c) => {
                   const active = featuredCompanion === c.id;
@@ -168,7 +168,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
             style={{ cursor: onNavigate ? "pointer" : "default" }}
             onClick={() => onNavigate && onNavigate("models")}
           >
-            <span className="noir-card-index font-mono">01 · AI ENGINE</span>
+            <span className="noir-card-index">01 · AI Engine</span>
             <h2 className="noir-card-title">
               {daemonConnected ? "Private Local" : "Standby"}
             </h2>
@@ -182,7 +182,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
             style={{ cursor: "pointer" }}
             onClick={() => (onNavigate ? onNavigate("observatory") : onNavigateToObservatory())}
           >
-            <span className="noir-card-index font-mono">02 · PROTECTION</span>
+            <span className="noir-card-index">02 · Protection</span>
             <h2 className="noir-card-title">Ask Before Acting</h2>
             <p className="noir-card-desc">
               File edits and commands always ask your permission first.
@@ -194,7 +194,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
             style={{ cursor: onNavigate ? "pointer" : "default" }}
             onClick={() => onNavigate && onNavigate("memory")}
           >
-            <span className="noir-card-index font-mono">03 · KNOWLEDGE &amp; VOICE</span>
+            <span className="noir-card-index">03 · Knowledge &amp; Voice</span>
             <h2 className="noir-card-title">Memory &amp; Ctrl+Space</h2>
             <p className="noir-card-desc">
               Explore saved memories and Knowledge Graph, or hold Ctrl+Shift+Space to speak with {activeProfile.name}.

@@ -154,7 +154,7 @@ export const ResearchPage: React.FC<ResearchPageProps> = ({ daemonConnected, ses
         </div>
 
         <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center" }}>
-          <span style={{ fontSize: "11.5px", color: "var(--text-dim)", marginRight: "4px" }}>Quick ideas:</span>
+          <span style={{ fontSize: "var(--text-xs)", color: "var(--text-dim)", marginRight: "4px" }}>Quick ideas:</span>
           {STARTER_TOPICS.map((prompt) => (
             <button
               key={prompt}
@@ -170,16 +170,16 @@ export const ResearchPage: React.FC<ResearchPageProps> = ({ daemonConnected, ses
       </div>
 
       {errorMsg && (
-        <div className="card-cockpit" style={{ marginBottom: "14px", padding: "10px 14px", borderColor: "rgba(244, 63, 94, 0.4)", fontSize: "13px" }}>
+        <div className="card-cockpit" style={{ marginBottom: "14px", padding: "10px 14px", borderColor: "rgba(244, 63, 94, 0.4)", fontSize: "var(--text-sm)" }}>
           {errorMsg}
         </div>
       )}
 
       <div style={{ display: "grid", gridTemplateColumns: "1.35fr 1fr", gap: "16px" }}>
         <div className="card-cockpit" style={{ padding: "16px" }}>
-          <div className="card-badge" style={{ marginBottom: "10px" }}>RESEARCH BRIEF</div>
+          <div className="card-badge" style={{ marginBottom: "10px" }}>Research brief</div>
           {scholarOutput ? (
-            <div style={{ fontSize: "13.5px", lineHeight: 1.6, color: "var(--text-primary)" }}>
+            <div style={{ fontFamily: "var(--font-display)", fontSize: "var(--text-reply)", lineHeight: "var(--leading-reply)", color: "var(--text-primary)" }}>
               <MarkdownText content={scholarOutput} />
             </div>
           ) : (
@@ -192,10 +192,10 @@ export const ResearchPage: React.FC<ResearchPageProps> = ({ daemonConnected, ses
 
           {graphResults.length > 0 && (
             <div style={{ marginTop: "16px", paddingTop: "12px", borderTop: "1px solid var(--border-subtle)" }}>
-              <div className="card-badge" style={{ marginBottom: "8px" }}>SUPPORTING SOURCES ({graphResults.length})</div>
+              <div className="card-badge" style={{ marginBottom: "8px" }}>Supporting sources ({graphResults.length})</div>
               <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
                 {graphResults.map((ev, idx) => (
-                  <div key={idx} className="caelus-list-row" style={{ fontSize: "12.5px", padding: "8px 10px" }}>
+                  <div key={idx} className="caelus-list-row" style={{ fontSize: "var(--text-sm)", padding: "8px 10px" }}>
                     {ev}
                   </div>
                 ))}
@@ -205,7 +205,7 @@ export const ResearchPage: React.FC<ResearchPageProps> = ({ daemonConnected, ses
         </div>
 
         <div className="card-cockpit" style={{ padding: "16px" }}>
-          <div className="card-badge" style={{ marginBottom: "12px" }}>VAULT HEALTH CHECK</div>
+          <div className="card-badge" style={{ marginBottom: "12px" }}>Vault health check</div>
           {auditReport ? (
             <>
               <div className="caelus-kpi-grid" style={{ gridTemplateColumns: "repeat(2, minmax(110px, 1fr))", marginBottom: "12px" }}>

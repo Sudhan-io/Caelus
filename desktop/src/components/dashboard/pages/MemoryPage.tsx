@@ -396,9 +396,9 @@ export const MemoryPage: React.FC<MemoryPageProps> = ({ daemonConnected }) => {
               memories.map((m) => (
                 <div key={m.id} className="caelus-list-row">
                   <div style={{ flex: 1 }}>
-                    <div style={{ fontSize: "13.5px", lineHeight: 1.45, color: "var(--text-primary)" }}><MarkdownText content={m.content} compact /></div>
-                    <div style={{ display: "flex", gap: "10px", marginTop: "6px", fontSize: "11.5px", color: "var(--text-muted)" }}>
-                      <span className="card-badge" style={{ margin: 0 }}>{(m.memory_type || m.category || "fact").toUpperCase()}</span>
+                    <div style={{ fontSize: "var(--text-sm)", lineHeight: 1.5, color: "var(--text-primary)" }}><MarkdownText content={m.content} compact /></div>
+                    <div style={{ display: "flex", gap: "10px", marginTop: "6px", fontSize: "var(--text-xs)", color: "var(--text-muted)" }}>
+                      <span className="card-badge" style={{ margin: 0 }}>{m.memory_type || m.category || "fact"}</span>
                       <span>Confidence: {Math.round((m.confidence ?? 0.9) * 100)}%</span>
                       <span>Importance: {Math.round((m.salience ?? 0.5) * 100)}%</span>
                     </div>
@@ -440,10 +440,10 @@ export const MemoryPage: React.FC<MemoryPageProps> = ({ daemonConnected }) => {
 
           {kgEvidence.length > 0 && (
             <div style={{ marginBottom: "16px" }}>
-              <div className="card-badge" style={{ marginBottom: "8px" }}>GROUNDED EVIDENCE</div>
+              <div className="card-badge" style={{ marginBottom: "8px" }}>Grounded evidence</div>
               <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
                 {kgEvidence.map((ev, idx) => (
-                  <div key={idx} className="caelus-list-row" style={{ fontSize: "13px" }}>
+                  <div key={idx} className="caelus-list-row" style={{ fontSize: "var(--text-sm)" }}>
                     {ev}
                   </div>
                 ))}
@@ -452,7 +452,7 @@ export const MemoryPage: React.FC<MemoryPageProps> = ({ daemonConnected }) => {
           )}
 
           <div style={{ marginBottom: "14px" }}>
-            <div className="card-badge" style={{ marginBottom: "8px" }}>CONCEPTS ({kgNodes.length})</div>
+            <div className="card-badge" style={{ marginBottom: "8px" }}>Concepts ({kgNodes.length})</div>
             <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
               {kgNodes.slice(0, 30).map((n) => (
                 <button
@@ -468,7 +468,7 @@ export const MemoryPage: React.FC<MemoryPageProps> = ({ daemonConnected }) => {
                 </button>
               ))}
               {kgNodes.length === 0 && (
-                <span style={{ fontSize: "13px", color: "var(--text-muted)" }}>
+                <span style={{ fontSize: "var(--text-sm)", color: "var(--text-muted)" }}>
                   Connect your Obsidian Vault or run consolidation to populate concepts.
                 </span>
               )}
@@ -476,10 +476,10 @@ export const MemoryPage: React.FC<MemoryPageProps> = ({ daemonConnected }) => {
           </div>
 
           <div>
-            <div className="card-badge" style={{ marginBottom: "8px" }}>RELATIONSHIPS ({kgEdges.length})</div>
+            <div className="card-badge" style={{ marginBottom: "8px" }}>Relationships ({kgEdges.length})</div>
             <div style={{ display: "flex", flexDirection: "column", gap: "6px", maxHeight: "260px", overflowY: "auto" }}>
               {kgEdges.slice(0, 30).map((e, i) => (
-                <div key={i} className="caelus-list-row" style={{ fontSize: "12.5px", padding: "8px 12px" }}>
+                <div key={i} className="caelus-list-row" style={{ fontSize: "var(--text-sm)", padding: "8px 12px" }}>
                   <span>
                     <strong>{e.source || e.source_id}</strong>
                     <span style={{ margin: "0 8px", color: "var(--accent-cyan)" }}>— {e.relation || "relates to"} →</span>
@@ -517,9 +517,9 @@ export const MemoryPage: React.FC<MemoryPageProps> = ({ daemonConnected }) => {
               skills.map((sk) => (
                 <div key={sk.id} className="caelus-list-row">
                   <div style={{ flex: 1 }}>
-                    <div style={{ fontSize: "14px", fontWeight: 600, marginBottom: "4px" }}>
+                    <div style={{ fontSize: "var(--text-sm)", fontWeight: 600, marginBottom: "4px" }}>
                       {sk.trigger_pattern}{" "}
-                      <span style={{ fontSize: "11px", color: "var(--text-muted)", fontWeight: 400 }}>
+                      <span style={{ fontSize: "var(--text-xs)", color: "var(--text-muted)", fontWeight: 400 }}>
                         v{sk.version ?? 1}
                       </span>
                     </div>
@@ -529,13 +529,13 @@ export const MemoryPage: React.FC<MemoryPageProps> = ({ daemonConnected }) => {
                           {idx + 1}. {st.tool_name || st.title || "step"}
                         </span>
                       ))}
-                      <span style={{ fontSize: "11.5px", color: "var(--text-muted)", marginLeft: "4px" }}>
+                      <span style={{ fontSize: "var(--text-xs)", color: "var(--text-muted)", marginLeft: "4px" }}>
                         · Run {sk.success_count} time{sk.success_count === 1 ? "" : "s"}
                         {(sk.failure_count ?? 0) > 0 ? ` · ${sk.failure_count} failed` : ""}
                       </span>
                     </div>
                     {sk.last_error && (
-                      <div style={{ fontSize: "11.5px", color: "#fda4af", marginTop: "4px" }}>
+                      <div style={{ fontSize: "var(--text-xs)", color: "#fda4af", marginTop: "4px" }}>
                         Last error: {sk.last_error}
                       </div>
                     )}
@@ -593,11 +593,11 @@ export const MemoryPage: React.FC<MemoryPageProps> = ({ daemonConnected }) => {
               value={userMd}
               onChange={(e) => setUserMd(e.target.value)}
               placeholder="Write concise user preferences (e.g., preferred editor, timezone, style)..."
-              style={{ width: "100%", fontFamily: "monospace", fontSize: "12.5px" }}
+              style={{ width: "100%", fontFamily: "var(--font-ui)", fontSize: "var(--text-sm)" }}
             />
           </div>
           <div>
-            <div className="flex-between" style={{ fontSize: "12px", marginBottom: "4px", color: "var(--text-muted)" }}>
+            <div className="flex-between" style={{ fontSize: "var(--text-xs)", marginBottom: "4px", color: "var(--text-muted)" }}>
               <span>MEMORY.md (Durable Working Notes)</span>
               <span>{memoryMd.length} / 3000</span>
             </div>
@@ -608,7 +608,7 @@ export const MemoryPage: React.FC<MemoryPageProps> = ({ daemonConnected }) => {
               value={memoryMd}
               onChange={(e) => setMemoryMd(e.target.value)}
               placeholder="Write durable high-signal facts CAELUS should always remember..."
-              style={{ width: "100%", fontFamily: "monospace", fontSize: "12.5px" }}
+              style={{ width: "100%", fontFamily: "var(--font-ui)", fontSize: "var(--text-sm)" }}
             />
           </div>
         </div>

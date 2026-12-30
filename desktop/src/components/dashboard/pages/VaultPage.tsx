@@ -436,7 +436,7 @@ export const VaultPage: React.FC<VaultPageProps> = ({ onAskAboutNote }) => {
 
       // Draw nodes & crisp labels
       ctx.textAlign = "center";
-      ctx.font = `${11 * dpr}px "Plus Jakarta Sans", sans-serif`;
+      ctx.font = `${12 * dpr}px "Roboto", sans-serif`;
       for (const n of nodes) {
         const sx = cx + n.x * z;
         const sy = cy + n.y * z;
@@ -616,8 +616,8 @@ export const VaultPage: React.FC<VaultPageProps> = ({ onAskAboutNote }) => {
               <select
                 value={syncMode}
                 onChange={(e) => void handleChangeSyncMode(e.target.value as "auto_watch" | "manual_only" | "paused")}
-                className="hotkey-display font-mono"
-                style={{ fontSize: "11px" }}
+                className="caelus-select"
+                style={{ fontSize: "var(--text-sm)", padding: "5px 10px" }}
                 title="Obsidian live sync mode (Phase 3 watchdog)"
               >
                 <option value="auto_watch">Sync: Auto Watch {watcherActive ? "●" : ""}</option>
@@ -649,7 +649,7 @@ export const VaultPage: React.FC<VaultPageProps> = ({ onAskAboutNote }) => {
 
       {!vaultPath ? (
         <div className="noir-card" style={{ maxWidth: "560px", padding: "28px" }}>
-          <span className="noir-card-index font-mono">OBSIDIAN INTEGRATION</span>
+          <span className="noir-card-index">Obsidian integration</span>
           <h3 className="noir-card-title" style={{ marginTop: "6px" }}>Connect your Vault</h3>
           <p className="noir-card-desc" style={{ marginBottom: "16px" }}>
             Point CAELUS to your local Obsidian folder to browse notes, search tags, and visualize
@@ -710,15 +710,15 @@ export const VaultPage: React.FC<VaultPageProps> = ({ onAskAboutNote }) => {
               <select
                 value={selectedFolder}
                 onChange={(e) => setSelectedFolder(e.target.value)}
-                className="hotkey-display font-mono"
-                style={{ fontSize: "11px" }}
+                className="caelus-select"
+                style={{ fontSize: "var(--text-sm)", padding: "5px 10px" }}
                 title="Filter by vault folder"
               >
                 {folders.map((f) => (
                   <option key={f} value={f}>{f}</option>
                 ))}
               </select>
-              <span className="font-mono" style={{ fontSize: "11px", color: "var(--text-muted)" }}>
+              <span style={{ fontSize: "var(--text-xs)", color: "var(--text-muted)" }}>
                 {notes.length} notes · {graphEdges.length} links
               </span>
             </div>
@@ -780,7 +780,7 @@ export const VaultPage: React.FC<VaultPageProps> = ({ onAskAboutNote }) => {
                     setHoveredNodeId(null);
                   }}
                 />
-                <div style={{ position: "absolute", bottom: "10px", left: "12px", fontSize: "11px", color: "var(--text-muted)", pointerEvents: "none" }}>
+                <div style={{ position: "absolute", bottom: "10px", left: "12px", fontSize: "var(--text-xs)", color: "var(--text-muted)", pointerEvents: "none" }}>
                   Click a node to read · Drag to pan · Scroll to zoom
                 </div>
               </div>
@@ -802,10 +802,10 @@ export const VaultPage: React.FC<VaultPageProps> = ({ onAskAboutNote }) => {
                   <>
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "10px" }}>
                       <div>
-                        <div className="font-mono" style={{ fontSize: "10.5px", color: "var(--text-muted)" }}>
+                        <div className="font-mono" style={{ fontSize: "var(--text-xs)", color: "var(--text-muted)" }}>
                           {selectedNote.folder} · {selectedNote.rel_path}
                         </div>
-                        <h3 style={{ margin: "4px 0 0", fontFamily: "var(--font-serif)", fontSize: "24px", fontWeight: 400 }}>
+                        <h3 style={{ margin: "4px 0 0", fontFamily: "var(--font-display)", fontSize: "var(--text-heading)", fontWeight: 600 }}>
                           {selectedNote.title}
                         </h3>
                       </div>
@@ -813,7 +813,7 @@ export const VaultPage: React.FC<VaultPageProps> = ({ onAskAboutNote }) => {
                         <button
                           type="button"
                           className="noir-btn-primary"
-                          style={{ padding: "6px 12px", fontSize: "11.5px", flexShrink: 0 }}
+                          style={{ padding: "6px 12px", fontSize: "var(--text-xs)", flexShrink: 0 }}
                           onClick={() =>
                             onAskAboutNote(
                               `Read and summarize my Obsidian note "${selectedNote.rel_path}" in vault "${vaultPath}".`
@@ -828,7 +828,7 @@ export const VaultPage: React.FC<VaultPageProps> = ({ onAskAboutNote }) => {
                     {selectedNote.tags.length > 0 && (
                       <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
                         {selectedNote.tags.map((t) => (
-                          <span key={t} className="noir-chip" style={{ fontSize: "11px", padding: "3px 9px" }}>
+                          <span key={t} className="noir-chip" style={{ fontSize: "var(--text-xs)", padding: "3px 9px" }}>
                             #{t}
                           </span>
                         ))}
@@ -842,7 +842,7 @@ export const VaultPage: React.FC<VaultPageProps> = ({ onAskAboutNote }) => {
                         borderRadius: "10px",
                         background: "var(--bg-canvas)",
                         border: "1px solid var(--border-subtle)",
-                        fontSize: "13px",
+                        fontSize: "var(--text-sm)",
                         lineHeight: 1.6,
                         color: "var(--text-secondary)",
                         overflowY: "auto",
@@ -859,8 +859,8 @@ export const VaultPage: React.FC<VaultPageProps> = ({ onAskAboutNote }) => {
                     </div>
 
                     <div>
-                      <div className="noir-micro-label font-mono" style={{ marginBottom: "6px" }}>
-                        BACKLINKS ({selectedBacklinks.length}) · OUTGOING ({selectedNote.links.length})
+                      <div className="noir-micro-label" style={{ marginBottom: "6px" }}>
+                        Backlinks ({selectedBacklinks.length}) · Outgoing ({selectedNote.links.length})
                       </div>
                       <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
                         {selectedBacklinks.map((b) => (
@@ -903,7 +903,7 @@ export const VaultPage: React.FC<VaultPageProps> = ({ onAskAboutNote }) => {
                   value={kgSeedQuery}
                   onChange={(e) => setKgSeedQuery(e.target.value)}
                   placeholder={selectedNote ? `Node/entity ID (default: ${selectedNote.id})` : "Entity or note ID..."}
-                  className="onboarding-input font-mono"
+                  className="onboarding-input"
                   style={{ flex: "1 1 240px" }}
                 />
                 <button
@@ -918,20 +918,20 @@ export const VaultPage: React.FC<VaultPageProps> = ({ onAskAboutNote }) => {
               {kgSubgraph ? (
                 <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px" }}>
                   <div>
-                    <div className="card-badge" style={{ marginBottom: "6px" }}>NODES ({kgSubgraph.nodes.length})</div>
+                    <div className="card-badge" style={{ marginBottom: "6px" }}>Nodes ({kgSubgraph.nodes.length})</div>
                     <div style={{ maxHeight: "340px", overflowY: "auto", display: "flex", flexDirection: "column", gap: "6px" }}>
                       {kgSubgraph.nodes.map((n, idx) => (
-                        <div key={idx} className="artifact-item font-mono" style={{ fontSize: "11px" }}>
+                        <div key={idx} className="caelus-list-row" style={{ fontSize: "var(--text-xs)", padding: "8px 10px" }}>
                           {String(n.title || n.id || "")} ({String(n.node_type || "node")})
                         </div>
                       ))}
                     </div>
                   </div>
                   <div>
-                    <div className="card-badge" style={{ marginBottom: "6px" }}>TEMPORAL EDGES ({kgSubgraph.edges.length})</div>
+                    <div className="card-badge" style={{ marginBottom: "6px" }}>Temporal edges ({kgSubgraph.edges.length})</div>
                     <div style={{ maxHeight: "340px", overflowY: "auto", display: "flex", flexDirection: "column", gap: "6px" }}>
                       {kgSubgraph.edges.map((ed, idx) => (
-                        <div key={idx} className="artifact-item font-mono" style={{ fontSize: "11px" }}>
+                        <div key={idx} className="caelus-list-row" style={{ fontSize: "var(--text-xs)", padding: "8px 10px" }}>
                           {String(ed.source || ed.source_id || "")} --[{String(ed.relation || "rel")}]--&gt; {String(ed.target || ed.target_id || "")}
                         </div>
                       ))}
@@ -945,18 +945,18 @@ export const VaultPage: React.FC<VaultPageProps> = ({ onAskAboutNote }) => {
           ) : viewTab === "audit" ? (
             <div className="card-cockpit" style={{ padding: "16px", display: "flex", flexDirection: "column", gap: "12px" }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                <span className="card-badge">VAULT HEALTH AUDITOR</span>
+                <span className="card-badge">Vault health auditor</span>
                 <button type="button" className="provider-action-btn" disabled={auditLoading} onClick={() => void handleRunVaultAudit()}>
                   {auditLoading ? "Auditing..." : "Run Vault Audit"}
                 </button>
               </div>
               {auditReport ? (
                 <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: "12px" }}>
-                  <div className="artifact-item font-mono">Total Notes: {auditReport.total_notes ?? 0}</div>
-                  <div className="artifact-item font-mono">Broken Links: {(auditReport.broken_links || []).length}</div>
-                  <div className="artifact-item font-mono">Orphan Notes: {(auditReport.orphan_notes || []).length}</div>
-                  <div className="artifact-item font-mono">Duplicate Titles: {Object.keys(auditReport.duplicate_titles || {}).length}</div>
-                  <div className="artifact-item font-mono">Stale Notes: {(auditReport.stale_notes || []).length}</div>
+                  <div className="caelus-list-row" style={{ fontSize: "var(--text-xs)" }}>Total Notes: {auditReport.total_notes ?? 0}</div>
+                  <div className="caelus-list-row" style={{ fontSize: "var(--text-xs)" }}>Broken Links: {(auditReport.broken_links || []).length}</div>
+                  <div className="caelus-list-row" style={{ fontSize: "var(--text-xs)" }}>Orphan Notes: {(auditReport.orphan_notes || []).length}</div>
+                  <div className="caelus-list-row" style={{ fontSize: "var(--text-xs)" }}>Duplicate Titles: {Object.keys(auditReport.duplicate_titles || {}).length}</div>
+                  <div className="caelus-list-row" style={{ fontSize: "var(--text-xs)" }}>Stale Notes: {(auditReport.stale_notes || []).length}</div>
                 </div>
               ) : (
                 <p className="noir-card-desc">Click &quot;Run Vault Audit&quot; to detect broken wikilinks, orphan notes, duplicate titles, and stale notes.</p>
@@ -983,8 +983,8 @@ export const VaultPage: React.FC<VaultPageProps> = ({ onAskAboutNote }) => {
                         cursor: "pointer",
                       }}
                     >
-                      <div style={{ fontSize: "13px", fontWeight: active ? 600 : 500 }}>{n.title}</div>
-                      <div className="font-mono" style={{ fontSize: "10.5px", color: "var(--text-muted)" }}>
+                      <div style={{ fontSize: "var(--text-sm)", fontWeight: active ? 500 : 400 }}>{n.title}</div>
+                      <div style={{ fontSize: "var(--text-xs)", color: "var(--text-muted)" }}>
                         {n.folder} · {n.links.length} links
                       </div>
                     </button>
@@ -998,9 +998,9 @@ export const VaultPage: React.FC<VaultPageProps> = ({ onAskAboutNote }) => {
               <div style={{ background: "var(--bg-card)", border: "1px solid var(--border-subtle)", borderRadius: "14px", padding: "18px", overflowY: "auto" }}>
                 {selectedNote ? (
                   <>
-                    <div className="font-mono" style={{ fontSize: "11px", color: "var(--text-muted)" }}>{selectedNote.rel_path}</div>
-                    <h3 style={{ margin: "4px 0 12px", fontFamily: "var(--font-serif)", fontSize: "26px", fontWeight: 400 }}>{selectedNote.title}</h3>
-                    <div style={{ fontSize: "13.5px", lineHeight: 1.65, color: "var(--text-secondary)" }}>
+                    <div className="font-mono" style={{ fontSize: "var(--text-xs)", color: "var(--text-muted)" }}>{selectedNote.rel_path}</div>
+                    <h3 style={{ margin: "4px 0 12px", fontFamily: "var(--font-display)", fontSize: "var(--text-heading)", fontWeight: 600 }}>{selectedNote.title}</h3>
+                    <div style={{ fontSize: "var(--text-sm)", lineHeight: 1.65, color: "var(--text-secondary)" }}>
                       {noteLoading ? (
                         "Loading note..."
                       ) : stripYamlFrontmatter(noteContent).trim() ? (

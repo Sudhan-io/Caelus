@@ -3,16 +3,64 @@
    ========================================================================== */
 
 @font-face {
-  font-family: "Inter";
-  src: url("/fonts/inter-latin-400.woff2") format("woff2");
+  font-family: "Geist";
+  src: url("/fonts/geist-latin-400.woff2") format("woff2");
   font-weight: 400;
   font-style: normal;
   font-display: swap;
 }
 
 @font-face {
-  font-family: "Inter";
-  src: url("/fonts/inter-latin-600.woff2") format("woff2");
+  font-family: "Geist";
+  src: url("/fonts/geist-latin-400-italic.woff2") format("woff2");
+  font-weight: 400;
+  font-style: italic;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Geist";
+  src: url("/fonts/geist-latin-500.woff2") format("woff2");
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Geist";
+  src: url("/fonts/geist-latin-600.woff2") format("woff2");
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Roboto";
+  src: url("/fonts/roboto-latin-400.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Roboto";
+  src: url("/fonts/roboto-latin-400-italic.woff2") format("woff2");
+  font-weight: 400;
+  font-style: italic;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Roboto";
+  src: url("/fonts/roboto-latin-500.woff2") format("woff2");
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Roboto";
+  src: url("/fonts/roboto-latin-600.woff2") format("woff2");
   font-weight: 600;
   font-style: normal;
   font-display: swap;
@@ -22,54 +70,6 @@
   font-family: "JetBrains Mono";
   src: url("/fonts/jetbrains-mono-latin-400.woff2") format("woff2");
   font-weight: 400;
-  font-style: normal;
-  font-display: swap;
-}
-
-@font-face {
-  font-family: "Cormorant Garamond";
-  src: url("/fonts/cormorant-garamond-latin-600.woff2") format("woff2");
-  font-weight: 600;
-  font-style: normal;
-  font-display: swap;
-}
-
-@font-face {
-  font-family: "Instrument Serif";
-  src: url("/fonts/instrument-serif-latin-400.woff2") format("woff2");
-  font-weight: 400;
-  font-style: normal;
-  font-display: swap;
-}
-
-@font-face {
-  font-family: "Instrument Serif";
-  src: url("/fonts/instrument-serif-latin-400-italic.woff2") format("woff2");
-  font-weight: 400;
-  font-style: italic;
-  font-display: swap;
-}
-
-@font-face {
-  font-family: "Plus Jakarta Sans";
-  src: url("/fonts/plus-jakarta-sans-latin-400.woff2") format("woff2");
-  font-weight: 400;
-  font-style: normal;
-  font-display: swap;
-}
-
-@font-face {
-  font-family: "Plus Jakarta Sans";
-  src: url("/fonts/plus-jakarta-sans-latin-500.woff2") format("woff2");
-  font-weight: 500;
-  font-style: normal;
-  font-display: swap;
-}
-
-@font-face {
-  font-family: "Plus Jakarta Sans";
-  src: url("/fonts/plus-jakarta-sans-latin-600.woff2") format("woff2");
-  font-weight: 600;
   font-style: normal;
   font-display: swap;
 }
@@ -87,7 +87,7 @@
   --border-medium: rgba(255, 255, 255, 0.16);
   --border-active: rgba(255, 255, 255, 0.42);
 
-  --accent-cyan: #FFFFFF;
+  --accent-cyan: #ECECEC;
   --accent-teal: #34D399;
   --accent-blue: #A1A1AA;
   --accent-violet: #E4E4E7;
@@ -100,14 +100,27 @@
   --status-rose: #F43F5E;
   --status-rose-glow: rgba(244, 63, 94, 0.12);
 
-  --text-primary: #FFFFFF;
-  --text-secondary: #A1A1AA;
-  --text-muted: #71717A;
-  --text-dim: #52525B;
+  /* Body text #ECECEC; grey scale >= 4.5:1 against #0E0E10 */
+  --text-primary: #ECECEC;
+  --text-secondary: #B4B4BC;
+  --text-muted: #8E8E98;
+  --text-dim: #84848E;
 
-  --font-serif: "Instrument Serif", "Cormorant Garamond", "Georgia", serif;
-  --font-sans: "Plus Jakarta Sans", "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+  /* Font Families */
+  --font-display: "Geist", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-ui: "Roboto", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-sans: var(--font-ui);
   --font-mono: "JetBrains Mono", "SF Mono", "Cascadia Code", Consolas, monospace;
+
+  /* Font Size Scale (nothing below 12px) */
+  --text-xs: 12px;
+  --text-code: 13px;
+  --text-sm: 14px;
+  --text-base: 14px;
+  --text-reply: 16px;
+  --text-heading: 22px;
+  --text-greeting: 36px;
+  --leading-reply: 1.7;
 
   --radius-sm: 6px;
   --radius-md: 10px;
@@ -132,10 +145,11 @@
   --accent-blue: #70552B;
   --accent-glow: rgba(154, 116, 50, 0.14);
 
+  /* Light theme grey scale >= 4.5:1 against #EFECE5 */
   --text-primary: #18181B;
   --text-secondary: #3F3F46;
   --text-muted: #52525B;
-  --text-dim: #71717A;
+  --text-dim: #585862;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -162,15 +176,101 @@ body {
   padding: 0;
   background-color: var(--bg-deep);
   color: var(--text-primary);
-  font-family: var(--font-sans);
+  font-family: var(--font-ui);
+  font-size: var(--text-base);
+  font-weight: 400;
   overflow: hidden;
   user-select: none;
   -webkit-font-smoothing: antialiased;
+}
+
+button,
+input,
+select,
+textarea {
+  font-family: var(--font-ui);
+}
+
+code,
+pre,
+kbd {
+  font-family: var(--font-mono);
+  font-size: var(--text-code);
 }
 
 body.companion-mode {
   background-color: transparent !important;
 }
 
+.font-mono {
+  font-family: var(--font-mono) !important;
+}
 
-.font-mono { font-family: var(--font-mono) !important; }
+/* Shared space-themed character accent tokens (used by GlassDropdown, Header, History & CompanionWindow) */
+[data-accent="cyan"] {
+  --dd-accent: #22d3ee;
+  --dd-accent-border: rgba(34, 211, 238, 0.58);
+  --dd-accent-glow: rgba(34, 211, 238, 0.24);
+  --dd-accent-soft: rgba(34, 211, 238, 0.09);
+  --dd-orb-hi: #a5f3fc;
+  --dd-orb-mid: #22d3ee;
+  --dd-orb-lo: #0e7490;
+}
+
+[data-accent="gold"] {
+  --dd-accent: #f5c542;
+  --dd-accent-border: rgba(245, 197, 66, 0.58);
+  --dd-accent-glow: rgba(245, 197, 66, 0.24);
+  --dd-accent-soft: rgba(245, 197, 66, 0.09);
+  --dd-orb-hi: #fef08a;
+  --dd-orb-mid: #f5c542;
+  --dd-orb-lo: #a16207;
+}
+
+[data-accent="violet"] {
+  --dd-accent: #a78bfa;
+  --dd-accent-border: rgba(167, 139, 250, 0.58);
+  --dd-accent-glow: rgba(167, 139, 250, 0.26);
+  --dd-accent-soft: rgba(167, 139, 250, 0.10);
+  --dd-orb-hi: #ddd6fe;
+  --dd-orb-mid: #a78bfa;
+  --dd-orb-lo: #5b21b6;
+}
+
+[data-accent="silver"] {
+  --dd-accent: #cbd5e1;
+  --dd-accent-border: rgba(203, 213, 225, 0.55);
+  --dd-accent-glow: rgba(203, 213, 225, 0.22);
+  --dd-accent-soft: rgba(203, 213, 225, 0.08);
+  --dd-orb-hi: #f8fafc;
+  --dd-orb-mid: #cbd5e1;
+  --dd-orb-lo: #475569;
+}
+
+:root[data-theme="light"] [data-accent="cyan"] {
+  --dd-accent: #0891b2;
+  --dd-accent-border: rgba(8, 145, 178, 0.52);
+  --dd-accent-glow: rgba(8, 145, 178, 0.18);
+  --dd-accent-soft: rgba(8, 145, 178, 0.08);
+}
+
+:root[data-theme="light"] [data-accent="gold"] {
+  --dd-accent: #b45309;
+  --dd-accent-border: rgba(180, 83, 9, 0.48);
+  --dd-accent-glow: rgba(180, 83, 9, 0.16);
+  --dd-accent-soft: rgba(180, 83, 9, 0.08);
+}
+
+:root[data-theme="light"] [data-accent="violet"] {
+  --dd-accent: #7c3aed;
+  --dd-accent-border: rgba(124, 58, 237, 0.48);
+  --dd-accent-glow: rgba(124, 58, 237, 0.16);
+  --dd-accent-soft: rgba(124, 58, 237, 0.08);
+}
+
+:root[data-theme="light"] [data-accent="silver"] {
+  --dd-accent: #475569;
+  --dd-accent-border: rgba(71, 85, 105, 0.45);
+  --dd-accent-glow: rgba(71, 85, 105, 0.14);
+  --dd-accent-soft: rgba(71, 85, 105, 0.08);
+}

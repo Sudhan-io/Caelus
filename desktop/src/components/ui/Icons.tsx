@@ -134,6 +134,12 @@ export const IconChevronRight: React.FC<IconProps> = ({ size = 16, className }) 
   </svg>
 );
 
+export const IconChevronDown: React.FC<IconProps> = ({ size = 14, className }) => (
+  <svg {...baseProps(size, className)}>
+    <polyline points="6 9 12 15 18 9" />
+  </svg>
+);
+
 export const IconChevronsLeft: React.FC<IconProps> = ({ size = 16, className }) => (
   <svg {...baseProps(size, className)}>
     <polyline points="11 17 6 12 11 7" />
@@ -173,3 +179,137 @@ export const IconSpark: React.FC<IconProps> = ({ size = 16, className }) => (
     <path d="M12 2v3M12 19v3M4.22 4.22l2.12 2.12M17.66 17.66l2.12 2.12M2 12h3M19 12h3M4.22 19.78l2.12-2.12M17.66 6.34l2.12-2.12" />
   </svg>
 );
+
+export const IconPlus: React.FC<IconProps> = ({ size = 14, className }) => (
+  <svg {...baseProps(size, className)}>
+    <line x1="12" y1="5" x2="12" y2="19" />
+    <line x1="5" y1="12" x2="19" y2="12" />
+  </svg>
+);
+
+export const IconPanelLeft: React.FC<IconProps> = ({ size = 14, className }) => (
+  <svg {...baseProps(size, className)}>
+    <rect x="3" y="4" width="18" height="16" rx="2" />
+    <line x1="9" y1="4" x2="9" y2="20" />
+  </svg>
+);
+
+export const IconChat: React.FC<IconProps> = ({ size = 14, className }) => (
+  <svg {...baseProps(size, className)}>
+    <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+  </svg>
+);
+
+export const IconMonitorScan: React.FC<IconProps> = ({ size = 18, className }) => (
+  <svg {...baseProps(size, className)}>
+    <rect x="3" y="4" width="18" height="12" rx="2" />
+    <path d="M8 20h8M12 16v4" />
+    <path d="M14 7h3v3" />
+    <path d="M10 13H7v-3" />
+  </svg>
+);
+
+export const IconArrowUp: React.FC<IconProps> = ({ size = 18, className }) => (
+  <svg {...baseProps(size, className)}>
+    <line x1="12" y1="19" x2="12" y2="5" />
+    <polyline points="6 11 12 5 18 11" />
+  </svg>
+);
+
+export const IconStop: React.FC<IconProps> = ({ size = 14, className }) => (
+  <svg
+    width={size}
+    height={size}
+    viewBox="0 0 24 24"
+    fill="currentColor"
+    className={`caelus-icon ${className || ""}`.trim()}
+  >
+    <rect x="5" y="5" width="14" height="14" rx="3" />
+  </svg>
+);
+
+export const IconShieldLock: React.FC<IconProps> = ({ size = 14, className }) => (
+  <svg {...baseProps(size, className)}>
+    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+    <rect x="9" y="11" width="6" height="5" rx="1" />
+    <path d="M10.5 11V9.5a1.5 1.5 0 0 1 3 0V11" />
+  </svg>
+);
+
+export const IconViewfinder: React.FC<IconProps> = ({ size = 19, className }) => (
+  <svg {...baseProps(size, className)}>
+    <path d="M4 8V6a2 2 0 0 1 2-2h2" />
+    <path d="M16 4h2a2 2 0 0 1 2 2v2" />
+    <path d="M20 16v2a2 2 0 0 1-2 2h-2" />
+    <path d="M8 20H6a2 2 0 0 1-2-2v-2" />
+    <circle cx="12" cy="12" r="1.75" fill="currentColor" stroke="none" />
+  </svg>
+);
+
+export const IconMonitor: React.FC<IconProps> = ({ size = 19, className }) => (
+  <svg {...baseProps(size, className)}>
+    <rect x="2.5" y="4" width="19" height="12.5" rx="2" />
+    <path d="M8 20h8M12 16.5V20" />
+  </svg>
+);
+
+export const IconPaperclip: React.FC<IconProps> = ({ size = 18, className }) => (
+  <svg {...baseProps(size, className)}>
+    <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" />
+  </svg>
+);
+
+export type CompanionGlyphFamily = "satura" | "thena" | "luna" | "orbita";
+
+export const getCharacterAccent = (
+  family?: string,
+): "cyan" | "gold" | "violet" | "silver" => {
+  switch (family) {
+    case "thena":
+      return "gold";
+    case "luna":
+      return "violet";
+    case "orbita":
+      return "silver";
+    case "satura":
+    default:
+      return "cyan";
+  }
+};
+
+export const IconCompanionGlyph: React.FC<{
+  family?: CompanionGlyphFamily;
+  size?: number;
+  className?: string;
+}> = ({ family = "satura", size = 14, className }) => {
+  switch (family) {
+    case "thena":
+      return (
+        <svg {...baseProps(size, className)}>
+          <path d="M12 3l2.1 6.2L20 12l-5.9 2.8L12 21l-2.1-6.2L4 12l5.9-2.8L12 3z" />
+        </svg>
+      );
+    case "luna":
+      return (
+        <svg {...baseProps(size, className)}>
+          <path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z" />
+        </svg>
+      );
+    case "orbita":
+      return (
+        <svg {...baseProps(size, className)}>
+          <circle cx="12" cy="12" r="2.5" />
+          <ellipse cx="12" cy="12" rx="9" ry="4" transform="rotate(-28 12 12)" />
+          <ellipse cx="12" cy="12" rx="9" ry="4" transform="rotate(28 12 12)" />
+        </svg>
+      );
+    case "satura":
+    default:
+      return (
+        <svg {...baseProps(size, className)}>
+          <circle cx="12" cy="12" r="5" />
+          <ellipse cx="12" cy="12" rx="10" ry="3.5" transform="rotate(-20 12 12)" />
+        </svg>
+      );
+  }
+};

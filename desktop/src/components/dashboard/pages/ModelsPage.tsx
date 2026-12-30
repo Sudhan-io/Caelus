@@ -497,7 +497,7 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
           <button
             type="button"
             className="noir-btn-secondary"
-            style={{ padding: "3px 8px", fontSize: "11px" }}
+            style={{ padding: "4px 10px", fontSize: "var(--text-xs)" }}
             onClick={() => setErrorMsg("")}
           >
             Dismiss
@@ -515,7 +515,7 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
                 {hwProfile.gpu_name ? ` · GPU: ${hwProfile.gpu_name} (${hwProfile.vram_total_gb} GB VRAM)` : " · CPU inference mode"}
               </div>
             </div>
-            <div className="font-mono" style={{ fontSize: "12px", color: "#22d3ee" }}>
+            <div style={{ fontFamily: "var(--font-ui)", fontSize: "var(--text-xs)", color: "#22d3ee" }}>
               Recommended: {hwProfile.recommended_model} ({Math.round(hwProfile.num_ctx / 1024)}K ctx)
             </div>
           </div>
@@ -532,15 +532,15 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
           {resourceStatus && (
             <div className="card-cockpit" style={{ padding: "14px 18px" }}>
               <div className="card-header" style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                <span className="card-badge">RESOURCE GOVERNOR</span>
-                <span className="status-pill font-mono">{String(resourceStatus.pressure_level || "normal").toUpperCase()}</span>
+                <span className="card-badge">Resource governor</span>
+                <span className="status-pill">{String(resourceStatus.pressure_level || "normal")}</span>
               </div>
               <div className="control-sub" style={{ marginTop: "6px" }}>
                 RAM Used: <strong>{resourceStatus.ram_used_percent ?? 0}%</strong> ·
                 VRAM Free: <strong>{resourceStatus.vram_free_gb ?? 0} / {resourceStatus.vram_total_gb ?? 0} GB</strong>
               </div>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: "8px", gap: "8px" }}>
-                <span className="font-mono" style={{ fontSize: "11px", opacity: 0.8 }}>
+                <span style={{ fontFamily: "var(--font-ui)", fontSize: "var(--text-xs)", color: "var(--text-secondary)" }}>
                   Resident GPU: {resourceStatus.active_gpu_model || ((resourceStatus.running_models || [])[0]?.name as string) || "idle"}
                 </span>
                 <button
@@ -575,8 +575,8 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
           {usageSummary && (
             <div className="card-cockpit" style={{ padding: "14px 18px" }}>
               <div className="card-header" style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                <span className="card-badge">COST LEDGER (usage.db)</span>
-                <span className="font-mono" style={{ fontSize: "12px", color: "#22d3ee" }}>
+                <span className="card-badge">Cost ledger (usage.db)</span>
+                <span style={{ fontFamily: "var(--font-ui)", fontSize: "var(--text-xs)", color: "#22d3ee" }}>
                   ${usageSummary.estimated_cost_usd.toFixed(4)}
                 </span>
               </div>
@@ -584,7 +584,7 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
                 Calls: <strong>{usageSummary.calls}</strong> · Prompt: <strong>{usageSummary.prompt_tokens}</strong> ·
                 Completion: <strong>{usageSummary.completion_tokens}</strong>
               </div>
-              <div className="font-mono" style={{ fontSize: "11px", opacity: 0.75, marginTop: "6px" }}>
+              <div style={{ fontFamily: "var(--font-ui)", fontSize: "var(--text-xs)", color: "var(--text-muted)", marginTop: "6px" }}>
                 Cached tokens: {usageSummary.cached_tokens}
               </div>
             </div>
@@ -596,7 +596,7 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
         <div className="card-cockpit policy-status-card">
           <div className="card-header">
             <span className="card-badge">Gateway policy</span>
-            <span className={`status-pill font-mono ${isLocalOnly ? "local" : "hybrid"}`}>
+            <span className={`status-pill ${isLocalOnly ? "local" : "hybrid"}`}>
               {activePolicy}
             </span>
           </div>
@@ -610,7 +610,7 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
               >
                 <div className="policy-btn-top">
                   <span className="policy-glyph"><IconLock size={15} /></span>
-                  <span className="policy-title font-mono">local_only</span>
+                  <span className="policy-title">local_only</span>
                 </div>
                 <span className="policy-desc">
                   Strict zero-cloud invariant. Inference stays strictly on localhost.
@@ -623,7 +623,7 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
               >
                 <div className="policy-btn-top">
                   <span className="policy-glyph"><IconSpark size={15} /></span>
-                  <span className="policy-title font-mono">auto_fallback</span>
+                  <span className="policy-title">auto_fallback</span>
                 </div>
                 <span className="policy-desc">
                   Local-first execution with authenticated {activeProviderMeta.name} fallback on failure.
@@ -636,7 +636,7 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
               >
                 <div className="policy-btn-top">
                   <span className="policy-glyph"><IconCloud size={15} /></span>
-                  <span className="policy-title font-mono">cloud_only</span>
+                  <span className="policy-title">cloud_only</span>
                 </div>
                 <span className="policy-desc">
                   Route directly to {activeProviderMeta.name} bypassing local hardware constraints.
@@ -648,8 +648,8 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
           <div className="policy-spec-grid">
             <div className="policy-spec-item">
               <span className="spec-title">Active gateway policy</span>
-              <span className="spec-val font-mono">{activePolicy}</span>
-              <span className="spec-desc">Persisted in config & enforced in daemon router</span>
+              <span className="spec-val">{activePolicy}</span>
+              <span className="spec-desc">Persisted in config &amp; enforced in daemon router</span>
             </div>
 
             <div className="policy-spec-item">
@@ -657,7 +657,7 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
               <span className={`spec-val ${isLocalOnly ? "text-emerald" : "text-amber"}`}>
                 {isLocalOnly ? "Prohibited by policy" : `${activeProviderMeta.name} permitted`}
               </span>
-              <label style={{ display: "flex", alignItems: "center", gap: "6px", marginTop: "6px", fontSize: "11px", cursor: "pointer" }}>
+              <label style={{ display: "flex", alignItems: "center", gap: "6px", marginTop: "6px", fontSize: "var(--text-xs)", cursor: "pointer" }}>
                 <input
                   type="checkbox"
                   checked={allowCloudVision}
@@ -669,7 +669,7 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
                 />
                 <span>Permit cloud Vision screenshot upload</span>
               </label>
-              <label style={{ display: "flex", alignItems: "center", gap: "6px", marginTop: "6px", fontSize: "11px", cursor: "pointer" }}>
+              <label style={{ display: "flex", alignItems: "center", gap: "6px", marginTop: "6px", fontSize: "var(--text-xs)", cursor: "pointer" }}>
                 <input
                   type="checkbox"
                   checked={allowCloudVault}
@@ -705,15 +705,15 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
                 <td>
                   <strong>Ollama local engine</strong>
                   <div className="sub-caption">
-                    Active: <span className="font-mono">{selectedModel}</span>
+                    Active: <span>{selectedModel}</span>
                   </div>
                   <div style={{ marginTop: "6px", display: "flex", gap: "6px", flexWrap: "wrap" }}>
                     <select
-                      className="param-pill font-mono"
+                      className="param-pill"
                       value={selectedModel}
                       onChange={(e) => void handleSelectModel(e.target.value)}
                       disabled={installedModels.length === 0}
-                      style={{ maxWidth: "210px", padding: "4px 8px" }}
+                      style={{ maxWidth: "210px", padding: "5px 10px", fontSize: "var(--text-sm)" }}
                     >
                       {installedModels.length === 0 ? (
                         <option value={selectedModel}>{selectedModel} (Start Ollama)</option>
@@ -728,8 +728,8 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
                       value={pullModelInput}
                       onChange={(e) => setPullModelInput(e.target.value)}
                       placeholder="Pull tag (e.g. qwen2.5:7b)"
-                      className="onboarding-input font-mono"
-                      style={{ padding: "5px 8px", fontSize: "11px", maxWidth: "170px" }}
+                      className="onboarding-input"
+                      style={{ padding: "5px 8px", fontSize: "var(--text-sm)", maxWidth: "180px" }}
                     />
                     <button
                       className="provider-action-btn"
@@ -740,12 +740,12 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
                     </button>
                   </div>
                   {pullStatusText && (
-                    <div className="font-mono" style={{ fontSize: "10.5px", color: "#22d3ee", marginTop: "4px" }}>
+                    <div style={{ fontSize: "var(--text-xs)", color: "#22d3ee", marginTop: "4px" }}>
                       {pullStatusText}{pullPercent !== null ? ` (${pullPercent}%)` : ""}
                     </div>
                   )}
                 </td>
-                <td className="font-mono">Configured Ollama</td>
+                <td>Configured Ollama</td>
                 <td>
                   {ollamaResult.status === "online" ? (
                     <span className="status-badge operational tabular-nums">
@@ -811,7 +811,7 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
                           value={freeLlmBaseUrl}
                           onChange={(e) => setFreeLlmBaseUrl(e.target.value)}
                           placeholder="http://localhost:3001/v1"
-                          className="onboarding-input font-mono"
+                          className="onboarding-input"
                         />
                       </div>
                     )}
@@ -826,7 +826,7 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
                             ? `${activeProviderMeta.name} key stored in Keyring (enter to update)`
                             : `Enter ${activeProviderMeta.name} API key (${activeProviderMeta.placeholderKey})`
                         }
-                        className="onboarding-input font-mono"
+                        className="onboarding-input"
                         style={{ flex: 2, minWidth: "220px" }}
                       />
                       <input
@@ -836,7 +836,7 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
                           setCloudModels((prev) => ({ ...prev, [activeCloudProvider]: e.target.value }))
                         }
                         placeholder={activeProviderMeta.defaultModel}
-                        className="onboarding-input font-mono"
+                        className="onboarding-input"
                         style={{ flex: 1, minWidth: "180px" }}
                       />
                       <button
@@ -848,17 +848,16 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
                       </button>
                     </div>
 
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: "8px", fontSize: "11.5px" }}>
-                      <span className="font-mono" style={{ opacity: 0.7 }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: "8px", fontSize: "var(--text-xs)" }}>
+                      <span style={{ color: "var(--text-muted)" }}>
                         Host: {activeCloudProvider === "freellmapi" ? freeLlmBaseUrl : activeProviderMeta.hostLabel}
                         {configuredMap[activeCloudProvider] ? " · Keyring: Configured" : " · Keyring: Not set"}
                       </span>
                       {activeTestState?.msg && (
                         <span
                           role="status"
-                          className="font-mono"
                           style={{
-                            color: activeTestState.ok === true ? "#2dd4bf" : activeTestState.ok === false ? "#fb7185" : "#94a3b8",
+                            color: activeTestState.ok === true ? "#2dd4bf" : activeTestState.ok === false ? "#fb7185" : "var(--text-muted)",
                             wordBreak: "break-word",
                           }}
                         >
@@ -920,7 +919,7 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
               </div>
               <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
                 {paramSaveStatus && (
-                  <span className="font-mono" style={{ fontSize: "11px", color: "#2dd4bf" }}>
+                  <span style={{ fontSize: "var(--text-xs)", color: "#2dd4bf" }}>
                     {paramSaveStatus}
                   </span>
                 )}
@@ -938,7 +937,7 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
               <div className="param-slider-group">
                 <div className="param-label-row">
                   <span>Creativity (Temperature)</span>
-                  <span className="font-mono text-cyan tabular-nums">{temperature.toFixed(2)}</span>
+                  <span className="text-cyan tabular-nums">{temperature.toFixed(2)}</span>
                 </div>
                 <input
                   type="range"
@@ -1016,15 +1015,15 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
               </div>
 
               <div className="param-select-group" style={{ gridColumn: "1 / -1" }}>
-                <span className="param-title">Specialist Role Model Overrides</span>
+                <span className="param-title">Specialist role model overrides</span>
                 <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: "8px", marginTop: "6px" }}>
                   {(["companion", "scholar", "architect", "advisor"] as const).map((rId) => (
                     <div key={rId} style={{ display: "flex", gap: "6px", alignItems: "center" }}>
-                      <span className="font-mono" style={{ fontSize: "11px", minWidth: "74px" }}>{rId.toUpperCase()}</span>
+                      <span style={{ fontSize: "var(--text-xs)", fontWeight: 500, minWidth: "74px" }}>{rId.charAt(0).toUpperCase() + rId.slice(1)}</span>
                       <input
                         type="text"
-                        className="onboarding-input font-mono"
-                        style={{ padding: "4px 8px", fontSize: "11px" }}
+                        className="onboarding-input"
+                        style={{ padding: "5px 8px", fontSize: "var(--text-sm)" }}
                         placeholder="default model"
                         value={roleModels[rId] || ""}
                         onChange={(e) => setRoleModels((prev) => ({ ...prev, [rId]: e.target.value }))}
@@ -1054,13 +1053,13 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
         <div className="onboarding-overlay" style={{ zIndex: 1200 }}>
           <div className="card-cockpit" style={{ maxWidth: "480px", padding: "24px" }}>
             <span className="card-badge">Cloud Permission</span>
-            <h3 className="page-title" style={{ marginTop: "10px", fontSize: "22px" }}>
+            <h3 className="page-title" style={{ marginTop: "10px", fontSize: "var(--text-heading)" }}>
               Allow {pendingConsentPolicy === "cloud_only" ? "Cloud-Only" : "Auto-Fallback"} AI?
             </h3>
             <p className="page-subtitle" style={{ marginTop: "8px", lineHeight: 1.5 }}>
               Switching to this mode lets CAELUS send your messages to{" "}
               <strong>{activeProviderMeta.name}</strong> when needed. Cloud replies are always marked
-              with a <code className="font-mono">CLOUD</code> badge.
+              with a Cloud badge.
             </p>
             <div style={{ display: "flex", justifyContent: "flex-end", gap: "10px", marginTop: "18px" }}>
               <button

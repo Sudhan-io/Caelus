@@ -57,7 +57,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <button
           className="collapse-btn"
           onClick={onToggleCollapse}
-          title={collapsed ? "Expand rail (Ctrl+\\)" : "Collapse rail (Ctrl+\\)"}
+          title={collapsed ? "Expand rail" : "Collapse rail"}
         >
           {collapsed ? <IconChevronsRight size={14} /> : <IconChevronsLeft size={14} />}
         </button>
@@ -94,7 +94,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <button
             className="nav-item-btn nav-item-subtle"
             onClick={onOpenSettings}
-            title="Settings (Ctrl+,)"
+            title="Settings"
           >
             <span className="nav-glyph"><IconSettings size={15} /></span>
             {!collapsed && <span className="nav-label">Settings</span>}
@@ -112,12 +112,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
         )}
         {!collapsed && (daemonCommit || daemonStartedAt) && (
           <div
-            className="font-mono"
-            style={{ fontSize: "10px", opacity: 0.6, padding: "6px 10px 2px", lineHeight: 1.35 }}
+            style={{
+              fontFamily: "var(--font-ui)",
+              fontSize: "var(--text-xs)",
+              color: "var(--text-muted)",
+              padding: "6px 10px 2px",
+              lineHeight: 1.4,
+            }}
             title={`Daemon commit: ${daemonCommit || "unknown"} | Started: ${daemonStartedAt || "unknown"}`}
           >
-            <div>build: {daemonCommit || "unknown"}</div>
-            {daemonStartedAt && <div>up: {daemonStartedAt.replace("T", " ").slice(0, 19)}Z</div>}
+            <div>Build: {daemonCommit || "unknown"}</div>
+            {daemonStartedAt && <div>Up: {daemonStartedAt.replace("T", " ").slice(0, 19)}Z</div>}
           </div>
         )}
       </div>

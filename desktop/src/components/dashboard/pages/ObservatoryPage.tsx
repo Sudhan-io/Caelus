@@ -181,7 +181,7 @@ export const ObservatoryPage: React.FC<ObservatoryPageProps> = ({
         <div className="observatory-action-bar">
           <div className="last-verified-label">
             <span className="lbl-title">Last check</span>
-            <span className="lbl-val font-mono tabular-nums">{lastVerified}</span>
+            <span className="lbl-val tabular-nums">{lastVerified}</span>
           </div>
           <button
             type="button"
@@ -256,9 +256,9 @@ export const ObservatoryPage: React.FC<ObservatoryPageProps> = ({
                   <tr key={inv.id}>
                     <td>
                       <strong>{inv.name}</strong>
-                      <div className="font-mono text-dim sub-caption">{inv.target}</div>
+                      <div className="text-dim sub-caption">{inv.target}</div>
                     </td>
-                    <td className="font-mono text-muted">{inv.enforcement}</td>
+                    <td className="text-muted">{inv.enforcement}</td>
                     <td>
                       <span
                         className={`status-badge ${
@@ -281,19 +281,19 @@ export const ObservatoryPage: React.FC<ObservatoryPageProps> = ({
 
           <div className="audit-terminal-section">
             <div className="terminal-header">
-              <span className="font-mono text-secondary flex-center-gap">
+              <span className="text-secondary flex-center-gap">
                 <IconTerminal size={13} /> Shadowed security rules
               </span>
               <span className="text-muted text-xs">{effectiveShadowRules.length} detected</span>
             </div>
             <div className="audit-log-terminal">
               {effectiveShadowRules.length === 0 ? (
-                <div className="log-line font-mono text-muted">
+                <div className="log-line text-muted">
                   No shadowed rules detected. Precedence: PROHIBITED / PathGuard &gt; Deny &gt; Ask &gt; Allow.
                 </div>
               ) : (
                 effectiveShadowRules.map((sr, idx) => (
-                  <div key={`${sr.rule_id}_${idx}`} className="log-line font-mono">
+                  <div key={`${sr.rule_id}_${idx}`} className="log-line">
                     [{sr.tool_pattern}] {sr.rule_id} ({sr.action}) shadowed by {sr.shadowed_by_id} ({sr.shadowed_by_action}) — {sr.reason}
                   </div>
                 ))
@@ -303,14 +303,14 @@ export const ObservatoryPage: React.FC<ObservatoryPageProps> = ({
 
           <div className="audit-terminal-section">
             <div className="terminal-header">
-              <span className="font-mono text-secondary flex-center-gap">
+              <span className="text-secondary flex-center-gap">
                 <IconTerminal size={13} /> Kernel audit ledger stream
               </span>
               <span className="text-muted text-xs">Append-only HMAC verifier</span>
             </div>
             <div className="audit-log-terminal">
               {auditLogs.map((log, i) => (
-                <div key={i} className="log-line font-mono tabular-nums">
+                <div key={i} className="log-line tabular-nums">
                   {log}
                 </div>
               ))}

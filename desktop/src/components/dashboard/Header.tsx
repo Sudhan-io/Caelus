@@ -1,7 +1,8 @@
 import React from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { DashboardRoute } from "./Sidebar";
-import { IconSearch } from "../ui/Icons";
+import { IconCompanionGlyph, IconSearch, getCharacterAccent } from "../ui/Icons";
+import type { CharacterFamily } from "../characters/CelestialCharacters";
 
 export interface TelemetrySnapshot {
   ttftMs?: number | null;
@@ -10,11 +11,15 @@ export interface TelemetrySnapshot {
   cacheHitRatio?: number | null;
 }
 
+export type AssistantStatusState = "ready" | "thinking" | "error" | "offline";
+
 interface HeaderProps {
   activeRoute: DashboardRoute;
   daemonConnected: boolean;
+  assistantStatus?: AssistantStatusState;
   gatewayPolicy: string;
   telemetry?: TelemetrySnapshot | null;
+  selectedFamily?: CharacterFamily;
   companionVisible: boolean;
   onToggleCompanion: () => void;
   onOpenCommandPalette: () => void;
@@ -27,11 +32,20 @@ interface HeaderProps {
   onClearQuarantine?: () => void;
 }
 
+const STATUS_LABELS: Record<AssistantStatusState, string> = {
+  ready: "Ready",
+  thinking: "Thinking",
+  error: "Error",
+  offline: "Offline",
+};
+
 export const Header: React.FC<HeaderProps> = ({
   activeRoute,
   daemonConnected,
+  assistantStatus,
   gatewayPolicy,
   telemetry: _telemetry = null,
+  selectedFamily = "satura",
   companionVisible,
   onToggleCompanion,
   onOpenCommandPalette,
@@ -43,6 +57,8 @@ export const Header: React.FC<HeaderProps> = ({
   quarantineBusy = false,
   onClearQuarantine,
 }) => {
+  const effectiveStatus: AssistantStatusState =
+    assistantStatus ?? (daemonConnected ? "ready" : "offline");
   const routeNames: Record<DashboardRoute, string> = {
     chat: "Chat",
     knowledge: "Knowledge",
@@ -70,31 +86,44 @@ export const Header: React.FC<HeaderProps> = ({
 
       {/* Center Cell: Minimal Search Trigger */}
       <div className="ribbon-cell header-center" data-tauri-drag-region>
-        <button className="search-palette-trigger" onClick={onOpenCommandPalette} title="Search or run command (Ctrl+K)">
+        <button className="search-palette-trigger" onClick={onOpenCommandPalette} title="Search or run command">
           <IconSearch size={12} />
           <span>Search or ask...</span>
-          <kbd className="search-kbd">Ctrl+K</kbd>
         </button>
       </div>
 
-      {/* Right Cell: Quiet Ready Indicator + Surface Toggles */}
+      {/* Right Cell: Live Status Chip + Surface Toggles */}
       <div className="ribbon-cell header-right">
-        <span className={`local-core-tag font-mono ${daemonConnected ? "online" : "offline"}`} title={`Privacy mode: ${gatewayPolicy}`}>
-          ● {daemonConnected ? "Ready" : "Offline"}
+        <span
+          role="status"
+          aria-live="polite"
+          className={`caelus-status-chip caelus-state-chip caelus-grad-ready status-${effectiveStatus}`}
+          title={`Status: ${STATUS_LABELS[effectiveStatus]} · Privacy mode: ${gatewayPolicy.replace(/_/g, " ")}`}
+        >
+          <span className={`planet-orbit-icon status-${effectiveStatus}`} aria-hidden="true">
+            <span className="planet-orbit-core" />
+            <span className="planet-orbit-track">
+              <span className="planet-orbit-dot" />
+            </span>
+          </span>
+          <span>{STATUS_LABELS[effectiveStatus]}</span>
         </span>
 
         {onToggleInspector && (
           <button
             className={`ribbon-action-btn ${inspectorOpen ? "active" : ""}`}
             onClick={onToggleInspector}
-            title="Toggle System Details (Ctrl+I)"
+            title="Toggle System Details"
           >
             <span>Details</span>
           </button>
         )}
 
         <button
-          className={`ribbon-action-btn ${companionVisible ? "active" : ""}`}
+          type="button"
+          data-accent={getCharacterAccent(selectedFamily)}
+          className={`glass-dd-trigger companion-mode-pill ${companionVisible ? "active" : ""}`}
+          aria-pressed={companionVisible}
           onClick={async () => {
             if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
               try {
@@ -107,15 +136,17 @@ export const Header: React.FC<HeaderProps> = ({
               onToggleCompanion();
             }
           }}
-          title="Summon Companion (Ctrl+Space)"
+          title="Toggle Companion"
         >
-          <span>Companion</span>
+          <span className="glass-dd-trigger-icon companion-mode-icon" aria-hidden="true">
+            <IconCompanionGlyph family={selectedFamily} size={13} />
+          </span>
+          <span className="glass-dd-trigger-label">Companion</span>
         </button>
       </div>
     </header>
     {quarantineMode && (
       <div
-        className="font-mono"
         style={{
           display: "flex",
           alignItems: "center",
@@ -125,11 +156,12 @@ export const Header: React.FC<HeaderProps> = ({
           background: "rgba(239, 68, 68, 0.14)",
           borderBottom: "1px solid rgba(239, 68, 68, 0.45)",
           color: "#fca5a5",
-          fontSize: "11px",
+          fontFamily: "var(--font-ui)",
+          fontSize: "var(--text-xs)",
         }}
       >
         <span>
-          QUARANTINE MODE ACTIVE — Memory retrieval &amp; persistence paused.
+          Quarantine mode active — Memory retrieval &amp; persistence paused.
           {quarantineReason ? ` (${quarantineReason})` : ""}
           {quarantineError ? ` · Error: ${quarantineError}` : ""}
         </span>

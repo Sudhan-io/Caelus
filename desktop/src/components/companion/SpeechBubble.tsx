@@ -5,15 +5,20 @@ interface SpeechBubbleProps {
   text: string;
   author?: string;
   onDismiss: () => void;
+  draggable?: boolean;
 }
 
 export const SpeechBubble: React.FC<SpeechBubbleProps> = ({
   text,
-  author = "CAELUS CORE",
+  author = "Caelus Core",
   onDismiss,
+  draggable = false,
 }) => {
   return (
-    <div className="speech-bubble-portal" data-tauri-drag-region>
+    <div
+      className="speech-bubble-portal"
+      data-tauri-drag-region={draggable || undefined}
+    >
       <div className="bubble-top-strip">
         <span className="bubble-author-title">{author}</span>
         <button

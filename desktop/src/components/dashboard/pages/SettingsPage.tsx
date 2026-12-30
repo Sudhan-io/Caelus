@@ -15,6 +15,7 @@ import {
   ThenaCharacter,
 } from "../../characters/CelestialCharacters";
 import { IconSearch } from "../../ui/Icons";
+import { SHORTCUT_GROUPS } from "../../../utils/shortcuts";
 import {
   FALLBACK_VOICE_PACKS,
   TTS_PROVIDER_IDS,
@@ -66,7 +67,7 @@ interface SettingsPageProps {
 }
 
 const CATEGORIES: Array<{ id: SettingsCategory; label: string; keywords: string }> = [
-  { id: "general", label: "General & Companion", keywords: "name theme companion opacity hotkey workspace vault voice tts piper cosyvoice whisper download pack install kokoro desktop instant control privacy" },
+  { id: "general", label: "General & Companion", keywords: "name theme companion opacity hotkey shortcut keyboard workspace vault voice tts piper cosyvoice whisper download pack install kokoro desktop instant control privacy" },
   { id: "models", label: "Models & Hardware", keywords: "ollama local cloud openrouter gemini vram gpu ram policy" },
   { id: "agents", label: "Agents & Permissions", keywords: "role scholar architect advisor companion subagent rbac" },
   { id: "mcp", label: "External Tools (MCP)", keywords: "mcp server stdio sandbox tools" },
@@ -562,16 +563,16 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         }}
       >
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "0 4px" }}>
-          <strong style={{ fontSize: "14px" }}>Settings</strong>
+          <strong style={{ fontSize: "var(--text-sm)", fontWeight: 500 }}>Settings</strong>
           {onClose && (
-            <button type="button" className="noir-btn-secondary" onClick={onClose} style={{ padding: "4px 10px", fontSize: "11.5px" }}>
+            <button type="button" className="noir-btn-secondary" onClick={onClose} style={{ padding: "5px 10px", fontSize: "var(--text-xs)" }}>
               Done (Esc)
             </button>
           )}
         </div>
 
         <div style={{ position: "relative" }}>
-          <span style={{ position: "absolute", left: "10px", top: "50%", transform: "translateY(-50%)", opacity: 0.55, pointerEvents: "none", display: "inline-flex" }}>
+          <span style={{ position: "absolute", left: "10px", top: "50%", transform: "translateY(-50%)", color: "var(--text-muted)", pointerEvents: "none", display: "inline-flex" }}>
             <IconSearch size={13} />
           </span>
           <input
@@ -581,7 +582,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             aria-label="Find a setting"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            style={{ width: "100%", paddingLeft: "30px", fontSize: "12.5px" }}
+            style={{ width: "100%", paddingLeft: "30px", fontSize: "var(--text-sm)" }}
           />
         </div>
 
@@ -593,7 +594,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               className={`nav-item-btn ${category === c.id ? "active" : ""}`}
               aria-current={category === c.id ? "page" : undefined}
               onClick={() => setCategory(c.id)}
-              style={{ padding: "8px 10px", fontSize: "12.5px" }}
+              style={{ padding: "8px 10px", fontSize: "var(--text-sm)" }}
             >
               <span>{c.label}</span>
             </button>
@@ -1297,11 +1298,11 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   <div style={{ display: "flex", gap: "8px", alignItems: "center", flex: 1, maxWidth: "420px" }}>
                     <input
                       type="text"
-                      className="onboarding-input font-mono"
+                      className="onboarding-input"
                       value={excludedAppsText}
                       onChange={(e) => setExcludedAppsText(e.target.value)}
                       placeholder="1password.exe, bitwarden.exe, keepassxc.exe"
-                      style={{ flex: 1, fontSize: "12px" }}
+                      style={{ flex: 1, fontSize: "var(--text-sm)" }}
                     />
                     <button
                       type="button"
@@ -1373,6 +1374,41 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   {tgStatus && <div style={{ fontSize: "12px", color: "var(--text-muted)" }}>{tgStatus}</div>}
                 </div>
               </div>
+
+              <div className="card-cockpit setting-group-card">
+                <div className="card-header">
+                  <span className="card-badge">Keyboard Shortcuts</span>
+                </div>
+                <div style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
+                  {SHORTCUT_GROUPS.map((group) => (
+                    <div key={group.label}>
+                      <div
+                        style={{
+                          fontFamily: "var(--font-ui)",
+                          fontSize: "var(--text-xs)",
+                          fontWeight: 600,
+                          color: "var(--text-muted)",
+                          marginBottom: "4px",
+                        }}
+                      >
+                        {group.label}
+                      </div>
+                      <div style={{ display: "flex", flexDirection: "column" }}>
+                        {group.items.map((s) => (
+                          <div key={s.keys} className="setting-control-row" style={{ padding: "7px 0" }}>
+                            <span style={{ fontFamily: "var(--font-ui)", fontSize: "var(--text-sm)", color: "var(--text-secondary)" }}>
+                              {s.action}
+                            </span>
+                            <kbd className="search-kbd" style={{ fontFamily: "var(--font-mono)", fontSize: "var(--text-code)", padding: "3px 8px" }}>
+                              {s.keys}
+                            </kbd>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
             </div>
           </div>
         )}
@@ -1393,7 +1429,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   <div className="control-widget" style={{ display: "flex", gap: "8px" }}>
                     <input
                       type="password"
-                      className="noir-input font-mono"
+                      className="noir-input"
                       placeholder="Passphrase"
                       value={backupPassphrase}
                       onChange={(e) => setBackupPassphrase(e.target.value)}

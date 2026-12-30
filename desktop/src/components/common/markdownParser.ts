@@ -1,10 +1,19 @@
+import {
+  parseMarkdownTableAt,
+  parseTableAlignments,
+  type TableAlign,
+} from "../../utils/markdownTable.ts";
+
+export type { TableAlign };
+
 export type MarkdownBlock =
   | { type: "heading"; level: number; text: string }
   | { type: "paragraph"; text: string }
   | { type: "ul"; items: string[] }
   | { type: "ol"; start: number; items: string[] }
   | { type: "blockquote"; text: string }
-  | { type: "code"; lang: string; text: string };
+  | { type: "code"; lang: string; text: string }
+  | { type: "table"; headers: string[]; aligns: TableAlign[]; rows: string[][] };
 
 export type InlineToken =
   | { type: "text"; text: string }
@@ -83,6 +92,21 @@ export function parseMarkdownBlocks(input: string): MarkdownBlock[] {
       continue;
     }
 
+    const parsedTable = parseMarkdownTableAt(lines, i);
+    if (parsedTable) {
+      const aligns =
+        parseTableAlignments(lines[i + 1], parsedTable.table.headers.length) ||
+        parsedTable.table.headers.map(() => undefined);
+      blocks.push({
+        type: "table",
+        headers: parsedTable.table.headers,
+        aligns,
+        rows: parsedTable.table.rows,
+      });
+      i = parsedTable.endIndex + 1;
+      continue;
+    }
+
     const ulMatch = UL_RE.exec(line);
     if (ulMatch) {
       const items: string[] = [];
@@ -129,6 +153,7 @@ export function parseMarkdownBlocks(input: string): MarkdownBlock[] {
       lines[i].trim() !== "" &&
       !FENCE_OPEN_RE.test(lines[i]) &&
       !HEADING_RE.test(lines[i]) &&
+      !parseMarkdownTableAt(lines, i) &&
       !UL_RE.test(lines[i]) &&
       !OL_RE.test(lines[i]) &&
       !BQ_RE.test(lines[i]) &&

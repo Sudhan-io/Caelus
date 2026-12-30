@@ -321,7 +321,7 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
       {activeTab === "proactive" && (
         <div style={{ display: "grid", gridTemplateColumns: "1.15fr 1fr", gap: "16px" }}>
           <div className="card-cockpit" style={{ padding: "16px" }}>
-            <div className="card-badge" style={{ marginBottom: "10px" }}>NEW AUTOMATION RULE</div>
+            <div className="card-badge" style={{ marginBottom: "10px" }}>New automation rule</div>
             <div style={{ display: "flex", gap: "8px", marginBottom: "8px", flexWrap: "wrap" }}>
               <input
                 className="onboarding-input"
@@ -386,7 +386,7 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
               </button>
             </div>
 
-            <div className="card-badge" style={{ marginBottom: "8px" }}>ACTIVE RULES ({rules.length})</div>
+            <div className="card-badge" style={{ marginBottom: "8px" }}>Active rules ({rules.length})</div>
             <div style={{ display: "flex", flexDirection: "column", gap: "8px", maxHeight: "300px", overflowY: "auto" }}>
               {rules.length === 0 ? (
                 <div className="caelus-empty-state">No rules configured yet. Add one above or pick a quick preset.</div>
@@ -394,8 +394,8 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
                 rules.map((r) => (
                   <div key={r.id} className="caelus-list-row">
                     <div>
-                      <div style={{ fontSize: "13.5px", fontWeight: 600 }}>{r.name}</div>
-                      <div style={{ fontSize: "11.5px", color: "var(--text-muted)", marginTop: "2px" }}>
+                      <div style={{ fontSize: "var(--text-sm)", fontWeight: 500 }}>{r.name}</div>
+                      <div style={{ fontSize: "var(--text-xs)", color: "var(--text-muted)", marginTop: "2px" }}>
                         {r.trigger_type} · {AUTONOMY_LABELS[r.autonomy_level]?.short || `Level ${r.autonomy_level}`} · {r.enabled ? "Active" : "Paused"}
                       </div>
                     </div>
@@ -414,7 +414,7 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
           </div>
 
           <div className="card-cockpit" style={{ padding: "16px" }}>
-            <div className="card-badge" style={{ marginBottom: "10px" }}>SUGGESTIONS &amp; ALERTS ({notifications.length})</div>
+            <div className="card-badge" style={{ marginBottom: "10px" }}>Suggestions &amp; alerts ({notifications.length})</div>
             <div style={{ display: "flex", flexDirection: "column", gap: "8px", maxHeight: "420px", overflowY: "auto" }}>
               {notifications.length === 0 ? (
                 <div className="caelus-empty-state">
@@ -422,17 +422,17 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
                 </div>
               ) : (
                 notifications.map((n) => (
-                  <div key={n.id} className="caelus-list-row" style={{ opacity: n.status === "read" ? 0.65 : 1 }}>
+                  <div key={n.id} className="caelus-list-row" style={{ opacity: n.status === "read" ? 0.75 : 1 }}>
                     <div style={{ flex: 1 }}>
-                      <div style={{ fontSize: "13px", fontWeight: 600 }}>{n.title}</div>
-                      <div style={{ fontSize: "12px", color: "var(--text-secondary)", marginTop: "3px" }}>{n.body}</div>
+                      <div style={{ fontSize: "var(--text-sm)", fontWeight: 500 }}>{n.title}</div>
+                      <div style={{ fontSize: "var(--text-xs)", color: "var(--text-secondary)", marginTop: "3px" }}>{n.body}</div>
                     </div>
                     {n.status !== "read" ? (
                       <button className="noir-btn-secondary" disabled={busy} onClick={() => void handleAckNotif(n.id)}>
                         Mark Read
                       </button>
                     ) : (
-                      <span style={{ fontSize: "11px", color: "var(--text-dim)" }}>Read</span>
+                      <span style={{ fontSize: "var(--text-xs)", color: "var(--text-dim)" }}>Read</span>
                     )}
                   </div>
                 ))
@@ -445,8 +445,8 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
       {activeTab === "mcp" && (
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "16px" }}>
           <div className="card-cockpit" style={{ padding: "16px" }}>
-            <div className="card-badge" style={{ marginBottom: "10px" }}>CONNECT SANDBOXED TOOL SERVER</div>
-            <p style={{ fontSize: "12.5px", color: "var(--text-secondary)", marginTop: 0, marginBottom: "12px" }}>
+            <div className="card-badge" style={{ marginBottom: "10px" }}>Connect sandboxed tool server</div>
+            <p style={{ fontSize: "var(--text-sm)", color: "var(--text-secondary)", marginTop: 0, marginBottom: "12px" }}>
               External MCP tool servers run inside a strict 512 MB Windows Job Object sandbox with no leaked environment secrets. Every tool call asks for permission by default.
             </p>
             <div
@@ -492,7 +492,7 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
               </button>
             </div>
 
-            <div className="card-badge" style={{ marginBottom: "8px" }}>CONNECTED SERVERS ({servers.length})</div>
+            <div className="card-badge" style={{ marginBottom: "8px" }}>Connected servers ({servers.length})</div>
             <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
               {servers.length === 0 ? (
                 <div className="caelus-empty-state">No external tool servers connected.</div>
@@ -500,10 +500,10 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
                 servers.map((s) => (
                   <div key={s.name} className="caelus-list-row">
                     <div>
-                      <div style={{ fontSize: "13.5px", fontWeight: 600 }}>
+                      <div style={{ fontSize: "var(--text-sm)", fontWeight: 500 }}>
                         {s.name} · <span style={{ color: s.connected ? "var(--status-emerald)" : "var(--text-muted)" }}>{s.connected ? "Online" : "Offline"}</span>
                       </div>
-                      <div style={{ fontSize: "11.5px", color: "var(--text-muted)" }}>
+                      <div style={{ fontSize: "var(--text-xs)", color: "var(--text-muted)" }}>
                         {s.tool_count} tool{s.tool_count === 1 ? "" : "s"} · Approval required before running
                       </div>
                     </div>
@@ -517,7 +517,7 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
           </div>
 
           <div className="card-cockpit" style={{ padding: "16px" }}>
-            <div className="card-badge" style={{ marginBottom: "10px" }}>AVAILABLE EXTERNAL TOOLS ({mcpTools.length})</div>
+            <div className="card-badge" style={{ marginBottom: "10px" }}>Available external tools ({mcpTools.length})</div>
             <div style={{ display: "flex", flexDirection: "column", gap: "8px", maxHeight: "420px", overflowY: "auto" }}>
               {mcpTools.length === 0 ? (
                 <div className="caelus-empty-state">
@@ -527,10 +527,10 @@ export const IntegrationsPage: React.FC<IntegrationsPageProps> = ({
                 mcpTools.map((t) => (
                   <div key={t.namespaced_name} className="caelus-list-row" style={{ flexDirection: "column", alignItems: "flex-start" }}>
                     <div style={{ display: "flex", justifyContent: "space-between", width: "100%" }}>
-                      <strong style={{ fontSize: "13px" }}>{t.namespaced_name}</strong>
+                      <strong style={{ fontSize: "var(--text-sm)" }}>{t.namespaced_name}</strong>
                       <span className="card-badge" style={{ margin: 0 }}>{t.permission_tier}</span>
                     </div>
-                    <div style={{ fontSize: "12px", color: "var(--text-secondary)" }}>{t.description}</div>
+                    <div style={{ fontSize: "var(--text-xs)", color: "var(--text-secondary)" }}>{t.description}</div>
                   </div>
                 ))
               )}

@@ -51,25 +51,25 @@ export const CompanionOrb: React.FC<CompanionOrbProps> = ({
   const getStatusLabel = () => {
     switch (state) {
       case "IDLE":
-        return "IDLE";
+        return "Idle";
       case "LISTENING":
-        return "LISTENING";
+        return "Listening";
       case "THINKING":
-        return "THINKING";
+        return "Thinking";
       case "TEXT_STREAMING":
-        return "TEXT STREAMING";
+        return "Streaming";
       case "AUDIO_SPEAKING":
-        return "SPEAKING";
+        return "Speaking";
       case "WORKING":
-        return "WORKING";
+        return "Working";
       case "WAITING":
-        return "WAITING";
+        return "Waiting";
       case "APPROVAL":
-        return "APPROVAL REQUIRED";
+        return "Approval required";
       case "SUCCESS":
-        return "SUCCESS";
+        return "Success";
       case "ERROR":
-        return "ERROR";
+        return "Error";
     }
   };
 

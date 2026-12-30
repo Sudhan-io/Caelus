@@ -269,7 +269,7 @@ export const TasksPage: React.FC = () => {
               }}
               title={p.objective}
             >
-              <span className="font-mono" style={{ marginRight: "6px" }}>[{p.status.toUpperCase()}]</span>
+              <span style={{ marginRight: "6px" }}>[{p.status}]</span>
               {p.objective.length > 42 ? `${p.objective.slice(0, 42)}...` : p.objective}
             </button>
           ))}
@@ -288,19 +288,19 @@ export const TasksPage: React.FC = () => {
           <div className="card-cockpit dag-view-card">
             <div className="card-header flex-between">
               <div className="flex-center-gap" style={{ flexWrap: "wrap" }}>
-                <span className="card-badge font-mono">{selectedPlan.id.slice(0, 12)}</span>
+                <span className="card-badge">{selectedPlan.id.slice(0, 12)}</span>
                 {selectedPlan.parent_plan_id && (
-                  <span className="card-badge font-mono" style={{ borderColor: "rgba(56, 189, 248, 0.35)" }}>
-                    SUB-PLAN · {selectedPlan.parent_plan_id.slice(0, 8)}
+                  <span className="card-badge" style={{ borderColor: "rgba(56, 189, 248, 0.35)" }}>
+                    Sub-plan · {selectedPlan.parent_plan_id.slice(0, 8)}
                   </span>
                 )}
                 {(selectedPlan.replan_count ?? 0) > 0 && (
-                  <span className="card-badge font-mono" style={{ borderColor: "rgba(16, 185, 129, 0.35)" }}>
-                    AUTO-RECOVERED ×{selectedPlan.replan_count}
+                  <span className="card-badge" style={{ borderColor: "rgba(16, 185, 129, 0.35)" }}>
+                    Auto-recovered ×{selectedPlan.replan_count}
                   </span>
                 )}
                 <span className={`status-pill ${normStatus(selectedPlan.status) === "FAILED" ? "offline" : "online"}`}>
-                  {selectedPlan.approved ? "Approved" : "Awaiting approval"} · {selectedPlan.status.toUpperCase()}
+                  {selectedPlan.approved ? "Approved" : "Awaiting approval"} · {selectedPlan.status}
                 </span>
               </div>
               <div style={{ display: "flex", gap: "8px" }}>
@@ -354,7 +354,7 @@ export const TasksPage: React.FC = () => {
                     <div className="node-detail">
                       <div className="node-header-row">
                         <span className="node-title">
-                          <span className="font-mono text-muted">{step.id}</span> {step.title}
+                          <span className="text-muted">{step.id}</span> {step.title}
                         </span>
                         <span
                           className={`status-badge ${
@@ -381,14 +381,14 @@ export const TasksPage: React.FC = () => {
           <div className="card-cockpit dag-detail-card">
             <div className="card-header">
               <span className="card-badge">Step details</span>
-              <span className="font-mono text-secondary">{selectedStep?.id || "—"}</span>
+              <span className="text-secondary">{selectedStep?.id || "—"}</span>
             </div>
 
             {selectedStep ? (
               <div className="dag-detail-body">
                 <div className="detail-hero">
                   <h3 className="detail-title">{selectedStep.title}</h3>
-                  <span className="detail-phase font-mono">
+                  <span className="detail-phase">
                     {selectedStep.tool_name ? `Tool: ${selectedStep.tool_name}` : "Reasoning step"}
                   </span>
                   <p className="detail-summary">{selectedStep.description}</p>
@@ -399,12 +399,12 @@ export const TasksPage: React.FC = () => {
                   <div className="dep-chips-row">
                     {selectedStep.dependencies.length > 0 ? (
                       selectedStep.dependencies.map((dep, i) => (
-                        <span key={i} className="dep-chip font-mono">
+                        <span key={i} className="dep-chip">
                           {dep}
                         </span>
                       ))
                     ) : (
-                      <span className="dep-chip font-mono">None (root step)</span>
+                      <span className="dep-chip">None (root step)</span>
                     )}
                   </div>
                 </div>
@@ -437,7 +437,7 @@ export const TasksPage: React.FC = () => {
                         ? "Step error"
                         : "Step output"}
                     </span>
-                    <div className="dag-log-box font-mono">
+                    <div className="dag-log-box">
                       <div className="dag-log-line">
                         {selectedStep.dead_letter_reason || selectedStep.error || selectedStep.result}
                       </div>
@@ -447,7 +447,7 @@ export const TasksPage: React.FC = () => {
 
                 <div className="detail-section">
                   <span className="section-label">Plan execution log</span>
-                  <div className="dag-log-box font-mono">
+                  <div className="dag-log-box">
                     {selectedPlan.execution_log.length > 0 ? (
                       selectedPlan.execution_log.map((log, i) => (
                         <div key={i} className="dag-log-line">

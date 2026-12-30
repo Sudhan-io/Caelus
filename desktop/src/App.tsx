@@ -156,10 +156,8 @@ export default function App() {
     }
   };
   const [devMode, setDevMode] = useState(false);
-  const [speechBubbleText, setSpeechBubbleText] = useState(
-    "CAELUS Core online. Ready to orchestrate workspace operations."
-  );
-  const [showSpeechBubble, setShowSpeechBubble] = useState(true);
+  const [speechBubbleText, setSpeechBubbleText] = useState("");
+  const [showSpeechBubble, setShowSpeechBubble] = useState(false);
   const [companionOpacity, setCompanionOpacity] = useState<number>(() => {
     try {
       const v = Number(localStorage.getItem("caelus_companion_opacity"));
@@ -698,6 +696,7 @@ export default function App() {
             setApprovalQueue([]);
             setCompanionState("IDLE");
             setSpeechBubbleText("Emergency UIA abort triggered (Ctrl+Alt+Esc).");
+            setShowSpeechBubble(true);
           });
           if (cancelled) { uAbort(); return; }
           unlistenAbort = uAbort;
@@ -816,6 +815,7 @@ export default function App() {
           setDaemonBootDiag(boot);
           if (boot.status === "boot_error" && boot.error) {
             setSpeechBubbleText(`Daemon boot error: ${boot.error}`);
+            setShowSpeechBubble(true);
             try {
               if (!onboardingLoadedRef.current && !localStorage.getItem("caelus_onboarding_completed")) {
                 setShowOnboarding(true);
@@ -878,6 +878,7 @@ export default function App() {
           const warnMsg = `Stale daemon running commit ${res.git_commit} (repo HEAD is ${res.repo_head}). Restart the daemon.`;
           console.warn("[CAELUS DEV]", warnMsg);
           setSpeechBubbleText(warnMsg);
+          setShowSpeechBubble(true);
         }
         if (res.user_name) setUserName(res.user_name);
         if (res.active_role && ["companion", "scholar", "architect", "advisor"].includes(res.active_role)) {
@@ -1094,6 +1095,7 @@ export default function App() {
             const errText = String(p.error || "Voice turn failed.").trim();
             const stageLabel = p.stage ? ` (${p.stage})` : "";
             setSpeechBubbleText(`Voice error${stageLabel}: ${errText}`);
+            setShowSpeechBubble(true);
             appendVoiceMessage(p.session_id, {
               id: `verr_${Date.now()}`,
               role: "assistant",
@@ -1165,6 +1167,7 @@ export default function App() {
   // Global Keyboard Shortcuts (Ctrl+Space for Companion, Ctrl+\ for Sidebar, Esc for interrupt)
   useEffect(() => {
     const handleGlobalKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
       if (e.altKey || e.getModifierState("AltGraph")) return;
       if (e.ctrlKey && e.code === "Space") {
         e.preventDefault();
@@ -1259,8 +1262,6 @@ export default function App() {
 
     setIsGenerating(true);
     setCompanionState("THINKING");
-    setSpeechBubbleText(`Processing turn: "${text}"`);
-    setShowSpeechBubble(true);
 
     const myTurnSeq = ++activeTurnSeqRef.current;
     const collectedTraces: ToolTraceEntry[] = [];
@@ -1408,7 +1409,6 @@ export default function App() {
           ),
         );
         if (!wasCancelled) {
-          setSpeechBubbleText(safeReply.slice(0, 100) + (safeReply.length > 100 ? "..." : ""));
           setTimeout(() => setCompanionState("IDLE"), 2000);
         }
       } else {
@@ -1425,7 +1425,6 @@ export default function App() {
               timestamp: "Just now",
             },
           ]);
-          setSpeechBubbleText(reply);
           setCompanionState("SUCCESS");
           setTimeout(() => setCompanionState("IDLE"), 2500);
         }, 1200);
@@ -1437,6 +1436,7 @@ export default function App() {
       const errText = `Could not complete response: ${String(err)}`;
       setCompanionState("ERROR");
       setSpeechBubbleText(errText);
+      setShowSpeechBubble(true);
       const errMsg: ChatMessage = {
         id: `err_${Date.now()}`,
         role: "assistant",
@@ -1511,8 +1511,6 @@ export default function App() {
 
     setIsGenerating(true);
     setCompanionState("WORKING");
-    setSpeechBubbleText(`Running swarm with ${tasks.length} parallel workers...`);
-    setShowSpeechBubble(true);
 
     setSwarmState({
       swarmId: `pending_${Date.now()}`,
@@ -1575,7 +1573,6 @@ export default function App() {
         prev.active ? { ...prev, active: false, status: prev.failed > 0 ? "partial" : "completed" } : prev,
       );
       setCompanionState("SUCCESS");
-      setSpeechBubbleText("Swarm completed.");
       setTimeout(() => setCompanionState("IDLE"), 2000);
       return true;
     } catch (err) {
@@ -1586,6 +1583,7 @@ export default function App() {
       const errText = `Could not complete swarm run: ${String(err)}`;
       setCompanionState("ERROR");
       setSpeechBubbleText(errText);
+      setShowSpeechBubble(true);
       const errMsg: ChatMessage = {
         id: `err_${Date.now()}`,
         role: "assistant",
@@ -1730,12 +1728,6 @@ export default function App() {
     }
     setApprovalQueue((prev) => prev.filter((item) => item.id !== targetId));
     setCompanionState("IDLE");
-    setSpeechBubbleText(
-      decision === "allow_session"
-        ? "Session allowance granted. Execution proceeding inside sandbox."
-        : "Action approved. Execution proceeding inside Profile B container."
-    );
-    setShowSpeechBubble(true);
   };
 
   const handleDenyAction = async (id?: string) => {
@@ -1766,8 +1758,21 @@ export default function App() {
       <Header
         activeRoute={activeRoute}
         daemonConnected={daemonConnected}
+        assistantStatus={
+          !daemonConnected
+            ? "offline"
+            : companionState === "ERROR"
+              ? "error"
+              : isGenerating ||
+                  companionState === "THINKING" ||
+                  companionState === "TEXT_STREAMING" ||
+                  companionState === "WORKING"
+                ? "thinking"
+                : "ready"
+        }
         gatewayPolicy={gatewayPolicy}
         telemetry={telemetry}
+        selectedFamily={characterFamily}
         companionVisible={companionVisible}
         onToggleCompanion={() => setCompanionVisible(!companionVisible)}
         onOpenCommandPalette={() => setCommandPaletteOpen(true)}
@@ -1820,6 +1825,14 @@ export default function App() {
             state={swarmState}
             onDismiss={() => setSwarmState(dismissSwarmState())}
           />
+          {showSpeechBubble && speechBubbleText && (
+            <div className="speech-bubble-banner" role="alert">
+              <SpeechBubble
+                text={speechBubbleText}
+                onDismiss={() => setShowSpeechBubble(false)}
+              />
+            </div>
+          )}
           {proactiveToast && (
             <div
               className="card-cockpit"
@@ -1835,9 +1848,9 @@ export default function App() {
               }}
             >
               <div>
-                <strong style={{ fontSize: "13px" }}>{proactiveToast.title}</strong>
+                <strong style={{ fontFamily: "var(--font-ui)", fontSize: "var(--text-sm)", fontWeight: 500 }}>{proactiveToast.title}</strong>
                 {proactiveToast.body && (
-                  <span style={{ fontSize: "12.5px", color: "var(--text-secondary)", marginLeft: "8px" }}>
+                  <span style={{ fontFamily: "var(--font-ui)", fontSize: "var(--text-xs)", color: "var(--text-secondary)", marginLeft: "8px" }}>
                     {proactiveToast.body}
                   </span>
                 )}
@@ -1846,7 +1859,7 @@ export default function App() {
                 <button
                   type="button"
                   className="noir-btn-primary"
-                  style={{ padding: "5px 12px", fontSize: "12px" }}
+                  style={{ padding: "5px 12px", fontFamily: "var(--font-ui)", fontSize: "var(--text-xs)", fontWeight: 500 }}
                   onClick={() => {
                     setProactiveToast(null);
                     setUnreadAlerts(0);
@@ -1858,7 +1871,7 @@ export default function App() {
                 <button
                   type="button"
                   className="noir-btn-secondary"
-                  style={{ padding: "5px 10px", fontSize: "12px" }}
+                  style={{ padding: "5px 10px", fontFamily: "var(--font-ui)", fontSize: "var(--text-xs)", fontWeight: 500 }}
                   onClick={() => setProactiveToast(null)}
                 >
                   Dismiss
@@ -1899,8 +1912,6 @@ export default function App() {
               daemonConnected={daemonConnected}
               gatewayPolicy={gatewayPolicy}
               onOpenModelsSettings={() => openSettings("models")}
-              onOpenKnowledge={() => setActiveRoute("knowledge")}
-              onOpenTasks={() => setActiveRoute("tasks")}
             />
           )}
 
@@ -1960,8 +1971,10 @@ export default function App() {
         )}
       </div>
 
-      {/* Floating Companion Entity (Surface B - Web Preview Fallback) */}
-      {companionVisible && (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) && (
+      {/* Floating Companion Entity (Surface B - Web Preview Fallback; hidden on empty home screen) */}
+      {companionVisible &&
+        !(activeRoute === "chat" && !(isGenerating && streamingThreadId === activeThreadId) && !messages.some((m) => m.role === "user")) &&
+        (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) && (
         <div
           className="companion-floating-anchor"
           style={{ opacity: companionOpacity / 100 }}
@@ -1972,13 +1985,6 @@ export default function App() {
             onClick={handleOrbClick}
             onDoubleClick={() => setActiveRoute("chat")}
           />
-
-          {showSpeechBubble && (
-            <SpeechBubble
-              text={speechBubbleText}
-              onDismiss={() => setShowSpeechBubble(false)}
-            />
-          )}
         </div>
       )}
 

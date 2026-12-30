@@ -131,7 +131,7 @@ export const ContextualInspector: React.FC<ContextualInspectorProps> = ({
     <aside className="contextual-inspector-chassis">
       <div className="inspector-header">
         <div className="inspector-title-group">
-          <span className="inspector-badge font-mono">SYSTEM DETAILS</span>
+          <span className="inspector-badge">System details</span>
           <span className="inspector-route">{activeRoute}</span>
         </div>
         <button className="inspector-close-btn" onClick={onClose} title="Close Details">
@@ -152,31 +152,31 @@ export const ContextualInspector: React.FC<ContextualInspectorProps> = ({
             <span className="entity-name-serif">
               {selectedFamily.charAt(0).toUpperCase() + selectedFamily.slice(1)}
             </span>
-            <span className="entity-status font-mono">
-              {daemonConnected ? "ENGINE ONLINE" : "ENGINE OFFLINE"}
+            <span className="entity-status">
+              {daemonConnected ? "Engine online" : "Engine offline"}
             </span>
           </div>
         </div>
 
         {/* Flat Cell 2: Runtime Specifications */}
         <div className="inspector-grid-cell">
-          <div className="cell-kicker font-mono">SYSTEM STATUS</div>
+          <div className="cell-kicker">System status</div>
           <div className="inspector-spec-grid">
             <div className="spec-item">
               <span className="spec-label">Windows User</span>
-              <span className="spec-val font-mono">{userSid ? userSid.slice(0, 14) + "…" : "Resolving"}</span>
+              <span className="spec-val">{userSid ? userSid.slice(0, 14) + "…" : "Resolving"}</span>
             </div>
             <div className="spec-item">
               <span className="spec-label">Privacy Mode</span>
-              <span className="spec-val font-mono">{gatewayPolicy}</span>
+              <span className="spec-val">{gatewayPolicy}</span>
             </div>
             <div className="spec-item">
               <span className="spec-label">Sandbox</span>
-              <span className="spec-val font-mono">512MB / 2GB</span>
+              <span className="spec-val">512MB / 2GB</span>
             </div>
             <div className="spec-item">
               <span className="spec-label">Connection</span>
-              <span className="spec-val font-mono">Local IPC</span>
+              <span className="spec-val">Local IPC</span>
             </div>
           </div>
         </div>
@@ -184,14 +184,14 @@ export const ContextualInspector: React.FC<ContextualInspectorProps> = ({
         {/* Flat Cell 3: Live Memory Atlas */}
         <div className="inspector-grid-cell memory-atlas-cell">
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "8px" }}>
-            <div className="cell-kicker font-mono" style={{ margin: 0 }}>
-              SAVED MEMORIES ({records.length})
+            <div className="cell-kicker" style={{ margin: 0 }}>
+              Saved memories ({records.length})
             </div>
             <div style={{ display: "flex", gap: "4px" }}>
               <button
                 type="button"
                 className="provider-action-btn"
-                style={{ fontSize: "10px", padding: "2px 7px" }}
+                style={{ fontSize: "var(--text-xs)", padding: "3px 8px" }}
                 onClick={() => void handleRunConsolidation()}
                 disabled={!daemonConnected || consolidating}
                 title="Trigger autoDream semantic consolidation"
@@ -201,7 +201,7 @@ export const ContextualInspector: React.FC<ContextualInspectorProps> = ({
               <button
                 type="button"
                 className="provider-action-btn"
-                style={{ fontSize: "10px", padding: "2px 7px" }}
+                style={{ fontSize: "var(--text-xs)", padding: "3px 8px" }}
                 onClick={() => void handleExport()}
                 disabled={!daemonConnected}
               >
@@ -220,18 +220,18 @@ export const ContextualInspector: React.FC<ContextualInspectorProps> = ({
             <input
               type="text"
               className="onboarding-input"
-              style={{ flex: 1, fontSize: "11.5px", padding: "4px 8px" }}
+              style={{ flex: 1, fontSize: "var(--text-sm)", padding: "5px 8px" }}
               placeholder="Filter memories..."
               value={query}
               onChange={(e) => setQuery(e.target.value)}
             />
-            <button type="submit" className="provider-action-btn" style={{ fontSize: "11px" }} disabled={loading}>
+            <button type="submit" className="provider-action-btn" style={{ fontSize: "var(--text-xs)" }} disabled={loading}>
               {loading ? "…" : "Find"}
             </button>
           </form>
 
           {errorMsg && (
-            <div className="font-mono" style={{ fontSize: "10.5px", color: "#fb7185", marginBottom: "8px" }}>
+            <div style={{ fontSize: "var(--text-xs)", color: "#fb7185", marginBottom: "8px" }}>
               {errorMsg}
             </div>
           )}
@@ -239,7 +239,7 @@ export const ContextualInspector: React.FC<ContextualInspectorProps> = ({
           <div className="memory-cell-list">
             {records.length === 0 ? (
               <div className="memory-cell-item">
-                <p className="memory-preview" style={{ opacity: 0.7 }}>
+                <p className="memory-preview">
                   {daemonConnected
                     ? loading
                       ? "Querying encrypted SQLite store..."
@@ -251,9 +251,9 @@ export const ContextualInspector: React.FC<ContextualInspectorProps> = ({
               records.map((cell) => (
                 <div key={cell.id} className="memory-cell-item">
                   <div className="memory-cell-top">
-                    <span className="memory-hash font-mono">{cell.id.slice(0, 10)}</span>
+                    <span className="memory-hash">{cell.id.slice(0, 10)}</span>
                     <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
-                      <span className="memory-tag font-mono">{cell.category.toUpperCase()}</span>
+                      <span className="memory-tag">{cell.category}</span>
                       <button
                         type="button"
                         onClick={() => void handleDelete(cell.id)}
@@ -263,7 +263,7 @@ export const ContextualInspector: React.FC<ContextualInspectorProps> = ({
                           border: "none",
                           color: "#fb7185",
                           cursor: "pointer",
-                          fontSize: "11px",
+                          fontSize: "var(--text-xs)",
                           padding: 0,
                         }}
                       >
@@ -273,7 +273,7 @@ export const ContextualInspector: React.FC<ContextualInspectorProps> = ({
                   </div>
                   <div className="memory-preview"><MarkdownText content={cell.content} compact /></div>
                   {(cell.memory_type || cell.confidence !== undefined || cell.salience !== undefined || cell.superseded_by) && (
-                    <div className="font-mono" style={{ fontSize: "9.5px", opacity: 0.72, marginTop: "4px" }}>
+                    <div style={{ fontSize: "var(--text-xs)", color: "var(--text-muted)", marginTop: "4px" }}>
                       {cell.memory_type || "semantic"}
                       {cell.confidence !== undefined ? ` · conf ${Number(cell.confidence).toFixed(2)}` : ""}
                       {cell.salience !== undefined ? ` · sal ${Number(cell.salience).toFixed(2)}` : ""}

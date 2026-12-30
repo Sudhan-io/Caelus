@@ -191,10 +191,12 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({
 
   const currentRoleMeta = roles.find((r) => r.id === activeRole) || roles[0];
 
+  const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+
   return (
     <div className="page-container">
       <div className="page-header-block">
-        <div className="milestone-pill-tag">PHASE 4 · ROLE RBAC &amp; BOUNDED SUPERVISOR</div>
+        <div className="milestone-pill-tag">Phase 4 · Role RBAC &amp; Bounded Supervisor</div>
         <h2 className="page-title">Specialist Roles &amp; Subagent Topology</h2>
         <p className="page-subtitle">
           Identity (personality/voice) is decoupled from functional Specialist Role (tool permissions, routing tier, and bounded delegation).
@@ -205,15 +207,15 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({
         <div style={{ display: "flex", alignItems: "center", gap: "14px" }}>
           {renderCompanionBadge()}
           <div>
-            <div className="card-badge" style={{ marginBottom: "4px" }}>ACTIVE PERSONA PAIR</div>
-            <div style={{ fontSize: "15px", fontWeight: 600 }}>
-              Voice Identity: <span className="font-mono">{activeCompanion.toUpperCase()}</span> &nbsp;·&nbsp;
-              Specialist Role: <span className="font-mono">{activeRole.toUpperCase()}</span>
+            <div className="card-badge" style={{ marginBottom: "4px" }}>Active persona pair</div>
+            <div style={{ fontFamily: "var(--font-ui)", fontSize: "var(--text-sm)", fontWeight: 500 }}>
+              Voice identity: <strong>{cap(activeCompanion)}</strong> &nbsp;·&nbsp;
+              Specialist role: <strong>{cap(activeRole)}</strong>
             </div>
-            <div className="page-subtitle" style={{ margin: "2px 0 0", fontSize: "12px" }}>
-              Max Permission Tier: <code>{currentRoleMeta.max_permission_tier}</code> ·
-              Delegation: <code>{currentRoleMeta.can_delegate ? "ENABLED (max depth 2)" : "DISABLED"}</code> ·
-              Local Subagent Cap: <code>1 active</code>
+            <div className="page-subtitle" style={{ margin: "2px 0 0", fontSize: "var(--text-xs)" }}>
+              Max permission tier: <code>{currentRoleMeta.max_permission_tier}</code> ·
+              Delegation: <code>{currentRoleMeta.can_delegate ? "enabled (max depth 2)" : "disabled"}</code> ·
+              Local subagent cap: <code>1 active</code>
             </div>
           </div>
         </div>
@@ -252,20 +254,20 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({
             >
               <div>
                 <div className="card-header" style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                  <span className="card-badge font-mono">{r.id.toUpperCase()}</span>
+                  <span className="card-badge">{cap(r.id)}</span>
                   <span className={`status-pill ${isSelected ? "online" : ""}`}>
-                    {isSelected ? "ACTIVE" : r.max_permission_tier}
+                    {isSelected ? "Active" : r.max_permission_tier}
                   </span>
                 </div>
-                <p style={{ fontSize: "13px", margin: "8px 0", lineHeight: 1.45 }}>{r.summary}</p>
-                <div style={{ fontSize: "11px", opacity: 0.85 }}>
+                <p style={{ fontFamily: "var(--font-ui)", fontSize: "var(--text-sm)", margin: "8px 0", lineHeight: 1.5 }}>{r.summary}</p>
+                <div style={{ fontFamily: "var(--font-ui)", fontSize: "var(--text-xs)", color: "var(--text-secondary)" }}>
                   <div><strong>Routing:</strong> <code>{r.routing_preference}</code> · <strong>Delegate:</strong> <code>{r.can_delegate ? "Yes" : "No"}</code></div>
                   <div style={{ marginTop: "4px" }}>
                     <strong>Denied:</strong>{" "}
                     {r.denied_tools.length === 0 ? (
-                      <span className="font-mono">none (full engineering)</span>
+                      <span>none (full engineering)</span>
                     ) : (
-                      <span className="font-mono">{r.denied_tools.slice(0, 5).join(", ")}{r.denied_tools.length > 5 ? ` +${r.denied_tools.length - 5}` : ""}</span>
+                      <code>{r.denied_tools.slice(0, 5).join(", ")}{r.denied_tools.length > 5 ? ` +${r.denied_tools.length - 5}` : ""}</code>
                     )}
                   </div>
                 </div>
@@ -278,7 +280,7 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({
                   void handleRoleSelect(r.id);
                 }}
               >
-                {isSelected ? "Selected Role" : `Activate ${r.id.toUpperCase()}`}
+                {isSelected ? "Selected role" : `Activate ${cap(r.id)}`}
               </button>
             </div>
           );
@@ -287,11 +289,11 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({
 
       <div className="card-cockpit" style={{ marginBottom: "18px" }}>
         <div className="card-header">
-          <span className="card-badge">BOUNDED SUBAGENT SUPERVISOR</span>
+          <span className="card-badge">Bounded subagent supervisor</span>
         </div>
-        <p className="page-subtitle" style={{ marginBottom: "10px", fontSize: "12px" }}>
+        <p className="page-subtitle" style={{ marginBottom: "10px", fontSize: "var(--text-xs)" }}>
           Supervisor enforces max delegation depth <code>2</code>, inherited permission ceiling <code>&lt;= parent</code>, isolated denial trackers, and parent cancel cascades.
-          Switch role to <strong>ADVISOR</strong> to dispatch bounded subtasks.
+          Switch role to <strong>Advisor</strong> to dispatch bounded subtasks.
         </p>
         <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
           <select
@@ -299,8 +301,8 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({
             onChange={(e) => setDelegateTarget(e.target.value as "scholar" | "architect")}
             className="provider-action-btn"
           >
-            <option value="scholar">Target: SCHOLAR</option>
-            <option value="architect">Target: ARCHITECT</option>
+            <option value="scholar">Target: Scholar</option>
+            <option value="architect">Target: Architect</option>
           </select>
           <input
             type="text"
@@ -313,7 +315,9 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({
               borderRadius: "8px",
               border: "1px solid rgba(255,255,255,0.14)",
               background: "rgba(15, 23, 42, 0.55)",
-              color: "inherit",
+              color: "var(--text-primary)",
+              fontFamily: "var(--font-ui)",
+              fontSize: "var(--text-sm)",
             }}
           />
           <button
@@ -321,18 +325,18 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({
             disabled={!daemonConnected || isDelegating || activeRole !== "advisor" || !delegateObjective.trim()}
             onClick={() => void handleDelegate()}
           >
-            {isDelegating ? "Delegating..." : "Delegate Subtask"} <IconChevronRight size={13} />
+            {isDelegating ? "Delegating..." : "Delegate subtask"} <IconChevronRight size={13} />
           </button>
         </div>
       </div>
 
       <div className="card-cockpit">
         <div className="card-header">
-          <span className="card-badge">SUBAGENT RUN AUDIT TRACE ({runs.length})</span>
+          <span className="card-badge">Subagent run audit trace ({runs.length})</span>
         </div>
         {runs.length === 0 ? (
           <p className="page-subtitle" style={{ margin: "8px 0 0" }}>
-            No subagent delegations recorded yet. Activate <strong>ADVISOR</strong> and delegate a subtask above to view isolated execution traces.
+            No subagent delegations recorded yet. Activate <strong>Advisor</strong> and delegate a subtask above to view isolated execution traces.
           </p>
         ) : (
           <div style={{ display: "flex", flexDirection: "column", gap: "10px", marginTop: "8px" }}>
@@ -347,22 +351,22 @@ export const AgentsPage: React.FC<AgentsPageProps> = ({
                 }}
               >
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                  <span className="font-mono" style={{ fontSize: "12px" }}>
-                    {run.run_id} · {run.parent_role.toUpperCase()} -&gt; {run.target_role.toUpperCase()} (depth {run.depth})
+                  <span style={{ fontFamily: "var(--font-ui)", fontSize: "var(--text-xs)", fontWeight: 500 }}>
+                    {run.run_id} · {cap(run.parent_role)} -&gt; {cap(run.target_role)} (depth {run.depth})
                   </span>
                   <span className={`status-badge ${run.status === "completed" ? "operational" : run.status === "running" ? "partial" : "error"}`}>
                     {run.status} · {run.validated ? "validated" : "unvalidated"} · {Math.round(run.duration_ms)}ms
                   </span>
                 </div>
                 {run.objective && (
-                  <div style={{ fontSize: "12px", marginTop: "4px", opacity: 0.9 }}>
+                  <div style={{ fontFamily: "var(--font-ui)", fontSize: "var(--text-xs)", marginTop: "4px", color: "var(--text-secondary)" }}>
                     <strong>Objective:</strong> {run.objective}
                   </div>
                 )}
                 {run.error ? (
-                  <div style={{ fontSize: "12px", marginTop: "4px", color: "#f87171" }}>{run.error}</div>
+                  <div style={{ fontFamily: "var(--font-ui)", fontSize: "var(--text-xs)", marginTop: "4px", color: "#f87171" }}>{run.error}</div>
                 ) : run.output ? (
-                  <div style={{ fontSize: "12px", marginTop: "4px", opacity: 0.85, whiteSpace: "pre-wrap" }}>
+                  <div style={{ fontFamily: "var(--font-ui)", fontSize: "var(--text-xs)", marginTop: "4px", color: "var(--text-secondary)", whiteSpace: "pre-wrap" }}>
                     {run.output.slice(0, 320)}{run.output.length > 320 ? "..." : ""}
                   </div>
                 ) : null}

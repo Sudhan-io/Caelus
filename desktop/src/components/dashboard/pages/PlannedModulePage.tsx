@@ -114,7 +114,7 @@ export const PlannedModulePage: React.FC<PlannedModulePageProps> = ({ moduleId }
   return (
     <div className="page-container planned-module-page">
       <div className="page-header-block">
-        <div className="milestone-pill-tag">{spec.milestone.toUpperCase()}</div>
+        <div className="milestone-pill-tag">{spec.milestone}</div>
         <h2 className="page-title">{spec.title}</h2>
         <p className="page-subtitle">{spec.summary}</p>
       </div>
@@ -124,18 +124,18 @@ export const PlannedModulePage: React.FC<PlannedModulePageProps> = ({ moduleId }
           <div className="char-hero-display">
             {renderCharacter()}
             <div className="char-hero-text">
-              <span className="char-family-name">Family: {spec.character.toUpperCase()}</span>
-              <span className="char-status-note">Architectural Specification Defined</span>
+              <span className="char-family-name">Family: {spec.character.charAt(0).toUpperCase() + spec.character.slice(1)}</span>
+              <span className="char-status-note">Architectural specification defined</span>
             </div>
           </div>
           <div className="truthful-banner">
-            <span>[INFO] This module is intentionally unavailable in current build. It will activate once backend milestone requirements are complete.</span>
+            <span>This module is intentionally unavailable in the current build. It will activate once backend milestone requirements are complete.</span>
           </div>
         </div>
 
         <div className="card-cockpit capabilities-spec-card">
           <div className="card-header">
-            <span className="card-badge">TARGET CAPABILITIES</span>
+            <span className="card-badge">Target capabilities</span>
           </div>
           <ul className="caps-list">
             {spec.capabilities.map((cap, i) => (
@@ -149,7 +149,7 @@ export const PlannedModulePage: React.FC<PlannedModulePageProps> = ({ moduleId }
 
         <div className="card-cockpit dependencies-card">
           <div className="card-header">
-            <span className="card-badge">ARCHITECTURAL PREREQUISITES</span>
+            <span className="card-badge">Architectural prerequisites</span>
           </div>
           <ul className="deps-list">
             {spec.dependencies.map((dep, i) => (

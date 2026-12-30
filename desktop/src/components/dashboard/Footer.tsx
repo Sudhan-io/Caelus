@@ -32,31 +32,31 @@ export const Footer: React.FC<FooterProps> = ({
     <footer className="dashboard-footer">
       <div className="footer-telemetry-strip">
         <span className="telemetry-item">
-          <span className="label">WIN32 SID:</span>
-          <span className="value font-mono">{userSid || "Resolving Token..."}</span>
+          <span className="label">Win32 SID:</span>
+          <span className="value">{userSid || "Resolving token..."}</span>
         </span>
         <span className="separator">|</span>
         <span className="telemetry-item">
-          <span className="label">ROUTING:</span>
+          <span className="label">Routing:</span>
           <span className="value">{getPolicyAuthorization(gatewayPolicy)}</span>
         </span>
         <span className="separator">|</span>
         <span className="telemetry-item">
-          <span className="label">EGRESS:</span>
+          <span className="label">Egress:</span>
           <span className="value muted">Unmeasured (OS socket monitoring inactive)</span>
         </span>
         <span className="separator">|</span>
         <span className="telemetry-item">
-          <span className="label">FRAMING:</span>
-          <span className="value font-mono">CAEL-16B (v2.0.0)</span>
+          <span className="label">Framing:</span>
+          <span className="value">CAEL-16B (v2.0.0)</span>
         </span>
       </div>
 
       <div className="footer-version-tag">
         <span>
-          CORE BUILD {daemonVersion}
+          Core build {daemonVersion}
           {gitCommit ? ` (${gitCommit})` : ""}
-          {startedAt ? ` • UP ${startedAt}` : ""}
+          {startedAt ? ` • Up ${startedAt}` : ""}
         </span>
       </div>
     </footer>
