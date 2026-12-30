@@ -1436,14 +1436,13 @@ export const ConversationPage: React.FC<ConversationPageProps> = ({
                   }}
                   title={screenContext.summary}
                 >
-                  {screenContext.context_hint && screenContext.context_hint.num_ctx <= 4096 && (
+                  {screenContext.context_hint?.token_warning && (
                     <span
                       title={`Local context window is ${screenContext.context_hint.num_ctx} tokens; this capture is ~${screenContext.context_hint.approx_tokens} tokens (${screenContext.context_hint.image_width}×${screenContext.context_hint.image_height}, ${screenContext.context_hint.ocr_line_count} OCR lines). If replies fail, raise num_ctx in Settings → Models or start a fresh chat.`}
                       style={{
                         fontSize: "var(--text-xs)",
                         lineHeight: 1,
                         color: "var(--status-amber)",
-                        opacity: screenContext.context_hint.token_warning ? 1 : 0.75,
                       }}
                     >
                       ⚠
