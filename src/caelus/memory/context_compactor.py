@@ -174,6 +174,13 @@ def _sanitize_tool_call_dump(tc: Any) -> Dict[str, Any]:
     return dumped
 
 
+def _raw_message_for_persistence(msg: ChatMessage) -> ChatMessage:
+    """Returns the message to archive, with secrets scrubbed from Role.TOOL output."""
+    if msg.role != Role.TOOL or not msg.content:
+        return msg
+    return msg.model_copy(update={"content": scrub_secrets_from_string(extract_text_from_content(msg.content))})
+
+
 class ContextCompactor:
     """Non-destructive 3-stage context projection compactor preserving full raw history."""
 
@@ -411,11 +418,18 @@ class ContextCompactor:
             pruned_turn = middle_turns.pop(0)
             pruned_messages.extend(pruned_turn)
 
+        # The projection holds stubs for old tool outputs: persist the original messages instead.
+        # micro_compact returns exactly one message per input message, in the same order.
+        raw_by_projected_id = {id(proj): raw for proj, raw in zip(projected, messages)}
+        raw_pruned_messages = [
+            _raw_message_for_persistence(raw_by_projected_id[id(m)]) for m in pruned_messages
+        ]
+
         # Build incremental session summary (persist to SQLite only when persist=True)
         if session_id and pruned_messages and self.store is not None and hasattr(self.store, "save_session_summary"):
             try:
                 summary_text = self._build_deterministic_summary(
-                    pruned_messages,
+                    raw_pruned_messages,
                     existing_summary=existing_summary_text,
                 )
                 if persist:
@@ -430,7 +444,7 @@ class ContextCompactor:
         if persist and self.store is not None and pruned_messages:
             archive_records: List[MemoryRecord] = []
             sess_key = session_id or "default"
-            for p in pruned_messages:
+            for p in raw_pruned_messages:
                 raw_text = extract_text_from_content(p.content)
                 content_text = enforce_persisted_content_bounds(raw_text) if (raw_text and raw_text.strip()) else ""
                 sanitized_tool_calls: List[Dict[str, Any]] = []
