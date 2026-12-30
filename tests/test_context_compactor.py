@@ -295,3 +295,55 @@ async def test_compact_preserves_latest_tool_turn_without_orphaning(tmp_path: Pa
     store.close()
 
 
+
+
+@pytest.mark.asyncio
+async def test_compact_archives_raw_tool_output_instead_of_stub(tmp_path: Path):
+    cfg = MemoryConfig(db_path=str(tmp_path / "compact_raw_tool.db"), context_token_budget=60)
+    store = SQLiteMemoryStore(cfg)
+    compactor = ContextCompactor(store, cfg)
+
+    api_key = "sk-live-secret1234567890abcdef"
+    raw_output = (
+        "zebrafish inventory report\n"
+        + "ordinary row\n" * 60
+        + f"api_key={api_key}\n"
+        + "ValueError: ledger column missing\n"
+    )
+    messages = [
+        ChatMessage(role=Role.SYSTEM, content="System"),
+        ChatMessage(role=Role.USER, content="Read the report"),
+        ChatMessage(
+            role=Role.ASSISTANT,
+            content=None,
+            tool_calls=[ToolCall(id=f"tc-{i}", name="read_file", arguments="{}") for i in range(3)],
+        ),
+        ChatMessage(role=Role.TOOL, name="read_file", tool_call_id="tc-0", content=raw_output),
+        ChatMessage(role=Role.TOOL, name="read_file", tool_call_id="tc-1", content="short one"),
+        ChatMessage(role=Role.TOOL, name="read_file", tool_call_id="tc-2", content="short two"),
+        ChatMessage(role=Role.USER, content="Latest question"),
+    ]
+    # The oldest output is long enough to become a stub in the projection
+    assert "micro-compacted" in compactor.micro_compact(messages)[3].content
+
+    try:
+        compacted, pruned_count = await compactor.compact(messages, session_id="s-raw")
+        assert pruned_count == 5
+
+        records = await store.get_all()
+        archived = [r for r in records if r.metadata.get("tool_call_id") == "tc-0"]
+        assert len(archived) == 1
+        assert "zebrafish inventory report" in archived[0].content
+        assert "ValueError: ledger column missing" in archived[0].content
+        assert not any("micro-compacted" in r.content for r in records)
+        assert not any(api_key in r.content for r in records)
+
+        # The summary is built from the raw output as well
+        summary = await store.load_session_summary("s-raw")
+        assert "ValueError: ledger column missing" in summary["summary"]
+
+        # Neither the prompt nor the caller's history changes
+        assert not any("zebrafish" in str(m.content) for m in compacted)
+        assert messages[3].content == raw_output
+    finally:
+        store.close()
