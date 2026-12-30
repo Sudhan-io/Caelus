@@ -25,13 +25,23 @@ class _ObsidianWatchHandler(FileSystemEventHandler):
         self._coordinator = coordinator
 
     def _handle(self, event: FileSystemEvent, *, is_delete: bool = False) -> None:
-        if getattr(event, "is_directory", False):
+        is_directory = bool(getattr(event, "is_directory", False))
+        # watchdog also reports each note of a created folder, so only removals and moves matter here
+        if is_directory and not is_delete:
             return
         src_path = getattr(event, "src_path", None)
         dest_path = getattr(event, "dest_path", None)
         for p in (src_path, dest_path):
-            if p and str(p).lower().endswith(".md"):
-                self._coordinator._notify_file_event(Path(str(p)), is_delete=is_delete)
+            if not p:
+                continue
+            path = Path(str(p))
+            if is_directory:
+                self._coordinator._notify_folder_removed(path)
+            elif path.name.lower().endswith(".md"):
+                self._coordinator._notify_file_event(path, is_delete=is_delete)
+            elif is_delete and self._coordinator._has_indexed_notes_under(path):
+                # On Windows, watchdog reports a deleted folder as a deleted file
+                self._coordinator._notify_folder_removed(path)
 
     def on_created(self, event: FileSystemEvent) -> None:
         self._handle(event)
@@ -112,6 +122,19 @@ class ObsidianSyncCoordinator:
             timer.daemon = True
             self._debounce_timer = timer
             timer.start()
+
+    def _notify_folder_removed(self, folder: Path) -> None:
+        """Schedules a full scan, which prunes the notes that were in a removed or moved folder."""
+        # Exclusions apply to the folders above a note, so check with a note inside this folder
+        self._notify_file_event(folder / "_.md", is_delete=True)
+
+    def _has_indexed_notes_under(self, path: Path) -> bool:
+        try:
+            prefix = path.relative_to(self.vault.vault_path).as_posix() + "/"
+        except ValueError:
+            return False
+        # list() takes a snapshot: a sync may change the cache while the watcher thread reads it
+        return any(rel.startswith(prefix) for rel in list(self._stat_cache))
 
     @staticmethod
     def _on_sync_future_done(fut: Any) -> None:
