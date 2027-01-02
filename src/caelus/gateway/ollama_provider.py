@@ -450,8 +450,7 @@ class OllamaProvider(ModelProvider):
                                         installed[0],
                                     )
                                     active_model = installed[0]
-                                    self.model = active_model
-                                    retry_with_installed = True
+                                            retry_with_installed = True
                                 else:
                                     hint = f" Locally installed models: {', '.join(installed)}." if installed else ""
                                     raise CaelusError(
