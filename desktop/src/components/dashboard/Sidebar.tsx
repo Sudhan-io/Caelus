@@ -36,6 +36,7 @@ interface SidebarProps {
   onOpenSettings?: () => void;
   onOpenGuide?: () => void;
   daemonCommit?: string;
+  daemonVersion?: string | null;
   daemonStartedAt?: string;
 }
 
@@ -47,7 +48,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   unreadAlerts = 0,
   onOpenSettings,
   onOpenGuide,
-  daemonCommit,
+  daemonCommit, daemonVersion,
   daemonStartedAt,
 }) => {
   return (
@@ -121,7 +122,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             }}
             title={`Daemon commit: ${daemonCommit || "unknown"} | Started: ${daemonStartedAt || "unknown"}`}
           >
-            <div>Build: {daemonCommit || "unknown"}</div>
+            <div>Build: {daemonCommit || "unknown"}{daemonVersion ? ` · v${daemonVersion}` : ""}</div>
             {daemonStartedAt && <div>Up: {daemonStartedAt.replace("T", " ").slice(0, 19)}Z</div>}
           </div>
         )}
