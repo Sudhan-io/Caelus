@@ -131,8 +131,17 @@ export const MemoryPage: React.FC<MemoryPageProps> = ({ daemonConnected }) => {
     try {
       const { invoke } = await import("@tauri-apps/api/core");
       const res = await invoke<{ skills?: unknown[]; learnings?: unknown[] }>("export_trajectories", { limit: 50 });
+      const blob = new Blob([JSON.stringify(res ?? {}, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `caelus-trajectories-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
       setStatusMsg(
-        `Exported ${res?.skills?.length ?? 0} skill trajectories & ${res?.learnings?.length ?? 0} Reflexion learnings.`
+        `Downloaded ${res?.skills?.length ?? 0} skill trajectories & ${res?.learnings?.length ?? 0} Reflexion learnings.`
       );
     } catch (e) {
       setErrorMsg(`Trajectory export failed: ${String(e)}`);
