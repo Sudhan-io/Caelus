@@ -342,6 +342,11 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
   };
 
   const commitPolicyChange = async (newPolicy: string) => {
+    const previousPolicy = activePolicy;
+    let previousStoredPolicy: string | null = null;
+    try {
+      previousStoredPolicy = localStorage.getItem("caelus_gateway_policy");
+    } catch {}
     setLocalPolicy(newPolicy);
     onUpdateGatewayPolicy?.(newPolicy);
     try {
@@ -352,6 +357,15 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
         const { invoke } = await import("@tauri-apps/api/core");
         await invoke("set_gateway_policy", { policy: newPolicy });
       } catch (err) {
+        setLocalPolicy(previousPolicy);
+        onUpdateGatewayPolicy?.(previousPolicy);
+        try {
+          if (previousStoredPolicy === null) {
+            localStorage.removeItem("caelus_gateway_policy");
+          } else {
+            localStorage.setItem("caelus_gateway_policy", previousStoredPolicy);
+          }
+        } catch {}
         setParamSaveStatus(`Failed saving policy: ${String(err)}`);
       }
     }
