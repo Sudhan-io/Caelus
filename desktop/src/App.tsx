@@ -253,6 +253,7 @@ export default function App() {
   }, [onboardingLoaded]);
   const [daemonBootDiag, setDaemonBootDiag] = useState<{ status: string; error?: string | null; pid?: number | null; interpreter?: string | null } | null>(null);
   const [daemonCommit, setDaemonCommit] = useState("");
+  const [daemonVersion, setDaemonVersion] = useState<string | null>(null);
   const [daemonStartedAt, setDaemonStartedAt] = useState("");
   const staleWarnedRef = useRef(false);
   const [telemetry, setTelemetry] = useState<TelemetrySnapshot | null>(null);
@@ -864,6 +865,7 @@ export default function App() {
           syncEmptyThreadGreeting(fam);
         }
         if (res.git_commit) setDaemonCommit(res.git_commit);
+          if (res.version) setDaemonVersion(res.version);
         if (res.started_at) setDaemonStartedAt(res.started_at);
         if (
           import.meta.env.DEV &&
@@ -1815,7 +1817,7 @@ export default function App() {
           unreadAlerts={unreadAlerts}
           onOpenSettings={() => openSettings("general")}
           onOpenGuide={() => setGuideOpen(true)}
-          daemonCommit={daemonCommit}
+          daemonCommit={daemonCommit} daemonVersion={daemonVersion}
           daemonStartedAt={daemonStartedAt}
         />
 
