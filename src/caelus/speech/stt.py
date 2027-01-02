@@ -245,6 +245,13 @@ class FasterWhisperSTT(STTEngine):
         # Convert 16-bit PCM bytes to float32 in [-1.0, 1.0]
         samples = np.frombuffer(audio_data, dtype=np.int16)
         audio_float = samples.astype(np.float32) / 32768.0
+        if sample_rate <= 0:
+            raise SpeechProcessingError(f"Invalid sample rate: {sample_rate}")
+        if sample_rate != 16000 and audio_float.size:
+            new_size = max(1, int(round(audio_float.size * 16000 / sample_rate)))
+            old_indices = np.arange(audio_float.size)
+            new_indices = np.linspace(0, audio_float.size - 1, new_size)
+            audio_float = np.interp(new_indices, old_indices, audio_float).astype(np.float32)
 
         try:
             return await asyncio.to_thread(
